@@ -8,10 +8,12 @@ internal sealed record PilotFile(string Name, string Revision, long Bytes)
 }
 
 internal sealed record PilotFolder(string Path, PilotFile[] Files, bool Available, bool Limited);
+internal sealed record PilotVerifiedMove(PilotFile File, string Source, string Destination, string Epoch);
 
 internal sealed record PilotCopy(Guid Id, string Epoch, string Name, string Status, LocalCopyProgress? Progress,
     LocalCopyPause? Pause, bool Active, bool CanControl, bool UndoEligible,
-    LocalCopyHistory? History = null, bool RedoEligible = false, bool Move = false, bool Replace = false)
+    LocalCopyHistory? History = null, bool RedoEligible = false, bool Move = false, bool Replace = false,
+    bool VerifiedMove = false)
 {
     // Mirrors MAX_PAUSE_TRANSITIONS in the engine catalog. Cancellation has its own command.
     private const long MaxPauseTransitions = 64;
@@ -22,13 +24,26 @@ internal sealed record PilotCopy(Guid Id, string Epoch, string Name, string Stat
 
 internal sealed record PilotDesktopState(PilotFolder Input, PilotFolder Output, PilotCopy[] Copies,
     bool SafeMode, bool FromBackup, bool Frozen, bool Submitting, bool LostReply, int EngineId,
-    string? CapacityBlock = null)
+    string? CapacityBlock = null, string? VerifiedMoveDrive = null, string? Epoch = null)
 {
-    internal bool CanStart(PilotFile? item) => item is not null && !SafeMode && !Frozen && !Submitting && CapacityBlock is null
-        && Input.Available && Output.Available && Input.Files.Contains(item)
-        && !Output.Files.Any(f => string.Equals(item.Name, f.Name, StringComparison.OrdinalIgnoreCase))
+    private bool CanQueue(PilotFile item) => !SafeMode && !Frozen && !Submitting && CapacityBlock is null
+        && Input.Available && Input.Files.Contains(item) && !LocalCopyScope.IsPrivateFile(item.Name)
         && !Copies.Any(c => (c.Active || c.History?.State == "needsReview")
             && string.Equals(c.Name, item.Name, StringComparison.OrdinalIgnoreCase));
+
+    internal bool CanStart(PilotFile? item) => item is not null && CanQueue(item) && Output.Available
+        && !Output.Files.Any(f => string.Equals(item.Name, f.Name, StringComparison.OrdinalIgnoreCase));
+
+    // Review uses only the selected listing. The controller rechecks the
+    // actual destination after confirmation, before creating the ticket.
+    internal PilotVerifiedMove? ReviewVerifiedMove(PilotFile? file)
+    {
+        if (VerifiedMoveDrive is not { Length: 1 } drive || !char.IsAsciiLetterUpper(drive[0]) ||
+            string.IsNullOrEmpty(Epoch) || file is null || !CanQueue(file) || !SyncPaths.ValidPart(file.Name) ||
+            file.Name.TrimEnd() != file.Name || char.ToUpperInvariant(Output.Path[0]) == drive[0] && !CanStart(file))
+            return null;
+        return new(file, Path.Combine(Input.Path, file.Name), Path.Combine(drive + Output.Path[1..], file.Name), Epoch);
+    }
 }
 
 // The window serializes these calls on a worker thread. A submit can remain in
@@ -60,7 +75,8 @@ internal sealed class PilotDesktopController(string root, string profile, bool s
                 if (++visited > 256) break;
                 if ((file.Attributes & (FileAttributes.ReparsePoint | FileAttributes.Offline | FileAttributes.Device
                     | FileAttributes.Directory | FileAttributes.System | FileAttributes.Hidden)) != 0
-                    || !SyncPaths.ValidPart(file.Name) || SyncPaths.Leftover(file.Name)) continue;
+                    || !SyncPaths.ValidPart(file.Name) || SyncPaths.Leftover(file.Name)
+                    || LocalCopyScope.IsPrivateFile(file.Name)) continue;
                 var revision = FileRevision.Read(file.FullName);
                 if (revision.Length > 0) files.Add(new(file.Name, revision, file.Length));
             }
@@ -141,13 +157,13 @@ internal sealed class PilotDesktopController(string root, string profile, bool s
             var move = transfer.Move;
             var replace = transfer.Replace;
             LocalCopyPause? pause = null;
-            if (snapshot.State == "accepted" && !move)
+            if (snapshot.State == "accepted" && (!move || transfer.VerifiedMove))
                 pause = await client.GetLocalCopyPauseAsync(snapshot.Epoch, snapshot.OperationId, ct).ConfigureAwait(false);
             var name = (move || replace) && snapshot.Receipt is null
                 ? Path.GetFileName(transfer.Source)
                 : _names.GetValueOrDefault(id);
-            var copy = Present(id, snapshot, name, monitor.Progress, pause, safeMode, false, move, replace);
-            if (snapshot.Receipt is { } result && (replace || LocalCopyScope.RequiresParents(profile, result)))
+            var copy = Present(id, snapshot, name, monitor.Progress, pause, safeMode, false, move, replace, transfer.VerifiedMove);
+            if (snapshot.Receipt is { } result && (replace || transfer.VerifiedMove || LocalCopyScope.RequiresParents(profile, result)))
             {
                 var workspace = Path.GetDirectoryName(profile)!;
                 copy = copy with
@@ -190,6 +206,7 @@ internal sealed class PilotDesktopController(string root, string profile, bool s
             _state = new(input, output, [], safeMode, _workspace.FromBackup, false, false, false, _session.EngineId);
         }
         return _state = _state with { Copies = [.. copies], Frozen = admission.Frozen, CapacityBlock = admission.CapacityBlock,
+            VerifiedMoveDrive = safeMode ? null : LocalCopyPilot.EnabledVerifiedDrive(profile), Epoch = _session.Epoch,
             Submitting = _submission is not null, LostReply = lostReply };
     }
 
@@ -232,16 +249,27 @@ internal sealed class PilotDesktopController(string root, string profile, bool s
         _recent.RemoveAt(HistoryLimit);
     }
 
-    internal async Task StartAsync(PilotFile file, CancellationToken ct)
+    internal Task StartAsync(PilotFile file, CancellationToken ct) => StartAsync(file, null, ct);
+
+    internal Task StartVerifiedMoveAsync(PilotVerifiedMove review, CancellationToken ct) =>
+        StartAsync(review.File, review, ct);
+
+    private async Task StartAsync(PilotFile file, PilotVerifiedMove? review, CancellationToken ct)
     {
-        if (safeMode || _session is null || _state?.CanStart(file) != true || _submission is not null)
+        if (safeMode || _session is null || _state is null || _submission is not null ||
+            (review is null ? !_state.CanStart(file) : _state.ReviewVerifiedMove(file) != review))
             throw new InvalidOperationException("Choose an available input file.");
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(ct);
         deadline.CancelAfter(TimeSpan.FromSeconds(8));
         var admission = await _session.Client.GetLocalCopyAdmissionAsync(deadline.Token).ConfigureAwait(false);
         if (admission.Epoch != _session.Epoch || admission.Frozen || admission.CapacityBlock is not null)
-            throw new InvalidOperationException("The engine is not accepting new copies.");
-        var id = Reserve(profile, file);
+            throw new InvalidOperationException("The engine is not accepting new transfers.");
+        if (review is not null && (review.Epoch != admission.Epoch ||
+            LocalCopyPilot.EnabledVerifiedDrive(profile) != _state.VerifiedMoveDrive))
+            throw new InvalidOperationException("Review the verified move again.");
+        ct.ThrowIfCancellationRequested();
+        var id = review is null ? Reserve(profile, file)
+            : LocalCopyPilot.ReserveVerifiedMove(profile, review.Source, review.Destination, file.Revision);
         Remember(id);
         _names[id] = file.Name;
         var layout = _workspace?.Layout ?? new WorkspaceLayout
@@ -252,13 +280,14 @@ internal sealed class PilotDesktopController(string root, string profile, bool s
         // Persist before the only submit. A lost reply is reconciled by reads.
         PilotWorkspaceCheckpoint.Save(profile, layout, _recent);
         ct.ThrowIfCancellationRequested();
-        _submission = SubmitOnceAsync(_session.Client, id, ct);
+        _submission = SubmitOnceAsync(_session.Client, id, review, ct);
     }
 
     internal static Guid Reserve(string profile, PilotFile file)
     {
         LocalCopyPilot.RequireProfile(profile);
-        if (!SyncPaths.ValidPart(file.Name)) throw new InvalidDataException("Invalid file name.");
+        if (!SyncPaths.ValidPart(file.Name) || LocalCopyScope.IsPrivateFile(file.Name))
+            throw new InvalidDataException("Invalid file name.");
         var folder = Path.GetDirectoryName(profile)!;
         var input = Path.Combine(folder, "input");
         var output = Path.Combine(folder, "output");
@@ -270,18 +299,25 @@ internal sealed class PilotDesktopController(string root, string profile, bool s
         return LocalCopyPilot.ReserveShared(profile, source, Path.Combine(output, file.Name));
     }
 
-    private async Task<bool> SubmitOnceAsync(NamedPipeJsonClient client, Guid id, CancellationToken ct)
+    private async Task<bool> SubmitOnceAsync(NamedPipeJsonClient client, Guid id, PilotVerifiedMove? move, CancellationToken ct)
     {
-        try { await LocalCopyPilot.SubmitAsync(client, profile, id, ct).ConfigureAwait(false); return true; }
+        try
+        {
+            if (move is null) await LocalCopyPilot.SubmitAsync(client, profile, id, ct).ConfigureAwait(false);
+            else await LocalCopyPilot.SubmitMoveAsync(client, profile, id, move.Epoch, ct).ConfigureAwait(false);
+            return true;
+        }
         catch (Exception) { return false; } // The engine snapshot owns the outcome, including after disconnect.
     }
 
     internal static void ValidateHistory(LocalCopySnapshot snapshot, LocalCopyHistory history)
     {
-        static bool SamePublication(string? original, string? current)
+        static bool SamePublication(LocalCopyReceipt receipt, string? current)
         {
+            var original = receipt.Revision;
             // Six hex fields, at most 128 bits apiece, plus separators.
             if (original is null || current is null || current.Length > 6 * 32 + 5) return false;
+            if (receipt.Reason == "verifiedMove") return LocalCopyPilot.SameMovedFile(original, current);
             int end = original.LastIndexOf('.');
             var fields = current.Split('.');
             return fields.Length == 6 && fields.All(f => f.Length is > 0 and <= 32 && f.All(char.IsAsciiHexDigit))
@@ -298,9 +334,9 @@ internal sealed class PilotDesktopController(string root, string profile, bool s
             || !(history.State switch
             {
                 "copied" or "moved" => history.Version == 0 && history.Revision == snapshot.Receipt.Revision &&
-                    (history.State == "moved") == (snapshot.Receipt.Reason == "moved"),
-                "undone" => history.Version % 2 == 1 && SamePublication(snapshot.Receipt.Revision, history.Revision),
-                "restored" => history.Version > 0 && history.Version % 2 == 0 && SamePublication(snapshot.Receipt.Revision, history.Revision),
+                    (history.State == "moved") == (snapshot.Receipt.Reason is "moved" or "verifiedMove"),
+                "undone" => history.Version % 2 == 1 && SamePublication(snapshot.Receipt, history.Revision),
+                "restored" => history.Version > 0 && history.Version % 2 == 0 && SamePublication(snapshot.Receipt, history.Revision),
                 "needsReview" => history.Version > 0 && history.Revision is null,
                 _ => false,
             }))
@@ -315,6 +351,8 @@ internal sealed class PilotDesktopController(string root, string profile, bool s
             return false;
         try
         {
+            if (receipt.Reason == "verifiedMove")
+                return LocalCopyPilot.CanChangeVerifiedMove(profile, id, receipt, history, ct);
             var guarded = move || replace || LocalCopyScope.RequiresParents(profile, receipt);
             using var parents = guarded ? LocalCopyScope.Hold(profile, Path.GetDirectoryName(receipt.Source)!,
                 Path.GetDirectoryName(receipt.Destination)!) : null;
@@ -393,16 +431,19 @@ internal sealed class PilotDesktopController(string root, string profile, bool s
     }
 
     internal static PilotCopy Present(Guid id, LocalCopySnapshot snapshot, string? name, LocalCopyProgress? progress,
-        LocalCopyPause? pause, bool safeMode, bool eligible, bool move = false, bool replace = false)
+        LocalCopyPause? pause, bool safeMode, bool eligible, bool move = false, bool replace = false, bool verifiedMove = false)
     {
         LocalCopyPilot.ValidateSnapshot(id, snapshot, null);
         if (snapshot.Receipt is { } receipt) LocalCopyPilot.ValidateReceiptShape(id, receipt);
-        if (move && replace || snapshot.State == "completed" && move != (snapshot.Receipt?.Reason == "moved"))
+        verifiedMove |= snapshot.Receipt?.Reason == "verifiedMove";
+        if (move && replace || verifiedMove && !move ||
+            snapshot.State == "completed" && move != (snapshot.Receipt?.Reason is "moved" or "verifiedMove"))
             throw new InvalidDataException("The receipt does not match the transfer type.");
         if (pause is not null && (pause.Epoch != snapshot.Epoch || pause.OperationId != snapshot.OperationId
             || pause.Version < 0 || pause.Paused && !pause.Requested || pause.Requested && !pause.Active))
             throw new InvalidDataException("Stale pause status.");
         var active = snapshot.State == "accepted";
+        var copying = active && (!move || verifiedMove);
         var status = snapshot.State switch
         {
             "completed" => move ? "Moved" : replace ? "Replaced" : "Copied",
@@ -411,17 +452,17 @@ internal sealed class PilotDesktopController(string root, string profile, bool s
             "failed" when replace => "Replacement blocked",
             "failed" => move ? "Move blocked · Destination already exists" : "Destination already exists",
             "proposed" => move ? "Move not accepted" : replace ? "Replacement not accepted" : "Not accepted",
+            _ when copying && pause?.Paused == true => "Paused",
+            _ when copying && pause?.Requested == true => "Pausing…",
             _ when move => "Moving",
-            _ when pause?.Paused == true => "Paused",
-            _ when pause?.Requested == true => "Pausing…",
             _ when replace => "Replacing",
             _ => "Copying",
         };
         var title = snapshot.Receipt is { } result ? Path.GetFileName(result.Source) : name;
         return new(id, snapshot.Epoch, title ?? $"{(move ? "Move" : "Copy")} {id.ToString("N")[..8]}", status,
-            active && !move ? progress : null, active && !move ? pause : null,
-            active, active && !move && pause?.Active == true && !safeMode,
-            eligible && !safeMode && snapshot.Receipt?.UndoEligible == true, Move: move, Replace: replace);
+            copying ? progress : null, copying ? pause : null,
+            active, copying && pause?.Active == true && !safeMode,
+            eligible && !safeMode && snapshot.Receipt?.UndoEligible == true, Move: move, Replace: replace, VerifiedMove: verifiedMove);
     }
 
     // Ordinary window close only detaches this pipe. Never call Shutdown or Cancel here.

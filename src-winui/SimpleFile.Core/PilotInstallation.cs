@@ -51,6 +51,9 @@ internal sealed record PilotSelection(int Version, string InstallId, string Runt
     PilotManagedRegistration? Registration = null, string? PortableDigest = null, PilotRetention? Retention = null,
     PilotWorkerTicket? Worker = null)
 {
+    internal const int ReviewedTransfers = 2;
+    internal const int Replacements = 3;
+
     internal bool AllowsLaunch => Phase is PilotPhase.Stable or PilotPhase.RolledBack or PilotPhase.Deferred;
 }
 
@@ -77,10 +80,15 @@ internal sealed partial class PilotInstallation
 
     private string Profile(PilotMember member) => Path.Combine(_root, "profiles", member.Name, "profile");
 
-    // The v2 selection and marker are a pair. Old coordinators cannot
-    // enroll a move, or reopen a profile with a newer history layout.
-    private string Membership(int version, string profileIdentity) =>
-        version == 1 ? _identity : $"move-v7:{_identity}:{profileIdentity}";
+    // Keep the enrollment version and marker paired for the installation's
+    // lifetime. An update alone cannot enable a new ticket format.
+    private string Membership(int version, string profileIdentity) => version switch
+    {
+        1 => _identity,
+        PilotSelection.ReviewedTransfers => $"move-v7:{_identity}:{profileIdentity}",
+        PilotSelection.Replacements => $"replace-v9:{_identity}:{profileIdentity}",
+        _ => throw new InvalidDataException("Unknown managed membership version."),
+    };
 
     // Read-only trial equivalent of following either managed shortcut.
     internal string ResolveBridge(PilotGeneration build)
@@ -94,6 +102,7 @@ internal sealed partial class PilotInstallation
             registration.DesktopShortcut != expected)
             throw new InvalidDataException("No verified bridge selection.");
         using var selected = state.Selected.Verify(_root, state.Publisher, state.Selected.Sequence - 1);
+        selected.RequireReaders(state.Version);
         return selected.Digest;
     }
 
@@ -127,7 +136,7 @@ internal sealed partial class PilotInstallation
         portable?.Revalidate(_root, publisher);
         using var writer = FileRevision.AcquirePilotTransitionLock(_root, "selection.lock");
         using var verified = baseline.Verify(_root, publisher, 0);
-        var version = verified.SupportsReviewedTransfers() ? 2 : 1;
+        var version = verified.SupportedSelectionVersion();
         var members = Members();
         using var gate = new FileStream(Path.Combine(_root, Gate), FileMode.CreateNew, FileAccess.Write, FileShare.None);
         foreach (var member in members)
@@ -165,7 +174,8 @@ internal sealed partial class PilotInstallation
         file.ReadExactly(bytes);
         var state = JsonSerializer.Deserialize<PilotSelection>(
             ProtectedData.Unprotect(bytes, _entropy, DataProtectionScope.CurrentUser), Strict);
-        if (state is not { Version: 1 or 2, Revision: > 0 } || state.InstallId != _identity ||
+        if (state is not { Version: 1 or PilotSelection.ReviewedTransfers or PilotSelection.Replacements, Revision: > 0 } ||
+            state.InstallId != _identity ||
             state.Selected.Sequence > state.SequenceFloor || !Enum.IsDefined(state.Phase) ||
             !Members().SequenceEqual(state.Members))
             throw new InvalidDataException("Invalid installation selection or membership.");
@@ -175,8 +185,25 @@ internal sealed partial class PilotInstallation
 
     // All new connections, engine launches and proposals cross this same gate.
     // A managed profile cannot opt out by moving or aliasing its directory.
-    internal static IDisposable? Enter(string profile, string? runtime = null, bool requireNewReader = false)
+    internal static IDisposable? Enter(string profile, string? runtime = null, bool requireNewReader = false,
+        bool requireReplacementReader = false)
     {
+        var minimum = requireReplacementReader ? PilotSelection.Replacements :
+            requireNewReader ? PilotSelection.ReviewedTransfers : 1;
+        return OpenGate(profile, runtime, minimum, out _);
+    }
+
+    // The UI may offer replacement only after the same checks as admission.
+    // Release the gate before prompting and require it again at reservation.
+    internal static bool SupportsReplacement(string profile)
+    {
+        using var access = OpenGate(profile, null, 1, out var version);
+        return access is null || version >= PilotSelection.Replacements;
+    }
+
+    private static IDisposable? OpenGate(string profile, string? runtime, int minimum, out int version)
+    {
+        version = 0;
         var parent = Directory.GetParent(profile)?.Parent;
         var markerPath = Path.Combine(profile, MemberFile);
         var managed = parent?.Name.Equals("profiles", StringComparison.OrdinalIgnoreCase) == true &&
@@ -192,13 +219,13 @@ internal sealed partial class PilotInstallation
             var state = install.Read();
             var identity = PilotEndpoint.Identity(profile);
             VerifyMarker(markerPath, install.Membership(state.Version, identity));
-            if (!state.AllowsLaunch || requireNewReader && state.Version != 2 ||
+            if (!state.AllowsLaunch || state.Version < minimum ||
                 runtime is not null && state.Runtime != runtime ||
                 !state.Members.Any(m => install.Profile(m) == profile && identity == m.Identity))
                 throw new IOException("Managed profile is fenced or has changed.");
             using var selected = state.Selected.Verify(root, state.Publisher, state.Selected.Sequence - 1);
-            if (requireNewReader && !selected.SupportsReviewedTransfers())
-                throw new InvalidDataException("The selected trial cannot read reviewed transfers.");
+            selected.RequireReaders(state.Version);
+            version = state.Version;
             return access;
         }
         catch { access.Dispose(); throw; }

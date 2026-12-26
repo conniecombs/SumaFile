@@ -34,8 +34,8 @@ internal static class Program
             (2, 0, 0) => CatalogVersion == 1 && CatalogWatermark == 0,
             (2, 4, 4 or 5) or (2, 5, 5) => ReceiptWatermark > 0,
             // Every job in these profiles has acceptance, receipt and ACK.
-            (3, 4 or 5 or 7, 7 or 8) or (3, 8, 8) => ReceiptWatermark >= 2 && ReceiptWatermark < CatalogWatermark
-                && CatalogWatermark % 3 == 0,
+            (3, 4 or 5 or 7, 7 or 8) or (3, 8, 8) or (4, 4 or 5 or 7 or 8 or 9, 9) =>
+                ReceiptWatermark >= 2 && ReceiptWatermark < CatalogWatermark && CatalogWatermark % 3 == 0,
             _ => false,
         };
 

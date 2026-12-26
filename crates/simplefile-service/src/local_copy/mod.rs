@@ -1,4 +1,4 @@
-//! A scoped service session for staged copies and same-volume create-only moves.
+//! A scoped service session for staged copies, replacements and file moves.
 //! Only the pilot build understands the launch options. An ordinary session
 //! cannot enter this mode through IPC.
 mod admission;
@@ -8,12 +8,14 @@ mod conflict;
 pub(crate) mod handoff;
 mod history;
 mod live;
+mod membership;
 mod migration;
 mod move_file;
 mod replacement;
 mod retention;
 mod scope;
 mod store;
+mod verified_move;
 pub(crate) use catalog::Waiter;
 pub(crate) use conflict::{inspect_conflict, resolve_conflict, ConflictRequest, ResolveConflict};
 pub(crate) use history::{apply_history, history_status, HistoryCommand, HistoryRequest};
@@ -544,7 +546,13 @@ fn run_copy(
     }
     let id = &request.operation_id;
     let existing = job.keep_both().then(|| job.existing_path()).transpose()?;
-    let mut reads = vec![Path::new(&request.source)];
+    let verified = job
+        .verified_move()
+        .then(|| verified_move::Paths::new(&fixture.profile, id, Path::new(&request.destination)));
+    let mut reads = Vec::new();
+    if verified.is_none() {
+        reads.push(Path::new(&request.source));
+    }
     if let Some(original) = existing.as_deref() {
         reads.push(original);
     }
@@ -552,6 +560,10 @@ fn run_copy(
         .replacing()
         .then(|| replacement::Paths::new(fixture, request));
     let mut writes = vec![Path::new(&request.destination)];
+    if let Some(paths) = &verified {
+        writes.insert(0, Path::new(&request.source));
+        writes.extend([paths.retained.as_path(), paths.undo.as_path()]);
+    }
     if let Some(names) = &replacement {
         writes.extend([names.ready.as_path(), names.original.as_path()]);
     }
@@ -571,7 +583,16 @@ fn run_copy(
         source.metadata().map_err(|e| e.to_string())?.len(),
     ));
     boundary(fixture, id, "before-acceptance");
-    let conflict = if replacement.is_some() {
+    let conflict = if verified.is_some() {
+        job.accept_verified_move(
+            &source,
+            &stamp,
+            reservation
+                .as_ref()
+                .ok_or("Missing verified move reservation")?,
+        )?;
+        None
+    } else if replacement.is_some() {
         let held = reservation
             .as_ref()
             .ok_or("Missing replacement reservation")?;
@@ -651,7 +672,12 @@ fn run_copy(
         .lock()
         .map_err(|_| "Copy registry failed")?
         .remove(&pass);
-    let mut execution = execution.lock().map_err(|_| "Copy worker failed")?;
+    // The worker has returned and the pass is no longer discoverable. A
+    // verified move must release its read handle before upgrading to DELETE.
+    let mut execution = Arc::try_unwrap(execution)
+        .map_err(|_| "Copy worker still active")?
+        .into_inner()
+        .map_err(|_| "Copy worker failed")?;
     // Only the existing worker's owned publication stamp can confer Undo.
     // Recovery never manufactures this stamp by reopening a target by name.
     let receipt = match result.as_deref() {
@@ -663,7 +689,9 @@ fn run_copy(
                 && item.revision == execution.published
                 && item.revision.as_ref().is_some_and(|r| !r.is_empty()) =>
         {
-            if let Some(paths) = replacement {
+            if let Some(paths) = verified {
+                verified_move::finish(fixture, request, execution, paths)?
+            } else if let Some(paths) = replacement {
                 replacement::publish(fixture, &mut execution, paths)?
             } else {
                 execution

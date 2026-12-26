@@ -39,6 +39,9 @@ const REVIEW_RECORD: u32 = 4;
 mod kept;
 #[cfg(test)]
 mod kept_tests;
+mod renumbered;
+use renumbered::ReplaceLook;
+pub use renumbered::VerifiedBackup;
 
 pub use kept::{discard_checkpoint, kept_files, Discard, KeptFile, TakenOver};
 
@@ -67,7 +70,11 @@ struct Record {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     hidden_digest: Option<[u8; 32]>,
     /// Set with `backup` on a volume that gives a renamed file a new ID.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "renumbered::decode_look"
+    )]
     look: Option<ReplaceLook>,
     /// The file that had the destination's name was sent to the Recycle Bin
     /// for this one to take the name, or was about to be. A stop before the
@@ -86,36 +93,6 @@ struct Record {
 
 fn is_false(value: &bool) -> bool {
     !*value
-}
-
-/// What the two files of a Replace looked like just before it renamed them.
-///
-/// A record tells its files by their IDs. FAT and exFAT give a file a new ID
-/// when it is renamed, so there the IDs in the record are those of names the
-/// files have left: recovery knew neither the original under its backup
-/// name nor the new file under the final name, and left the original hidden
-/// and the name empty. On such a volume the record says this as well.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-struct ReplaceLook {
-    /// The file that is moved aside: its length, and its modification time
-    /// in nanoseconds since 1970. The backup name is SumaFile's own and is
-    /// in the record; a file under it of this length and time is the
-    /// original.
-    backup_size: u64,
-    backup_modified: i64,
-    /// The length of the file that takes the name. Once the name it came
-    /// from is free, a file of this length under the final name is it.
-    placed_size: u64,
-}
-
-impl ReplaceLook {
-    fn of(original: crate::staging::Look, placed_size: u64) -> Option<Self> {
-        Some(Self {
-            backup_size: original.size,
-            backup_modified: original.modified?,
-            placed_size,
-        })
-    }
 }
 
 impl Record {
@@ -137,10 +114,10 @@ impl Record {
         let Some((backup, id)) = &self.backup else {
             return false;
         };
-        matches(backup, id)
-            || self.look.is_some_and(|look| {
-                crate::staging::looks_like(backup, look.backup_size, look.backup_modified)
-            })
+        match &self.look {
+            Some(look) => look.matches_backup(backup),
+            None => matches(backup, id),
+        }
     }
 
     /// Whether the file under the final name is the one the Replace put
@@ -149,6 +126,10 @@ impl Record {
         let Some(look) = self.look else {
             return matches(&self.destination, &self.staged_id);
         };
+        self.previous_name_absent() && look.matches_placed(&self.destination)
+    }
+
+    fn previous_name_absent(&self) -> bool {
         // Where a look was noted, the ID says nothing: the file was renamed
         // and has another, and the ID it had is the place of an entry in
         // its folder, which a stranger's new file can be given.
@@ -160,8 +141,6 @@ impl Record {
             self.staged.as_path()
         };
         matches!(name_present(came_from), Ok(false))
-            && fs::symlink_metadata(&self.destination)
-                .is_ok_and(|meta| meta.is_file() && meta.len() == look.placed_size)
     }
 }
 
@@ -517,11 +496,19 @@ impl StagingLease {
         // Where a rename gives a file a new ID, the record also says what
         // the original and the file that takes its name look like. The
         // partial file is complete by now.
-        let look = look.and_then(|original| {
-            crate::ops::record(crate::ops::Op::Stat, &self.record.staged);
-            let placed = fs::symlink_metadata(&self.record.staged).ok()?;
-            ReplaceLook::of(original, placed.len())
-        });
+        let look = if let Some(info) = look {
+            // Close any unused writer before taking a read-only snapshot.
+            drop(self.staged_file.take());
+            Some(ReplaceLook::capture(
+                original,
+                id,
+                info,
+                &self.record.staged,
+                self.record.staged_id,
+            )?)
+        } else {
+            None
+        };
         if self.record.backup.as_ref() == Some(&backup) && self.record.look == look {
             return Ok(());
         }
@@ -584,13 +571,12 @@ impl StagingLease {
 
     /// A path rename does not pin either object. Before removing the original,
     /// require the same proof of both identities as interrupted recovery.
-    pub(crate) fn check_replacement(&mut self) -> Result<(), crate::reliability::Failure> {
-        if !self.record.backup_is_there() || !self.record.is_placed() {
-            return Err(self.uncertain_destination(
-                "Could not verify the published replacement and its backup",
-            ));
-        }
-        Ok(())
+    pub(crate) fn check_replacement(
+        &mut self,
+    ) -> Result<VerifiedBackup, crate::reliability::Failure> {
+        self.record
+            .verified_backup()
+            .map_err(|error| self.uncertain_destination(error))
     }
 
     /// Freeze this lease before reporting a publication that may have been
@@ -1221,7 +1207,7 @@ impl FolderRecord {
                 + record.staged.as_os_str().len(),
         );
         encoded.push(b'\n');
-        serde_json::to_writer(&mut encoded, record).map_err(|e| e.to_string())?;
+        serde_json::to_writer(&mut encoded, &record.for_storage()).map_err(|e| e.to_string())?;
         encoded.push(b'\n');
         let writing = self
             .writing
@@ -1418,8 +1404,21 @@ impl SwapRecord {
                 destination.display()
             )
         })?;
-        let (source_id, source_look) = crate::staging::identity_and_look(source)?;
-        let (destination_id, destination_look) = crate::staging::identity_and_look(destination)?;
+        // Failure to prove either participant must not trigger the
+        // single-rename fallback used when a journal cannot be created.
+        let uncertain = |error: String| {
+            format!(
+                "{} {error}",
+                crate::reliability::UNCERTAIN_DESTINATION_PREFIX
+            )
+        };
+        let source_id = file_identity(source).map_err(uncertain)?;
+        let (destination_id, destination_look) =
+            crate::staging::identity_and_look(destination).map_err(uncertain)?;
+        let look = destination_look
+            .map(|info| ReplaceLook::capture(destination, destination_id, info, source, source_id))
+            .transpose()
+            .map_err(uncertain)?;
         let record = Record {
             version: OWN_RECORD,
             source: source.to_string_lossy().into_owned(),
@@ -1435,9 +1434,7 @@ impl SwapRecord {
             committed: true,
             moved: None,
             direct_len: None,
-            look: destination_look
-                .zip(source_look)
-                .and_then(|(original, placed)| ReplaceLook::of(original, placed.size)),
+            look,
             recycled: false,
             resume: None,
             hidden_digest: None,
@@ -1529,8 +1526,8 @@ impl SwapRecord {
 
     /// The source and the original have both been renamed by path. Do not
     /// unlink a backup unless both still match their pre-rename observations.
-    pub fn verified_replacement(&self) -> bool {
-        self.record.backup_is_there() && self.record.is_placed()
+    pub fn verified_replacement(&self) -> Result<VerifiedBackup, String> {
+        self.record.verified_backup()
     }
 
     /// The swap is over: both renames are done and the backup is gone, or
@@ -1550,7 +1547,7 @@ impl SwapRecord {
 }
 
 fn persist_own(file: &mut File, path: &Path, record: &Record) -> Result<(), String> {
-    let text = serde_json::to_vec(record).map_err(|e| e.to_string())?;
+    let text = serde_json::to_vec(&record.for_storage()).map_err(|e| e.to_string())?;
     append_line(file, path, &text)
 }
 
@@ -1716,11 +1713,12 @@ fn moved_source_guard(record: &Record) -> Result<Option<File>, ()> {
     Ok(Some(source))
 }
 
-/// A hidden file can have reached its full length with holes. Confirm the
-/// completed bytes on a handle that denies both writers and replacement.
+/// A hidden file can have reached its full length with holes, and a FAT
+/// directory entry can be reused. Confirm the completed bytes on a handle
+/// that denies both writers and replacement.
 /// Keep it open until the exclusive rename has finished.
-fn finish_hidden_move(record: &Record, expected: [u8; 32]) -> Result<(), String> {
-    let error = |why: String| format!("Retained hidden move [{}]. {why}", record.staged.display());
+fn finish_verified_move(record: &Record, expected: [u8; 32]) -> Result<(), String> {
+    let error = |why: String| format!("Retained staged move [{}]. {why}", record.staged.display());
     let mut options = OpenOptions::new();
     options.read(true);
     #[cfg(windows)]
@@ -1787,8 +1785,16 @@ fn keep_only_copy(record: &Record, report: &mut Report) -> Result<(), String> {
             record.staged.display()
         ));
     }
-    if let Some(digest) = record.hidden_digest {
-        finish_hidden_move(record, digest)?;
+    let mut digest = record.hidden_digest;
+    if let Some(look) = &record.look {
+        let expected = look.placed_digest()?;
+        if !record.backup_is_there() || digest.is_some_and(|d| d != expected) {
+            return Err("Cannot verify interrupted replacement. Both files retained.".into());
+        }
+        digest = Some(expected);
+    }
+    if let Some(digest) = digest {
+        finish_verified_move(record, digest)?;
     } else {
         rename_exclusive(&record.staged, &record.destination)
             .map_err(|e| format!("Finish interrupted move [{}]: {e}", record.staged.display()))?;
@@ -1796,7 +1802,10 @@ fn keep_only_copy(record: &Record, report: &mut Report) -> Result<(), String> {
     report.finished_moves.push(record.destination.clone());
     // The file a Replace had moved aside: the move is now finished.
     if let Some((backup, _)) = &record.backup {
-        if record.backup_is_there() {
+        if record.look.is_some() {
+            record.verified_backup()?.remove()?;
+            report.removed.push(backup.clone());
+        } else if record.backup_is_there() {
             cleanup_owned_file(backup)?;
             report.removed.push(backup.clone());
         }
@@ -1850,8 +1859,26 @@ fn recover(record: &Record, report: &mut Report) -> Result<(), String> {
 /// not a source that is gone.
 fn clean_up(record: &Record, report: &mut Report) -> Result<(), String> {
     record.check_review()?;
+    if let Some(look) = &record.look {
+        if !record.committed
+            && name_present(&record.staged)?
+            && !look.matches_placed(&record.staged)
+        {
+            return Err("Replacement staging contents changed. Both files retained.".into());
+        }
+    }
     if let Some((backup, _)) = &record.backup {
-        if record.backup_is_there() {
+        if let Some(look) = record.look {
+            if name_present(backup)? {
+                if name_present(&record.destination)? {
+                    record.verified_backup()?.remove()?;
+                    report.removed.push(backup.clone());
+                } else {
+                    look.restore(backup, &record.destination)?;
+                    report.restored.push(record.destination.clone());
+                }
+            }
+        } else if record.backup_is_there() {
             if !name_present(&record.destination)? {
                 rename_exclusive(backup, &record.destination).map_err(|e| {
                     format!(
@@ -2175,9 +2202,7 @@ pub(crate) fn recover_directory_noting(
             })?;
             continue;
         }
-        let last = lines
-            .last()
-            .and_then(|line| serde_json::from_slice::<Record>(line).ok());
+        let last = lines.last().and_then(|line| Record::decode(line));
         let owned = match last {
             // A file's own record: its last line is its state.
             Some(last)
@@ -2325,7 +2350,7 @@ fn folder_record_lines(path: &Path, lines: &[&[u8]], directory: &Path) -> Option
     let mut position = HashMap::<String, usize>::new();
     let mut read = false;
     for line in lines {
-        let Ok(record) = serde_json::from_slice::<Record>(line) else {
+        let Some(record) = Record::decode(line) else {
             continue;
         };
         read = true;
@@ -2414,6 +2439,8 @@ mod pause {
 #[cfg(test)]
 mod tests {
     use super::*;
+    mod renumbered_recovery;
+
     fn root() -> PathBuf {
         let root = crate::test_folder().join(crate::ids::generate_transfer_operation_id());
         fs::create_dir(&root).unwrap();

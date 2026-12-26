@@ -9,5 +9,6 @@
   <ItemGroup>
     <AssemblyMetadata Include="SumaFile.PilotTrial.MoveTicket" Value="7" />
     <AssemblyMetadata Include="SumaFile.PilotTrial.KeepBothTicket" Value="8" />
+    <AssemblyMetadata Include="SumaFile.PilotTrial.ReplaceTicket" Value="9" />
   </ItemGroup>
 </Project>

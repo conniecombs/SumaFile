@@ -34,6 +34,7 @@ internal sealed partial class PilotInstallation
         ct = deadline.Token;
         ct.ThrowIfCancellationRequested();
         using var previous = state.Selected.Verify(_root, state.Publisher, state.Selected.Sequence - 1);
+        previous.RequireReaders(state.Version);
         using var candidate = target.Verify(_root, state.Publisher, state.SequenceFloor);
         if (consent.BridgeSignature is not null && state.Registration is not null)
             throw new InvalidOperationException("This installation has already crossed the bridge.");
@@ -145,8 +146,9 @@ internal sealed partial class PilotInstallation
         RequireExits(state);
         CheckProfiles(state, ct);
         inventory.Revalidate();
-        if (state.Version == 2 && !inventory.SupportsReviewedTransfers())
-            throw new InvalidDataException("The trial reader must support moves and Keep both.");
+        // Applies to the candidate, startup check and any rollback target,
+        // even if no ticket has used a newly enabled format yet.
+        inventory.RequireReaders(state.Version);
         for (int i = 0; i < state.Evidence.Length; i++)
         {
             var proof = state.Evidence[i];

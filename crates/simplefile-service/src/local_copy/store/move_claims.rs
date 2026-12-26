@@ -125,7 +125,10 @@ impl Claim {
             .map_err(read_error)?;
         let proposal = Proposal::read(&tx, &self.id)?;
         proposal.check_scope(profile)?;
-        if proposal.accepted != 1 || proposal.moving || proposal.destination != self.destination {
+        if proposal.accepted != 1
+            || proposal.movement == Some(super::MoveKind::Rename)
+            || proposal.destination != self.destination
+        {
             return Err(REVIEW.into());
         }
         let (receipt, _) = Job::read_attempt(

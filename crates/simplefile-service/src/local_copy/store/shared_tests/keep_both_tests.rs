@@ -24,6 +24,10 @@ fn revision(path: &Path) -> String {
 
 impl Case {
     fn new(profile: &Path, nested: bool) -> Self {
+        Self::reviewed(profile, nested, false)
+    }
+
+    fn reviewed(profile: &Path, nested: bool, replace: bool) -> Self {
         let root = profile.parent().unwrap();
         let name = if nested {
             r"sub\photo.jpg"
@@ -42,9 +46,15 @@ impl Case {
         let from = parent(&input);
         let to = parent(&alternate);
         let source = input.to_str().unwrap();
-        let destination = alternate.to_str().unwrap();
+        let destination = if replace { &existing } else { &alternate }
+            .to_str()
+            .unwrap();
         let digest = checksum(&[
-            "keep-both-v1",
+            if replace {
+                "replace-proposal-v1"
+            } else {
+                "keep-both-v1"
+            },
             FIRST,
             source,
             destination,
@@ -54,9 +64,10 @@ impl Case {
             &original_revision,
         ]);
         let db = Connection::open(Job::ticket_path(profile, FIRST).unwrap()).unwrap();
+        db.pragma_update(None, "user_version", if replace { 9 } else { 8 })
+            .unwrap();
         db.execute_batch(
-            "PRAGMA user_version=8;
-             ALTER TABLE proposal ADD COLUMN source_parent TEXT;
+            "ALTER TABLE proposal ADD COLUMN source_parent TEXT;
              ALTER TABLE proposal ADD COLUMN destination_parent TEXT;
              ALTER TABLE proposal ADD COLUMN selected_revision TEXT;
              ALTER TABLE proposal ADD COLUMN existing_revision TEXT NOT NULL DEFAULT '';",
@@ -91,6 +102,32 @@ impl Case {
             .try_reserve(FIRST, &[&self.input, &self.existing], &[&self.alternate])
             .unwrap()
     }
+}
+
+#[test]
+fn interrupted_replacement_recovers_the_journal_without_repeating_a_rename() {
+    fixture(|profile, shared| {
+        let pair = Case::reviewed(profile, false, true);
+        attached(profile, &shared, FIRST)
+            .accept_intent(&pair.source_revision, None)
+            .unwrap();
+        drop(shared);
+        crash_attached_write(profile);
+        let ticket = Job::ticket_path(profile, FIRST).unwrap();
+        assert!(ticket.with_extension("queue-journal").exists());
+        let reopened = Shared::open(profile).unwrap();
+        let mut job = attached(profile, &reopened, FIRST);
+        assert_eq!(job.recover().unwrap().unwrap().status, "needsReview");
+        assert_eq!(
+            job.db
+                .query_one("SELECT COUNT(*) FROM replacement_steps", [], |r| r
+                    .get::<_, i64>(0))
+                .unwrap(),
+            0
+        );
+        assert_eq!(fs::read(pair.existing).unwrap(), b"original");
+        assert_eq!(fs::read(pair.input).unwrap(), b"new");
+    });
 }
 
 #[test]

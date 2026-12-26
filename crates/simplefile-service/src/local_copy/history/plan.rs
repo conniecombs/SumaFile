@@ -3,9 +3,9 @@
 use super::{catalog, hold_owned, verify_owned, LocalCopyHistory, LocalCopyReceipt};
 use crate::local_copy::{
     admission::Reservation,
-    boundary, move_file, open_input, replacement, scope, shared_session,
+    boundary, membership, open_input, replacement, scope, shared_session,
     store::{Job, PendingCopies, Swap},
-    Fixture,
+    verified_move, Fixture,
 };
 use rusqlite::{Connection, Transaction};
 use std::fs::{self, File};
@@ -44,10 +44,15 @@ impl Plan {
         undo: bool,
     ) -> Result<Self, String> {
         let shared = shared_session()?.0;
+        if job.verified_move() {
+            return Self::verified_move(fixture, job, receipt, current, undo);
+        }
         let id = job.operation_id();
         let moving = receipt.reason == "moved";
-        let membership = if moving || job.keep_both() {
-            move_file::pin_membership(&fixture.profile)?
+        let membership = if job.replacing() {
+            membership::pin(&fixture.profile, membership::Reader::Replacement)?
+        } else if moving || job.keep_both() {
+            membership::pin(&fixture.profile, membership::Reader::Reviewed)?
         } else {
             None
         };
@@ -64,7 +69,6 @@ impl Plan {
         let reservation = if moving {
             shared.admission.try_reserve(id, &[], &[from, to])?
         } else if job.replacing() {
-            job.require_unmanaged()?;
             shared
                 .admission
                 .try_reserve(id, &[input], &[output, &kept, &retained])?
@@ -127,6 +131,70 @@ impl Plan {
         })
     }
 
+    // The pair spans two volumes. Both renames stay local to their
+    // respective volume, and both vacant names must be checked up front.
+    fn verified_move(
+        fixture: &Fixture,
+        job: &Job,
+        receipt: &LocalCopyReceipt,
+        current: &LocalCopyHistory,
+        undo: bool,
+    ) -> Result<Self, String> {
+        verified_move::authorize(&fixture.profile, &receipt.destination)?;
+        let input = Path::new(&receipt.source);
+        let output = Path::new(&receipt.destination);
+        let paths = verified_move::Paths::new(&fixture.profile, job.operation_id(), output);
+        let reservation = shared_session()?.0.admission.try_reserve(
+            job.operation_id(),
+            &[],
+            &[input, output, &paths.retained, &paths.undo],
+        )?;
+        job.revalidate_parents()?;
+        let (original_path, copy_path, park, restore) = if undo {
+            (
+                paths.retained.as_path(),
+                output,
+                paths.undo.as_path(),
+                input,
+            )
+        } else {
+            (
+                input,
+                paths.undo.as_path(),
+                paths.retained.as_path(),
+                output,
+            )
+        };
+        for vacant in [park, restore] {
+            if !matches!(fs::symlink_metadata(vacant), Err(e) if e.kind()==std::io::ErrorKind::NotFound)
+            {
+                return Err("A verified move history path is occupied or unavailable".into());
+            }
+        }
+        let expected = current
+            .revision
+            .clone()
+            .ok_or("Missing owned move revision")?;
+        let pair = job.completed_swap(current.version, &expected)?;
+        let original = hold_owned(original_path, &pair.original)?;
+        let file = hold_owned(copy_path, &pair.replacement)?;
+        scope::verify_exact_leaf(original_path)?;
+        scope::verify_exact_leaf(copy_path)?;
+        Ok(Self {
+            _membership: None,
+            _reservation: reservation,
+            _source: None,
+            file,
+            expected,
+            action: Action::Exchange {
+                original,
+                pair,
+                output: restore.to_owned(),
+                park: park.to_owned(),
+            },
+        })
+    }
+
     pub(super) fn partner_id(&self) -> Result<Option<&str>, String> {
         match &self.action {
             Action::Rename { .. } => Ok(None),
@@ -163,7 +231,12 @@ impl Plan {
                 catalog::check_move_source(tx, "main", &receipt.source, &self.expected)
             }
             Action::Exchange { pair, .. } => {
-                catalog::check_move_source(tx, "main", &receipt.destination, &pair.original)
+                let original = if receipt.reason == "verifiedMove" {
+                    &receipt.source
+                } else {
+                    &receipt.destination
+                };
+                catalog::check_move_source(tx, "main", original, &pair.original)
             }
             _ => Ok(()),
         }

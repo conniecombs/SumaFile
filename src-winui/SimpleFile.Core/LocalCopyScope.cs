@@ -9,9 +9,14 @@ internal sealed class LocalCopyScope : IDisposable
     private readonly Stack<IDisposable> _pins = new();
     private readonly HashSet<string> _held = new(StringComparer.Ordinal);
     private readonly string _root;
+    private readonly string _output;
     private const int MaxDepth = 32;
 
-    private LocalCopyScope(string profile) => _root = Path.GetDirectoryName(profile)!;
+    private LocalCopyScope(string profile, string? output = null)
+    {
+        _root = Path.GetDirectoryName(profile)!;
+        _output = output ?? Path.Combine(_root, "output");
+    }
 
     internal static bool IsFolder(string root, string path)
     {
@@ -41,15 +46,73 @@ internal sealed class LocalCopyScope : IDisposable
             ContainsLeaf(right, Path.GetFileName(left.AsSpan()));
     }
 
-    internal static bool Accepts(string input, string output, string source, string folder)
+    // Match the service's private_leaf, including NTFS case aliases. Apply
+    // this to new selections only, so older tickets can still be inspected.
+    internal static bool IsPrivateFile(string path)
+    {
+        const string prefix = ".sumafile-";
+        var name = Path.GetFileName(path);
+        if (!name.StartsWith(prefix, StringComparison.OrdinalIgnoreCase)) return false;
+        var suffix = Path.GetExtension(name);
+        return (suffix.Equals(".undo", StringComparison.OrdinalIgnoreCase) ||
+            suffix.Equals(".ready", StringComparison.OrdinalIgnoreCase)) &&
+            name.Length == prefix.Length + 32 + suffix.Length &&
+            name.Substring(prefix.Length, 32).All(char.IsAsciiHexDigit);
+    }
+
+    internal static void RequireSelectable(string source, string destination)
+    {
+        if (IsPrivateFile(source) || IsPrivateFile(destination))
+            throw new InvalidDataException("The file name is reserved for transfer recovery.");
+    }
+
+    internal static bool Accepts(string input, string output, string source, string folder) =>
+        !IsPrivateFile(source) && Fits(input, output, source, folder);
+
+    private static bool Fits(string input, string output, string source, string folder)
     {
         var name = Path.GetFileName(source);
         return ValidPart(name) && Path.GetDirectoryName(source) is { } parent &&
             IsFolder(input, parent) && IsFolder(output, folder) && source == Path.Combine(parent, name);
     }
 
-    internal static bool Nested(string profile, string source, string destination, bool alternate = false, bool replace = false)
+    // Reading a v10 ticket must remain possible after the external drive
+    // disappears. This check is lexical only, even for a missing drive.
+    private static string VerifiedRoot(string profile, string source, string destination)
     {
+        static bool DrivePath(string path) => path.Length >= 3 && char.IsAsciiLetter(path[0])
+            && path[1] == ':' && path[2] == '\\';
+        if (!DrivePath(profile) || !DrivePath(destination) || !char.IsAsciiLetterUpper(destination[0]) ||
+            Path.GetFileName(profile) != "profile" || !profile[3..].Split('\\').All(SyncPaths.ValidPart))
+            throw new InvalidDataException("Expected a local pilot drive and profile.");
+        var workspace = Path.GetDirectoryName(profile)!;
+        var input = Path.Combine(workspace, "input");
+        var output = Path.Combine(destination[0] + workspace[1..], "output");
+        var name = Path.GetFileName(source);
+        if (Path.GetDirectoryName(destination) is not { } folder || name.TrimEnd() != name ||
+            !Fits(input, output, source, folder) || destination != Path.Combine(folder, name))
+            throw new InvalidDataException("Choose matching names in the pilot input and output folders.");
+        return output;
+    }
+
+    internal static string VerifiedMoveOutput(string profile, string source, string destination, string? authorizedDrive)
+    {
+        var output = VerifiedRoot(profile, source, destination);
+        RequireSelectable(source, destination);
+        if (output[0] != char.ToUpperInvariant(profile[0]) && authorizedDrive != output[0].ToString())
+            throw new InvalidDataException("The selected drive is not enabled for verified moves.");
+        return output;
+    }
+
+    internal static bool Nested(string profile, string source, string destination,
+        bool alternate = false, bool replace = false, bool verifiedMove = false)
+    {
+        if (verifiedMove)
+        {
+            if (alternate || replace) throw new InvalidDataException("A verified move cannot resolve a copy conflict.");
+            _ = VerifiedRoot(profile, source, destination);
+            return true;
+        }
         var workspace = Path.GetDirectoryName(profile)!;
         var input = Path.Combine(workspace, "input");
         var output = Path.Combine(workspace, "output");
@@ -59,7 +122,7 @@ internal sealed class LocalCopyScope : IDisposable
         if (replace)
         {
             if (alternate || name.TrimEnd() != name || Path.GetDirectoryName(destination) is not { } target ||
-                !Accepts(input, output, source, target) || destination != Path.Combine(target, name))
+                !Fits(input, output, source, target) || destination != Path.Combine(target, name))
                 throw new InvalidDataException("Replacement requires matching file names in input and output.");
             return true;
         }
@@ -67,7 +130,7 @@ internal sealed class LocalCopyScope : IDisposable
         {
             var other = Path.GetFileName(destination);
             if (Path.GetDirectoryName(destination) is not { } parent ||
-                !Accepts(input, output, source, parent) || !ValidPart(other) ||
+                !Fits(input, output, source, parent) || !ValidPart(other) ||
                 name.TrimEnd() != name || other.TrimEnd() != other ||
                 other.Equals(name, StringComparison.OrdinalIgnoreCase) || destination != Path.Combine(parent, other))
                 throw new InvalidDataException("Keep both requires a different file name in the output folder.");
@@ -75,7 +138,7 @@ internal sealed class LocalCopyScope : IDisposable
         }
         if (SyncPaths.ValidPart(name) && source == Path.Combine(input, name) &&
             destination == Path.Combine(output, name)) return false;
-        if (Path.GetDirectoryName(destination) is not { } folder || !Accepts(input, output, source, folder)
+        if (Path.GetDirectoryName(destination) is not { } folder || !Fits(input, output, source, folder)
             || destination != Path.Combine(folder, name))
             throw new InvalidDataException("Choose matching file names under the engine input and output folders.");
         return true;
@@ -95,24 +158,33 @@ internal sealed class LocalCopyScope : IDisposable
     // A matching leaf replacement is identified by its ticket, not by its path.
     internal static bool RequiresParents(string profile, LocalCopyReceipt receipt) =>
         Nested(profile, receipt.Source, receipt.Destination,
-            !Path.GetFileName(receipt.Source).Equals(Path.GetFileName(receipt.Destination), StringComparison.Ordinal));
+            !Path.GetFileName(receipt.Source).Equals(Path.GetFileName(receipt.Destination), StringComparison.Ordinal),
+            verifiedMove: receipt.Reason == "verifiedMove");
 
-    internal static LocalCopyScope Hold(string profile, params string[] folders)
+    internal static LocalCopyScope Hold(string profile, params string[] folders) =>
+        new LocalCopyScope(profile).PinAll(folders);
+
+    internal static LocalCopyScope HoldVerifiedMove(string profile, string source, string destination)
     {
-        var scope = new LocalCopyScope(profile);
+        var output = LocalCopyPilot.RequireVerifiedMoveScope(profile, source, destination);
+        return new LocalCopyScope(profile, output).PinAll([Path.GetDirectoryName(source)!, Path.GetDirectoryName(destination)!]);
+    }
+
+    private LocalCopyScope PinAll(string[] folders)
+    {
         try
         {
-            foreach (var path in folders) scope.Pin(path);
-            return scope;
+            foreach (var path in folders) Pin(path);
+            return this;
         }
-        catch { scope.Dispose(); throw; }
+        catch { Dispose(); throw; }
     }
 
     // Pin each directory once, including siblings discovered later in a
     // bounded walk. Keep every parent stable until preflight completes.
     internal void Pin(string path)
     {
-        if (!IsFolder(Path.Combine(_root, "input"), path) && !IsFolder(Path.Combine(_root, "output"), path))
+        if (!IsFolder(Path.Combine(_root, "input"), path) && !IsFolder(_output, path))
             throw new InvalidDataException("The folder is outside the copy workspace.");
         foreach (var folder in PilotInventory.Ancestors(path))
         {

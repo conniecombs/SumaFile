@@ -95,7 +95,8 @@ submission was interrupted.
 
 ## Review a replacement
 
-In an unmanaged pilot workspace, put different text in `input\notes.txt`
+Use an unmanaged workspace or a [version 3 managed installation](MANAGED_UPDATE_PILOT.md).
+Put different text in `input\notes.txt`
 and `output\notes.txt`. Select just the input file and copy it to the
 output folder. Choose **Review replacement…** and check both full paths.
 Try cancelling first. Both dialogs default to Cancel. Neither file should
@@ -106,7 +107,7 @@ the output now contains its text. In the copy window, refresh and use
 **Undo** to restore the original output. **Redo** returns the new copy.
 Changing the source, the output or the retained file blocks the next
 history action. Replacement is unavailable for moves, folder contents,
-multi-file selections and managed profiles.
+multi-file selections and older managed profiles.
 
 An interruption can leave the output name vacant. Preserve the entire
 workspace and [check both versions](ENGINE_PILOT.md#reviewed-replacements)

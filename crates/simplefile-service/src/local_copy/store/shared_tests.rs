@@ -796,7 +796,14 @@ fn crash_during_attached_write_child() {
     let shared = Shared::open(profile).unwrap();
     let mut job = attached(profile, &shared, FIRST);
     let receipt = job.attempt().unwrap();
+    let replacing = job.replacing();
     let tx = job.db.transaction().unwrap();
+    if replacing {
+        tx.execute_batch(
+            "INSERT INTO replacement_steps VALUES(0,'prepared','old','new','uncommitted')",
+        )
+        .unwrap();
+    }
     Job::settle(
         &tx,
         receipt,
@@ -812,6 +819,18 @@ fn crash_during_attached_write_child() {
     std::process::exit(86);
 }
 
+fn crash_attached_write(profile: &Path) {
+    let child = std::process::Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "local_copy::store::shared_tests::crash_during_attached_write_child",
+        ])
+        .env(CRASH_PROFILE, profile)
+        .output()
+        .unwrap();
+    assert_eq!(child.status.code(), Some(86), "{child:?}");
+}
+
 #[test]
 fn startup_recovers_both_hot_journals_before_reconciling_the_accepted_ticket() {
     fixture(|profile, shared| {
@@ -819,15 +838,7 @@ fn startup_recovers_both_hot_journals_before_reconciling_the_accepted_ticket() {
             .accept("original")
             .unwrap();
         drop(shared);
-        let child = std::process::Command::new(std::env::current_exe().unwrap())
-            .args([
-                "--exact",
-                "local_copy::store::shared_tests::crash_during_attached_write_child",
-            ])
-            .env(CRASH_PROFILE, profile)
-            .output()
-            .unwrap();
-        assert_eq!(child.status.code(), Some(86), "{child:?}");
+        crash_attached_write(profile);
         let ticket = Job::ticket_path(profile, FIRST).unwrap();
         let journal = ticket.with_extension("queue-journal");
         let index_journal = ticket.with_file_name("copy-index.db-journal");

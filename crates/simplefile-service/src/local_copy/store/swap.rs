@@ -2,7 +2,7 @@
 //! appends three committed rows. Only a complete pair can authorize history.
 //! Neither an interrupted acceptance nor a pending history command is retried.
 use super::{checksum, storage_error, Job, PinnedConflict, Reviewed};
-use crate::local_copy::{admission::Reservation, history, move_file, Submit};
+use crate::local_copy::{admission::Reservation, history, Submit};
 use rusqlite::{params, Connection};
 use std::fs::File;
 use std::path::Path;
@@ -49,13 +49,6 @@ impl Job {
             || self.replacement_revision() != Some(existing)
         {
             return Err("The file pair does not match this replacement".into());
-        }
-        self.require_unmanaged()
-    }
-
-    pub(in crate::local_copy) fn require_unmanaged(&self) -> Result<(), String> {
-        if move_file::pin_membership(Path::new(&self.profile))?.is_some() {
-            return Err("The managed reader does not support replacement".into());
         }
         Ok(())
     }
@@ -120,9 +113,15 @@ impl Job {
         version: i64,
         revision: &str,
     ) -> Result<Swap, String> {
-        let original = self
-            .replacement_revision()
-            .ok_or("Missing replacement intent")?;
+        let original = if self.verified_move() {
+            self.proposal
+                .selection
+                .as_ref()
+                .map(|s| s.revision.as_str())
+        } else {
+            self.replacement_revision()
+        }
+        .ok_or("Missing original file revision")?;
         let mut stmt = self
             .db
             .prepare(

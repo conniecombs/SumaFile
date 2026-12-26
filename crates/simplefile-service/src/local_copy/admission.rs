@@ -70,6 +70,26 @@ impl Reservation {
         Ok(())
     }
 
+    pub(super) fn require_verified_move(&self, source: &File) -> Result<(), String> {
+        let identity = file_id_from_handle(source).ok_or("Cannot identify move source")?;
+        let state = self.admission.state()?;
+        let Some([from, output, kept, undo]) = state.active.get(&self.id).map(Vec::as_slice) else {
+            return Err("Expected four reserved move paths".into());
+        };
+        if !from.write
+            || from.leaf.object != Some(identity)
+            || identity.1 == 0
+            || kept.leaf.parent.0 != identity.0
+            || output.leaf.parent != undo.leaf.parent
+            || [output, kept, undo]
+                .iter()
+                .any(|s| !s.write || s.leaf.object.is_some())
+        {
+            return Err("A move path changed or a reserved name is occupied".into());
+        }
+        Ok(())
+    }
+
     // Reads of the two reviewed files are distinct from the single write.
     // An existing short-name alias also has an object ID and is not vacant.
     pub(super) fn require_alternate(&self, source: &File, existing: &File) -> Result<(), String> {
@@ -215,6 +235,16 @@ impl Admission {
                 return Err("Invalid replacement reservations".into());
             }
             ready
+        } else if let [from, output, kept, undo] = scopes.as_mut_slice() {
+            if !from.write
+                || from.leaf.object.is_none()
+                || !output.write
+                || !kept.write
+                || !undo.write
+            {
+                return Err("Invalid verified move reservations".into());
+            }
+            output
         } else {
             let mut writes = scopes.iter_mut().filter(|scope| scope.write);
             let only = writes.next().ok_or("No reserved destination")?;

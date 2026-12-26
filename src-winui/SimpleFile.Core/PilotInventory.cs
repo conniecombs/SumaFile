@@ -269,8 +269,9 @@ internal sealed partial class PilotInventory : IDisposable
 
     // A successful trial on an empty profile proves nothing about its
     // ticket readers. Inspect the signed, pinned DLL without loading it.
-    // Profiles with moves or Keep both must also pass the v3 shadow trial.
-    internal bool SupportsReviewedTransfers()
+    // Each selection version requires every reader from the previous one.
+    // Do not grant a newer format based on a replacement declaration alone.
+    internal int SupportedSelectionVersion()
     {
         var (_, file) = _files.Single(pair => pair.Entry.Path == "SumaFile.PilotTrial.dll");
         file.Position = 0;
@@ -278,6 +279,7 @@ internal sealed partial class PilotInventory : IDisposable
         var metadata = image.GetMetadataReader();
         var move = false;
         var keepBoth = false;
+        var replace = false;
         foreach (var handle in metadata.GetAssemblyDefinition().GetCustomAttributes())
         {
             var attribute = metadata.GetCustomAttribute(handle);
@@ -299,11 +301,22 @@ internal sealed partial class PilotInventory : IDisposable
                     if (keepBoth || value.ReadSerializedString() != "8") throw Invalid();
                     keepBoth = true;
                     break;
+                case "SumaFile.PilotTrial.ReplaceTicket":
+                    if (replace || value.ReadSerializedString() != "9") throw Invalid();
+                    replace = true;
+                    break;
                 default: continue;
             }
             if (value.ReadUInt16() != 0 || value.RemainingBytes != 0) throw Invalid();
         }
-        return move && keepBoth;
+        if (!move || !keepBoth) return 1;
+        return replace ? PilotSelection.Replacements : PilotSelection.ReviewedTransfers;
+    }
+
+    internal void RequireReaders(int selectionVersion)
+    {
+        if (selectionVersion > 1 && SupportedSelectionVersion() < selectionVersion)
+            throw new InvalidDataException("The trial cannot read all transfer formats enabled for this installation.");
     }
 
     internal void Revalidate()

@@ -8,30 +8,6 @@ namespace SimpleFile.Tests;
 
 public sealed partial class LocalCopyPilotTests
 {
-    private sealed partial class ManagedSetup
-    {
-        internal int LegacyReaderSequence { get; init; }
-        internal bool OmitKeepBothReader { get; init; }
-
-        // Model an otherwise valid trial missing one required reader declaration.
-        // Only change this fixture's private copy, before describing and signing it.
-        private string LegacyReaderSource(string source)
-        {
-            var folder = Directory.CreateDirectory(Path.Combine(Root, "legacy-reader")).FullName;
-            foreach (var path in Directory.GetFiles(source))
-                File.Copy(path, Path.Combine(folder, Path.GetFileName(path)));
-            var assembly = Path.Combine(folder, "SumaFile.PilotTrial.dll");
-            var bytes = File.ReadAllBytes(assembly);
-            var key = OmitKeepBothReader ? "SumaFile.PilotTrial.KeepBothTicket"u8 : "SumaFile.PilotTrial.MoveTicket"u8;
-            var offset = bytes.AsSpan().IndexOf(key);
-            Assert.True(offset >= 0);
-            Assert.Equal(-1, bytes.AsSpan(offset + key.Length).IndexOf(key));
-            bytes[offset] = (byte)'X';
-            File.WriteAllBytes(assembly, bytes);
-            return folder;
-        }
-    }
-
     private sealed class EnrolledMove
     {
         private readonly ProfileFixture _files;
@@ -62,14 +38,6 @@ public sealed partial class LocalCopyPilotTests
             Assert.Equal(Original.Split('.').Take(5), FileRevision.Read(path).Split('.').Take(5));
             Assert.False(File.Exists(Kept));
         }
-    }
-
-    private static async Task<string> OpenManagedAdmission(NamedPipeJsonClient client, CancellationToken ct)
-    {
-        var state = await client.GetLocalCopyAdmissionAsync(ct);
-        Assert.True(state.Frozen && state.Drained);
-        await client.SetLocalCopyAdmissionAsync(state.Epoch, HistoryCommand(), state.Version, false, ct);
-        return state.Epoch;
     }
 
     [Theory]
@@ -310,7 +278,7 @@ public sealed partial class LocalCopyPilotTests
     [Fact]
     public async Task ManagedTransactionMoveLegacyBaselineStillAcceptsCopiesButCannotReserveMoves()
     {
-        using var setup = new ManagedSetup { LegacyReaderSequence = 1 };
+        using var setup = new ManagedSetup { MissingReader = (1, TrialReader.Move) };
         await setup.StartAsync();
         Assert.Equal(1, setup.Install.Read().Version);
         var f = Assert.Single(setup.Profiles);
@@ -332,9 +300,9 @@ public sealed partial class LocalCopyPilotTests
     [Fact]
     public async Task ManagedTransactionMoveRejectsLegacyCandidateBeforeTrialAndRollsBackToCompatibleReader()
     {
-        using var setup = new ManagedSetup { LegacyReaderSequence = 2 };
+        using var setup = new ManagedSetup { MissingReader = (2, TrialReader.Move) };
         await setup.StartAsync();
-        Assert.Equal(2, setup.Install.Read().Version);
+        Assert.Equal(3, setup.Install.Read().Version);
         var f = Assert.Single(setup.Profiles);
         var move = new EnrolledMove(f);
         var ct = setup.Ct;

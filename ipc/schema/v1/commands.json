@@ -387,12 +387,12 @@
     "submit_local_move": {
       "params": { "epoch": "string", "operationId": "string", "source": "string", "destination": "string", "sourceRevision": "string" },
       "result": "LocalCopyReceipt",
-      "notes": "An explicit move in a shared pilot session. Bind the selected revision and both original folders to one new same-name destination on the same NTFS volume. Never replace, resubmit as a copy or delete by path. Only an exact replay of an accepted move can return its original outcome."
+      "notes": "An explicit move in a shared NTFS pilot session. Bind the selected revision and both original folders to one vacant same-name destination. Version 7 renames on one volume. An explicit unmanaged version 10 ticket verifies a staged copy on the chosen drive and retains the original for Undo. Never replace, resubmit as a copy or delete by path. Only an exact replay of an accepted move can return its original outcome."
     },
     "submit_local_replace": {
       "params": { "epoch": "string", "operationId": "string", "source": "string", "destination": "string", "sourceRevision": "string", "existingRevision": "string" },
       "result": "LocalCopyReceipt",
-      "notes": "Reviewed same-name replacement in a shared, unmanaged NTFS pilot only. Bind both revisions and parent identities to the v9 ticket. Retain the prior destination before publishing the staged copy. A lost reply never authorizes another replacement."
+      "notes": "Reviewed same-name replacement in a shared NTFS pilot, unmanaged or enrolled with a version 3 selection. Bind both revisions and parent identities to the v9 ticket. Retain the prior destination before publishing the staged copy. A lost reply never authorizes another replacement."
     },
     "get_local_copy_receipt": {
       "params": { "operationId": "string" },

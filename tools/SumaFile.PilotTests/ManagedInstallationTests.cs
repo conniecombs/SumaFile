@@ -53,7 +53,8 @@ public sealed partial class LocalCopyPilotTests
         internal PilotRelease Stage(long sequence)
         {
             var source = Path.Combine(Build.Root, sequence == 1 ? "trial-baseline" : "trial-source");
-            if (sequence == LegacyReaderSequence) source = LegacyReaderSource(source);
+            if (MissingReader is { } missing && sequence == missing.Sequence)
+                source = LegacyReaderSource(source, missing.Reader);
             var manifest = PilotInventory.Describe(Root, source, sequence, DateTimeOffset.UtcNow.AddHours(1).ToUnixTimeSeconds());
             var bytes = JsonSerializer.SerializeToUtf8Bytes(manifest);
             var signature = _key.SignData(bytes, HashAlgorithmName.SHA256);

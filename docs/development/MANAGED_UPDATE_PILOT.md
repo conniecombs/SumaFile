@@ -43,9 +43,10 @@ creates a version 3 or 4 catalog. The trial measures catalog versions 1–4
 and the minimum and maximum ticket versions in each profile. Version 4
 is a flat copy, 5 binds nested selections, 7 moves one file and 8 copies
 to a reviewed alternate name. An unresolved version 6 skip cannot drain.
-Version 9 replacement tickets require an unmanaged workspace. The managed
-trial cannot validate the two retained versions or their exchange history.
-A version 5, 7 or 8 ticket or a newer catalog
+Version 9 binds a reviewed replacement to both file revisions. Version 10
+verified moves remain outside managed workspaces because their Undo state
+can span volumes.
+A version 5, 7, 8 or 9 ticket or a newer catalog
 requires matching projected and acknowledged receipts for every job.
 The original version 1 catalog with only version 4 tickets can still drain
 after a durable terminal result. The trial is limited to 4,096 jobs and
@@ -56,15 +57,22 @@ Explorer launch invalidates prior consent.
 Keep the catalog with its original stage. Do not downgrade the catalog,
 discard retained files or rerun the trial on a partial profile.
 
-New enrollment checks the signed trial assembly for both reader declarations
-before creating a version 2 selection. The membership marker binds the
-installation and profile directory identities. Legacy version 1 selections
-continue to support copies and skips. They cannot create moves or Keep both
-tickets. A version 2 installation requires both readers at each generation
-change, including rollback. The probe reads a version 2 shadow for existing
-copy layouts and version 3 for any profile containing a move or Keep both.
+New enrollment checks the signed trial assembly for move, Keep both and
+replacement readers before creating a version 3 selection. The membership
+marker binds the installation and profile directory identities. Version 1
+selections keep copies and skips. Version 2 adds move and Keep both.
+Version 3 adds replacement. Each generation change, including rollback,
+requires the readers promised by that selection, even in an empty profile.
+The probe reads a version 2 shadow for the original copy layouts, version 3
+for moves or Keep both and version 4 for profiles with replacement tickets.
 
-An undone move has returned the original file to input. It must have no
+For a completed replacement, the trial checks the staged identity, receipt,
+checksums and each prepared, parked and published step against history.
+The profile must retain exactly the original in `replace-<id>.kept` after
+publication or Redo, or the new copy in `undo-<id>.kept` after Undo.
+An incomplete exchange or an extra, missing or changed file blocks the trial.
+
+An undone version 7 move has returned the original file to input. It must have no
 `.kept` file. An undone copy still requires exactly its own retained file.
 The trial checks the receipts and journals, including compacted histories.
 It leaves input and output files in place. The engine verifies current

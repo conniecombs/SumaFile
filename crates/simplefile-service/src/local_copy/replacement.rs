@@ -33,6 +33,8 @@ pub(crate) fn submit_replace(request: SubmitReplace) -> Result<LocalCopyReceipt,
         destination: request.destination,
     };
     job.match_replace(&copy, &request.source_revision, &request.existing_revision)?;
+    let _membership =
+        super::membership::pin(&fixture.profile, super::membership::Reader::Replacement)?;
     run_copy(fixture, &copy, job)
 }
 
@@ -125,8 +127,12 @@ impl Exchange<'_> {
     ) -> Result<String, String> {
         let id = job.operation_id();
         let undo = version % 2 == 1;
-        job.revalidate_selection()?;
-        scope::verify_exact_leaf(self.destination)?;
+        if job.verified_move() {
+            job.revalidate_parents()?;
+        } else {
+            job.revalidate_selection()?;
+            scope::verify_exact_leaf(self.destination)?;
+        }
         self.verify_pair(&pair)?;
         job.record_swap(version, "prepared", &pair)?;
         if version == 0 {
@@ -144,7 +150,11 @@ impl Exchange<'_> {
         } else {
             boundary(fixture, id, "after-history-park");
         }
-        job.revalidate_selection()?;
+        if job.verified_move() {
+            job.revalidate_parents()?;
+        } else {
+            job.revalidate_selection()?;
+        }
         self.verify_pair(&pair)?;
         if undo {
             pair.original = rename(self.original, &pair.original, self.destination)?;
@@ -166,7 +176,7 @@ impl Exchange<'_> {
     }
 }
 
-fn rename(file: &File, before: &str, target: &Path) -> Result<String, String> {
+pub(super) fn rename(file: &File, before: &str, target: &Path) -> Result<String, String> {
     staging::rename_handle_exclusive(file, target)
         .map_err(|e| format!("Replacement rename needs review: {e}"))?;
     let after = staging::published_revision(file).ok_or("Missing post-rename revision")?;

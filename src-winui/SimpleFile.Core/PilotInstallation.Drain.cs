@@ -60,7 +60,7 @@ internal sealed partial class PilotInstallation
             var frozen = open.Frozen ? open : await client.SetLocalCopyAdmissionAsync(open.Epoch,
                 Guid.NewGuid().ToString("N"), open.Version, true, ct);
             RequireFrozen(evidence[i], frozen);
-            evidence[i] = await Capture(client, Profile(state.Members[i]), evidence[i], ct, atFreeze: true);
+            evidence[i] = await Capture(client, Profile(state.Members[i]), evidence[i], state.Version, ct, atFreeze: true);
             Save(state);
         }
 
@@ -82,7 +82,7 @@ internal sealed partial class PilotInstallation
                 frozen = await client.GetLocalCopyAdmissionAsync(ct);
                 RequireFrozen(evidence[i], frozen);
             }
-            evidence[i] = await Capture(client, profile, evidence[i], ct);
+            evidence[i] = await Capture(client, profile, evidence[i], state.Version, ct);
             Save(state);
         }
 
@@ -105,7 +105,7 @@ internal sealed partial class PilotInstallation
     }
 
     private static async Task<PilotEvidence> Capture(NamedPipeJsonClient client, string profile,
-        PilotEvidence owner, CancellationToken ct, bool atFreeze = false)
+        PilotEvidence owner, int selectionVersion, CancellationToken ct, bool atFreeze = false)
     {
         // Replay the bounded durable prefix without projecting receipts or
         // requiring a UI acknowledgement. Fail on gaps even across page boundaries.
@@ -159,7 +159,7 @@ internal sealed partial class PilotInstallation
                 throw new InvalidDataException("Ticket and catalog disagree.");
         }
         owner = owner with { CatalogWatermark = page.HighWater, ReceiptWatermark = receipt };
-        var captured = ReadProfile(profile, owner, ct, receipts, catalog);
+        var captured = ReadProfile(profile, owner, selectionVersion, ct, receipts, catalog);
         if ((captured.CatalogVersion != 1 || captured.MaxTicketVersion >= 5) &&
             operations.Values.Any(value => value != "acknowledged"))
             throw new InvalidDataException("Newer transfer layouts require acknowledged receipts.");
@@ -275,6 +275,7 @@ internal sealed partial class PilotInstallation
                     throw new IOException("Could not restore admission.");
             }
             using var previous = state.Selected.Verify(_root, state.Publisher, state.Selected.Sequence - 1);
+            previous.RequireReaders(state.Version);
             bridge?.Revalidate();
             return Publish(state, PilotPhase.Deferred, "Update deferred. The previous generation remains selected.");
         }

@@ -183,7 +183,7 @@ internal sealed partial class ExplorerEngineRoute : IDisposable
 
     private static TransferOperationStatus Outcome(TransferOperationViewModel row, LocalCopyReceipt receipt, bool replace)
     {
-        if (receipt.Status == "completed" && row.Move == (receipt.Reason == "moved"))
+        if (receipt.Status == "completed" && row.Move == (receipt.Reason is "moved" or "verifiedMove"))
             return TransferOperationStatus.Completed;
         if (receipt.Reason == "cancelledBeforeStart") return TransferOperationStatus.Cancelled;
         if (receipt.Reason == "destinationExists") row.SetErrorMessage("The destination already exists. Nothing was replaced.");

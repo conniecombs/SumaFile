@@ -8,7 +8,9 @@ conflict choices for copies, including Keep both and a separately confirmed
 subfolders and queue up to 32 individual files. It can also
 [copy folder contents](ENGINE_EXPLORER.md#copy-folder-contents) into an
 existing matching tree or [move selected files](ENGINE_EXPLORER.md#move-selected-files)
-with separate confirmation. The original copy picker lists root files. Each test creates its own
+with separate confirmation. The original copy picker lists root files and
+can offer [verified moves between volumes](#verified-moves-between-volumes).
+Each test creates its own
 sibling `profile` directory. Never point these tools at a desktop profile.
 
 The standalone Rust executable requires the `engine-pilot` Cargo feature.
@@ -119,10 +121,11 @@ use different checksum inputs from copies. A move cannot be submitted as
 a copy, accepted by a Skip command or claimed by the old transfer queue.
 Keep the matching build with the workspace. New [managed test installations](MANAGED_UPDATE_PILOT.md)
 require the enrolled profile, its original installation and a selected
-trial reader that supports both moves and Keep both. Older selections
-remain eligible for their original copy operations.
+trial reader that supports moves, Keep both and replacements. Existing
+version 2 installations still support moves and Keep both. Version 1
+selections remain eligible for their original copy operations.
 
-Each move reserves both names for writing. Its durable pending record
+Each version 7 move reserves both names for writing. Its durable pending record
 retains the original NTFS volume and file ID through a crash, including
 before a terminal receipt exists. The engine accepts the operation before
 one exclusive handle rename. A successful receipt uses `completed` and
@@ -130,7 +133,7 @@ one exclusive handle rename. A successful receipt uses `completed` and
 acceptance without a receipt leads to review without another rename.
 
 Before a move or a history change, the engine also checks pending version
-4, 5 and 8 copy tickets. An external rename cannot release the source,
+4, 5 and 8 copies and version 10 verified moves. An external rename cannot release the source,
 staged file or the original occupant of a Keep both copy. If a ticket is busy or its staging
 record is still being written, wait for the copy to settle and try again.
 Missing or inconsistent evidence after an interruption requires review.
@@ -141,6 +144,30 @@ an `undo-*.kept` copy or send a move through the ordinary copy Undo stack.
 An interrupted action blocks conflicting work pending review.
 On restart the control window restores the latest 64 distinct operations.
 Each file in a selection has its own history entry.
+
+### Verified moves between volumes
+
+Use a disposable, unmanaged shared workspace. Set
+`SUMAFILE_PILOT_MOVE_DRIVE` to one uppercase drive letter before launching
+the supervisor and desktop. Both drives must be fixed local NTFS. Create
+the destination's `output` folder in advance at the same workspace path
+on that drive. Use the workspace's own drive letter to exercise this
+copy path without a second volume. Leave the variable unset to hide it.
+
+In the copy window, select one root file, choose **Move and verify** and
+check both paths before confirming. The destination must be vacant.
+This explicit version 10 ticket uses `submit_local_move`. The engine
+flushes, verifies and publishes a new file, then checks both revisions
+and the preserved metadata before renaming the source into
+`profile\move-<operationId>.kept`. **This frees no space on the source
+drive.** The receipt reason is `verifiedMove` and history starts at `moved`.
+
+Undo parks the verified copy beside the destination as
+`.sumafile-<operationId>.undo` and restores the retained source. Redo
+reverses those steps. Each rename stays on its own volume. Keep both
+trees, the profile and the same drive choice available for history.
+After an interruption, look up the original ID. If it needs review, keep
+all surviving files on both volumes and do not repeat the move.
 
 ### Reviewed alternate names
 
@@ -153,7 +180,8 @@ alternate destination. Undo and Redo leave the existing file alone.
 
 ### Reviewed replacements
 
-Only an unmanaged Explorer session can propose a version 9 ticket. The
+Explorer can propose a version 9 ticket in an unmanaged workspace or a
+[version 3 managed installation](MANAGED_UPDATE_PILOT.md). The
 `submit_local_replace` command must match the epoch, operation ID, paths
 and both reviewed revisions. An ordinary copy, skip or move cannot become
 a replacement. [Try both confirmations](ENGINE_EXPLORER.md#review-a-replacement)
@@ -319,6 +347,6 @@ exercise rollback of interrupted writes to the ticket and index.
 
 The build digest detects mixed staged files and roots. It supplies no
 publisher trust or signed update path. The fixture does not qualify ordinary
-desktop transfers, arbitrary directories, overwrites, cross-volume moves, provider or
+desktop transfers, arbitrary directories, general overwrites, untested volume pairs, provider or
 network storage, Windows logoff, production safe mode or app updates.
 Leave the feature off for regular builds.

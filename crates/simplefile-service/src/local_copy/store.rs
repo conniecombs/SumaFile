@@ -74,10 +74,16 @@ struct Proposal {
     accepted: i64,
     // Unlike a temporary v6 skip choice, a v7 move remains distinct through
     // acceptance, recovery, projection and every history action.
-    moving: bool,
+    movement: Option<MoveKind>,
     reviewed: Option<Reviewed>,
     selection: Option<Selection>,
     skip_only: Option<SkipChoice>,
+}
+
+#[derive(PartialEq)]
+enum MoveKind {
+    Rename,
+    Verified,
 }
 
 #[derive(PartialEq)]
@@ -200,7 +206,7 @@ impl Proposal {
     ) -> Result<Self, String> {
         let fields = match layout {
             4 => "SELECT id,source,destination,checksum,accepted FROM proposal",
-            5 | 7 => "SELECT id,source,destination,checksum,accepted,source_parent,destination_parent,selected_revision FROM proposal",
+            5 | 7 | 10 => "SELECT id,source,destination,checksum,accepted,source_parent,destination_parent,selected_revision FROM proposal",
             8 | 9 => "SELECT id,source,destination,checksum,accepted,source_parent,destination_parent,selected_revision,existing_revision FROM proposal",
             _ => return Err("Unsupported local copy proposal layout".into()),
         };
@@ -212,14 +218,18 @@ impl Proposal {
                     destination: row.get(2)?,
                     checksum: row.get(3)?,
                     accepted: row.get(4)?,
-                    moving: layout == 7,
+                    movement: match layout {
+                        7 => Some(MoveKind::Rename),
+                        10 => Some(MoveKind::Verified),
+                        _ => None,
+                    },
                     reviewed: match layout {
                         8 => Some(Reviewed::KeepBoth(row.get(8)?)),
                         9 => Some(Reviewed::Replace(row.get(8)?)),
                         _ => None,
                     },
                     skip_only: choice,
-                    selection: if matches!(layout, 5 | 7..=9) {
+                    selection: if matches!(layout, 5 | 7..=10) {
                         Some(Selection {
                             from: row.get(5)?,
                             to: row.get(6)?,
@@ -232,8 +242,14 @@ impl Proposal {
             })
             .map_err(storage_error)?;
         let mut fields = vec![operation_id, &proposal.source, &proposal.destination];
-        if proposal.moving {
-            fields.insert(0, "move-proposal-v1");
+        if let Some(kind) = &proposal.movement {
+            fields.insert(
+                0,
+                match kind {
+                    MoveKind::Rename => "move-proposal-v1",
+                    MoveKind::Verified => "verified-move-proposal-v1",
+                },
+            );
         }
         if let Some(selected) = &proposal.selection {
             fields.extend([
@@ -264,7 +280,7 @@ impl Proposal {
     }
 
     fn require_copy(&self, skip: Option<(&str, &str)>) -> Result<(), String> {
-        if self.moving {
+        if self.movement.is_some() {
             return Err("A move ticket cannot authorize a copy or skip".into());
         }
         if self.reviewed.is_some() && skip.is_some() {
@@ -343,6 +359,9 @@ impl Proposal {
 
     fn check_scope(&self, profile: &Path) -> Result<(), String> {
         let root = profile.parent().ok_or("Missing fixture root")?;
+        if self.movement == Some(MoveKind::Verified) {
+            return super::scope::validate_verified_move(root, &self.source, &self.destination);
+        }
         if matches!(self.reviewed, Some(Reviewed::KeepBoth(_))) {
             return super::scope::validate_keep_both(root, &self.source, &self.destination);
         }
@@ -357,7 +376,7 @@ impl Proposal {
                 destination: self.destination.clone(),
             },
         )?;
-        if (nested || self.moving) != self.selection.is_some() {
+        if (nested || self.movement.is_some()) != self.selection.is_some() {
             return Err("Wrong ticket version for this copy scope".into());
         }
         Ok(())
@@ -447,7 +466,8 @@ impl Job {
             .map_err(storage_error)?;
         let known: bool = probe.query_one(
             "SELECT NOT EXISTS(SELECT 1 FROM sqlite_schema WHERE
-             type NOT IN ('table','index') OR tbl_name NOT IN ('proposal','copy_attempt','copy_stage','skip_choice'))",
+             type NOT IN ('table','index') OR (tbl_name NOT IN ('proposal','copy_attempt','copy_stage','skip_choice')
+             AND NOT (tbl_name='replacement_steps' AND (SELECT user_version FROM pragma_user_version) IN (9,10))))",
             [], |row| row.get(0)
         ).map_err(storage_error)?;
         if !known {
@@ -687,7 +707,7 @@ impl Job {
         proposal: &Proposal,
         indexed: bool,
     ) -> Result<Option<(LocalCopyReceipt, bool)>, String> {
-        if (proposal.moving || proposal.reviewed.is_some()) && !indexed {
+        if (proposal.movement.is_some() || proposal.reviewed.is_some()) && !indexed {
             return Err("This transfer requires a shared profile".into());
         }
         let attempt = (proposal.accepted == 1)
@@ -705,7 +725,9 @@ impl Job {
         let mut rows = query.query([&proposal.id]).map_err(storage_error)?;
         let mismatch = "The copy ticket disagrees with the profile index";
         if let Some((receipt, acknowledged)) = &attempt {
-            if proposal.moving && matches!(receipt.status.as_str(), "accepted" | "needsReview") {
+            if proposal.movement == Some(MoveKind::Rename)
+                && matches!(receipt.status.as_str(), "accepted" | "needsReview")
+            {
                 catalog::verify_pending_move(db, receipt)?;
             }
             for phase in 1..=receipt.sequence + i64::from(*acknowledged) {
@@ -760,7 +782,7 @@ impl Job {
         destination: &str,
         revision: &str,
     ) -> Result<(), String> {
-        if !self.proposal.moving
+        if self.proposal.movement.is_none()
             || self.changes.is_none()
             || self.proposal.source != source
             || self.proposal.destination != destination
@@ -777,6 +799,10 @@ impl Job {
 
     pub(super) fn nested(&self) -> bool {
         self.proposal.selection.is_some()
+    }
+
+    pub(super) fn verified_move(&self) -> bool {
+        self.proposal.movement == Some(MoveKind::Verified)
     }
 
     pub(super) fn keep_both(&self) -> bool {
@@ -810,17 +836,26 @@ impl Job {
     }
 
     pub(super) fn revalidate_at(&self, owned: &Path) -> Result<(), String> {
+        self.revalidate_parents()?;
+        if self.nested() {
+            super::scope::verify_spelling(owned)?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn revalidate_parents(&self) -> Result<(), String> {
         if let Some(selected) = &self.proposal.selection {
             super::scope::verify_parent(&self.proposal.source, &selected.from)?;
             super::scope::verify_parent(&self.proposal.destination, &selected.to)?;
-            super::scope::verify_spelling(owned)?;
         }
         Ok(())
     }
 
     fn intent(profile: &str, proposal: &Proposal, source_revision: &str) -> String {
         checksum(&[
-            if proposal.moving {
+            if proposal.movement == Some(MoveKind::Verified) {
+                "local-move-v2:create-only:staged:retain"
+            } else if proposal.movement == Some(MoveKind::Rename) {
                 "local-move-v1:create-only:rename"
             } else if matches!(proposal.reviewed, Some(Reviewed::Replace(_))) {
                 "local-replace-v1:retain:staged:flush"
@@ -834,7 +869,10 @@ impl Job {
     }
 
     pub(super) fn proposed(&self) -> Result<super::Submit, String> {
-        if self.proposal.accepted != 0 || self.proposal.moving || self.proposal.reviewed.is_some() {
+        if self.proposal.accepted != 0
+            || self.proposal.movement.is_some()
+            || self.proposal.reviewed.is_some()
+        {
             return Err("Expected an unaccepted ordinary copy ticket".into());
         }
         Ok(super::Submit {
@@ -893,7 +931,10 @@ impl Job {
         let path = self.existing_path()?;
         let conflict = PinnedConflict {
             existing: super::open_input(path.to_str().ok_or("Invalid existing file")?)?,
-            _membership: super::move_file::pin_membership(Path::new(&self.profile))?,
+            _membership: super::membership::pin(
+                Path::new(&self.profile),
+                super::membership::Reader::Reviewed,
+            )?,
         };
         reservation.require_alternate(source, &conflict.existing)?;
         self.recheck_conflict(source, source_revision, &conflict)?;
@@ -930,11 +971,32 @@ impl Job {
         super::history::verify_owned(&conflict.existing, revision)
     }
 
+    pub(super) fn accept_verified_move(
+        &mut self,
+        source: &File,
+        stamp: &str,
+        reservation: &super::admission::Reservation,
+    ) -> Result<(), String> {
+        if !self.verified_move()
+            || self.changes.is_none()
+            || !super::history::same_move(stamp, stamp)
+        {
+            return Err("Expected a verified move with a bound source".into());
+        }
+        reservation.require_verified_move(source)?;
+        super::history::verify_owned(source, stamp)?;
+        super::scope::verify_exact_leaf(Path::new(&self.proposal.source))?;
+        self.accept_intent(stamp, None).map(|_| ())
+    }
+
     pub(super) fn accept_move(&mut self, source_revision: &str) -> Result<Option<File>, String> {
-        if !self.proposal.moving || self.changes.is_none() {
+        if self.proposal.movement != Some(MoveKind::Rename) || self.changes.is_none() {
             return Err("A move requires a shared move ticket".into());
         }
-        let membership = super::move_file::pin_membership(Path::new(&self.profile))?;
+        let membership = super::membership::pin(
+            Path::new(&self.profile),
+            super::membership::Reader::Reviewed,
+        )?;
         self.accept_intent(source_revision, None)?;
         Ok(membership)
     }
@@ -955,6 +1017,11 @@ impl Job {
         source_revision: &str,
         skip: Option<(&str, &str)>,
     ) -> Result<Option<LocalCopyReceipt>, String> {
+        if super::scope::private_leaf(&self.proposal.source)
+            || super::scope::private_leaf(&self.proposal.destination)
+        {
+            return Err("Reserved pilot transfer name".into());
+        }
         if self.proposal.accepted != 0
             || source_revision.is_empty()
             || self
@@ -967,7 +1034,7 @@ impl Job {
         }
         let digest = Self::intent(&self.profile, &self.proposal, source_revision);
         let replaced = self.replacement_revision().map(str::to_owned);
-        let mutated = if self.proposal.moving {
+        let mutated = if self.proposal.movement.is_some() {
             Some(source_revision)
         } else {
             replaced.as_deref()
@@ -992,6 +1059,11 @@ impl Job {
         if let Some(revision) = replaced.as_deref() {
             catalog::check_move_source(&tx, "catalog", &self.proposal.destination, revision)?;
             swap::create(&tx)?;
+        } else if self.proposal.movement == Some(MoveKind::Verified) {
+            // This is a staged publication. Keep the copy-style pending claim
+            // so PendingCopies protects both file IDs even after a restart.
+            catalog::check_move_source(&tx, "catalog", &self.proposal.source, source_revision)?;
+            swap::create(&tx)?;
         }
         if self.changes.is_some() {
             catalog::accept_transfer(
@@ -999,8 +1071,7 @@ impl Job {
                 &self.proposal.id,
                 &digest,
                 &self.proposal.destination,
-                self.proposal
-                    .moving
+                (self.proposal.movement == Some(MoveKind::Rename))
                     .then_some((&self.proposal.source, source_revision)),
             )?;
         }
@@ -1065,7 +1136,9 @@ impl Job {
     // Retain the staging identity even if the worker later retires its own
     // journal. This is evidence for review, never permission to remove a file.
     pub(super) fn record_stage(&self, path: &Path, identity: &str) -> Result<(), String> {
-        self.proposal.require_copy(None)?;
+        if !self.verified_move() {
+            self.proposal.require_copy(None)?;
+        }
         let changed = self
             .db
             .execute(
@@ -1081,7 +1154,9 @@ impl Job {
     }
 
     fn attempt(&self) -> Result<LocalCopyReceipt, String> {
-        if (self.proposal.moving || self.proposal.reviewed.is_some()) && self.changes.is_none() {
+        if (self.proposal.movement.is_some() || self.proposal.reviewed.is_some())
+            && self.changes.is_none()
+        {
             return Err("This transfer requires a shared profile".into());
         }
         Self::read_attempt(&self.db, &self.profile, &self.proposal).map(|(attempt, _)| attempt)
@@ -1273,12 +1348,21 @@ mod shared_tests;
 
 fn valid_terminal(proposal: &Proposal, status: &str, reason: &str, revision: Option<&str>) -> bool {
     match (status, reason) {
-        ("completed", "published") if !proposal.moving => {
+        ("completed", "published") if proposal.movement.is_none() => {
             revision.is_some_and(|stamp| !stamp.trim().is_empty())
         }
-        ("completed", "moved") if proposal.moving => proposal.selection.as_ref().is_some_and(|s| {
-            revision.is_some_and(|stamp| super::history::same_move(&s.revision, stamp))
-        }),
+        ("completed", "verifiedMove") if proposal.movement == Some(MoveKind::Verified) => {
+            proposal.selection.as_ref().is_some_and(|s| {
+                revision.is_some_and(|stamp| {
+                    super::verified_move::matches_publication(&s.revision, stamp)
+                })
+            })
+        }
+        ("completed", "moved") if proposal.movement == Some(MoveKind::Rename) => {
+            proposal.selection.as_ref().is_some_and(|s| {
+                revision.is_some_and(|stamp| super::history::same_move(&s.revision, stamp))
+            })
+        }
         ("failed", "destinationExists" | "cancelledBeforeStart")
         | ("needsReview", "interrupted" | "ownershipUncertain" | "inspectionFailed") => {
             revision.is_none()

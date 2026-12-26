@@ -101,7 +101,7 @@ internal sealed partial class ExplorerEngineRoute
                 // The number of conflicts alone is insufficient. A folder
                 // containing one occupied file is still a folder command.
                 var replaceSource = allowReplace && review is not null &&
-                    files is [{ ExactPair: true } file] && LocalCopyPilot.IsUnmanaged(_profile)
+                    files is [{ ExactPair: true } file] && PilotInstallation.SupportsReplacement(_profile)
                     ? file.Source : null;
                 return (files, review is null ? Array.Empty<string>() : SuggestAlternatives(files, ct), replaceSource);
             }, ct);

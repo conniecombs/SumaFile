@@ -292,6 +292,8 @@ fn move_refuses_unverified_members_and_tampered_kind_or_parent() {
         assert_committed(profile, &shared, 0);
         let managed = profile.join(r"pilot-install\profiles\member\profile");
         fs::create_dir_all(&managed).unwrap();
-        assert!(crate::local_copy::move_file::pin_membership(&managed).is_err());
+        use crate::local_copy::membership::{pin, Reader};
+        assert!(pin(&managed, Reader::Reviewed).is_err());
+        assert!(pin(&managed, Reader::Replacement).is_err());
     });
 }

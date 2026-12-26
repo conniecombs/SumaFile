@@ -197,7 +197,7 @@ pub(super) fn check_destination(
         let command: String = row.get(7).map_err(error)?;
         let partner = pending_partner(&receipt, &command, version, &pending)?;
         if admission::pending_overlap(&receipt.destination, destination)?
-            || receipt.reason == "moved"
+            || matches!(receipt.reason.as_str(), "moved" | "verifiedMove")
                 && admission::pending_overlap(&receipt.source, destination)?
             || moving.is_some_and(|file| {
                 partner == Some(file)
@@ -224,7 +224,7 @@ fn original(epoch: &str, id: &str) -> Result<LocalCopyReceipt, String> {
             snapshot.acknowledged
                 && r.undo_eligible
                 && r.status == "completed"
-                && matches!(r.reason.as_str(), "published" | "moved")
+                && matches!(r.reason.as_str(), "published" | "moved" | "verifiedMove")
                 && r.revision.is_some()
         })
         .ok_or("Expected an acknowledged, completed transfer")?;
@@ -323,7 +323,7 @@ fn read(
         epoch: epoch.into(),
         operation_id: receipt.operation_id.clone(),
         version: 0,
-        state: if receipt.reason == "moved" {
+        state: if matches!(receipt.reason.as_str(), "moved" | "verifiedMove") {
             "moved"
         } else {
             "copied"
@@ -357,7 +357,7 @@ fn read(
             || digest != receipt.intent_digest
             || revision.as_deref().is_some_and(|rev| {
                 let original = receipt.revision.as_deref().unwrap_or_default();
-                if receipt.reason == "moved" {
+                if matches!(receipt.reason.as_str(), "moved" | "verifiedMove") {
                     !same_move(original, rev)
                 } else {
                     !same_publication(original, rev)

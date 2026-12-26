@@ -6,40 +6,6 @@ namespace SimpleFile.Tests;
 
 public sealed partial class LocalCopyPilotTests
 {
-    private sealed class ManagedConflict
-    {
-        private readonly ProfileFixture _files;
-        private readonly string _occupied, _original, _selected;
-        internal readonly string Source, Destination;
-
-        internal ManagedConflict(ProfileFixture files, bool nested = false)
-        {
-            _files = files;
-            Source = files.Input(nested ? @"nested\name.txt" : "name.txt");
-            _occupied = files.Output(nested ? @"nested\name.txt" : "name.txt");
-            Destination = files.Output(nested ? @"nested\name (2).txt" : "name (2).txt");
-            Directory.CreateDirectory(Path.GetDirectoryName(Source)!);
-            Directory.CreateDirectory(Path.GetDirectoryName(_occupied)!);
-            File.WriteAllText(Source, "new contents");
-            File.WriteAllText(_occupied, "old contents");
-            _selected = FileRevision.Read(Source);
-            _original = FileRevision.Read(_occupied);
-        }
-
-        internal Guid Reserve() =>
-            LocalCopyPilot.ReserveKeepBoth(_files.Profile, Source, Destination, _selected, _original);
-
-        internal void Check(bool published)
-        {
-            Assert.Equal(_selected, FileRevision.Read(Source));
-            Assert.Equal("new contents", File.ReadAllText(Source));
-            Assert.Equal(_original, FileRevision.Read(_occupied));
-            Assert.Equal("old contents", File.ReadAllText(_occupied));
-            if (published) Assert.Equal(Hash(Source), Hash(Destination));
-            else Assert.False(File.Exists(Destination));
-        }
-    }
-
     [Theory]
     [InlineData(8, false)]
     [InlineData(7, true)]
@@ -180,7 +146,7 @@ public sealed partial class LocalCopyPilotTests
     [Fact]
     public async Task ManagedTransactionKeepBothRollsBackCandidateWithOnlyMoveReaderSupport()
     {
-        using var setup = new ManagedSetup { LegacyReaderSequence = 2, OmitKeepBothReader = true };
+        using var setup = new ManagedSetup { MissingReader = (2, TrialReader.KeepBoth) };
         await setup.StartAsync();
         var f = Assert.Single(setup.Profiles);
         var conflict = new ManagedConflict(f);
@@ -204,7 +170,7 @@ public sealed partial class LocalCopyPilotTests
     [Fact]
     public async Task ManagedTransactionKeepBothRequiresAnEnrolledReaderBeforeReservation()
     {
-        using var setup = new ManagedSetup { LegacyReaderSequence = 1, OmitKeepBothReader = true };
+        using var setup = new ManagedSetup { MissingReader = (1, TrialReader.KeepBoth) };
         await setup.EnrollAsync();
         Assert.Equal(1, setup.Install.Read().Version);
         var f = Assert.Single(setup.Profiles);

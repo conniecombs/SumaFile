@@ -77,9 +77,7 @@ impl KeptFile {
 /// the record's complete lines. The state is the last line that is one.
 pub(super) fn state_of(lines: &[u8]) -> Option<(Record, Kept)> {
     let lines = || lines.split(|byte| *byte == b'\n');
-    let record = lines()
-        .rev()
-        .find_map(|line| serde_json::from_slice::<Record>(line).ok())?;
+    let record = lines().rev().find_map(Record::decode)?;
     Some((record, crate::resume::fold(lines())))
 }
 

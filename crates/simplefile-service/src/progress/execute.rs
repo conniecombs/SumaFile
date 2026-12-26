@@ -6347,14 +6347,15 @@ fn swap_source_into_place(
             }),
         };
     }
-    if !record.verified_replacement() {
-        left_for_recovery();
-        return Err(record.hold_for_review(Failure::from(
-            "Could not verify the moved file and its replacement backup",
-        )));
-    }
+    let verified = match record.verified_replacement() {
+        Ok(verified) => verified,
+        Err(error) => {
+            left_for_recovery();
+            return Err(record.hold_for_review(Failure::from(error)));
+        }
+    };
     // Promotion already committed: never replay it just because backup cleanup failed.
-    match crate::transfer_staging::remove_file_or_link(&backup, "destination backup") {
+    match verified.remove() {
         Ok(()) => {
             record.finish();
             Ok(Swapped::Yes)
@@ -6587,6 +6588,25 @@ mod uncertain_move_tests {
             .unwrap()
             .is_uncertain_destination());
         fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn a_missing_swap_participant_cannot_trigger_an_unjournaled_rename() {
+        let root = super::super::bench::unique_root("missing-swap-file");
+        let source = root.join("original");
+        let target = root.join("target");
+        for (present, missing) in [(&source, &target), (&target, &source)] {
+            fs::create_dir_all(&root).unwrap();
+            fs::write(present, b"keep me").unwrap();
+            let records = FolderRecords::new("missing-swap-file");
+            let failure = swap_source_into_place(&source, &target, &records, None)
+                .err()
+                .unwrap();
+            assert!(failure.is_uncertain_destination(), "{failure}");
+            assert_eq!(fs::read(present).unwrap(), b"keep me");
+            assert!(!missing.exists());
+            fs::remove_dir_all(&root).unwrap();
+        }
     }
 
     #[test]

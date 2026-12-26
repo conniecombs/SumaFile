@@ -34,9 +34,16 @@ uses `moved` and preserves the source file ID. Clients replay and acknowledge
 via the same receipt and history methods as copies. The initial history
 state is `moved`. Undo returns the file to its original vacant name.
 
+The same command can accept an explicit version 10 proposal in an
+unmanaged shared workspace. A [verified move](../../docs/development/ENGINE_PILOT.md#verified-moves-between-volumes)
+publishes a new identity and retains the original on the source volume.
+The completed receipt uses `verifiedMove` and history starts at `moved`.
+Version 7 never switches to this path automatically.
+
 The [local replacement golden](v1/goldens/local-replace.json) shows the
-separate `submit_local_replace` command. Only a shared, unmanaged NTFS
-pilot can accept this version 9 ticket. The source and destination have
+separate `submit_local_replace` command. Shared NTFS pilots can accept
+version 9 in unmanaged workspaces and version 3 managed installations.
+The source and destination have
 the same file name. The proposal binds both parent identities, the source
 revision and the exact existing revision reviewed by the user. The engine
 retains the original destination before publishing the staged file.

@@ -307,7 +307,7 @@ pub(crate) fn ids_change_on_rename(path: &Path) -> bool {
     }
     #[cfg(windows)]
     {
-        open_for_identity(path).is_ok_and(|file| is_on_a_volume_that_changes_ids(&file))
+        open_for_identity(path).is_ok_and(|file| renumbers_files(&file))
     }
     #[cfg(not(windows))]
     {
@@ -317,7 +317,15 @@ pub(crate) fn ids_change_on_rename(path: &Path) -> bool {
 }
 
 #[cfg(windows)]
-fn is_on_a_volume_that_changes_ids(file: &fs::File) -> bool {
+fn query_renumbering(file: &fs::File) -> std::io::Result<bool> {
+    if pretended_ids_change() {
+        return Ok(true);
+    }
+    volume_renumbers_files(file)
+}
+
+#[cfg(windows)]
+fn volume_renumbers_files(file: &fs::File) -> std::io::Result<bool> {
     use std::os::windows::io::AsRawHandle;
     use windows_sys::Win32::Storage::FileSystem::GetVolumeInformationByHandleW;
 
@@ -335,13 +343,15 @@ fn is_on_a_volume_that_changes_ids(file: &fs::File) -> bool {
         )
     };
     if ok == 0 {
-        return false;
+        return Err(std::io::Error::last_os_error());
     }
     let length = name
         .iter()
         .position(|&unit| unit == 0)
-        .unwrap_or(name.len());
-    is_fat_family(&String::from_utf16_lossy(&name[..length]))
+        .filter(|&length| length > 0)
+        .ok_or_else(|| std::io::Error::other("Missing file system name"))?;
+    let name = String::from_utf16(&name[..length]).map_err(std::io::Error::other)?;
+    Ok(is_fat_family(&name))
 }
 
 /// Whether the file open as `file` is on a volume without lasting file IDs
@@ -349,7 +359,9 @@ fn is_on_a_volume_that_changes_ids(file: &fs::File) -> bool {
 /// also when it is encrypted, which writes it anew.
 #[cfg(windows)]
 pub fn renumbers_files(file: &fs::File) -> bool {
-    pretended_ids_change() || is_on_a_volume_that_changes_ids(file)
+    // An unknown volume cannot justify relaxing a file ID check. Creating
+    // an ownership record needs a definite answer in either direction.
+    query_renumbering(file).unwrap_or(false)
 }
 
 /// Windows names the file system of a volume: `FAT` (for FAT12 and FAT16),
@@ -388,6 +400,17 @@ fn modified_nanos(meta: &fs::Metadata) -> Option<i64> {
     }
 }
 
+/// Only a confirmed stable ID allows a replacement record without a look.
+#[cfg(any(windows, test))]
+fn replacement_look(
+    renumbers: std::io::Result<bool>,
+    metadata: impl FnOnce() -> std::io::Result<fs::Metadata>,
+) -> std::io::Result<Option<Look>> {
+    renumbers?
+        .then(|| metadata().map(|meta| Look::of(&meta)))
+        .transpose()
+}
+
 /// The identity of the file at `path`, and, on a volume that gives a renamed
 /// file a new ID ([`ids_change_on_rename`]), also what the file looks like.
 /// The file is opened once for both.
@@ -398,10 +421,12 @@ pub(crate) fn identity_and_look(path: &Path) -> Result<(FileIdentity, Option<Loo
         let file = open_for_identity(path)?;
         let identity = file_id_from_handle(&file)
             .ok_or_else(|| format!("Cannot establish file identity [{}]", path.display()))?;
-        let look = (pretended_ids_change() || is_on_a_volume_that_changes_ids(&file))
-            .then(|| file.metadata().ok())
-            .flatten()
-            .map(|meta| Look::of(&meta));
+        let look = replacement_look(query_renumbering(&file), || file.metadata()).map_err(|e| {
+            format!(
+                "Cannot establish replacement identity [{}]: {e}",
+                path.display()
+            )
+        })?;
         Ok((identity, look))
     }
     #[cfg(not(windows))]
@@ -1302,7 +1327,7 @@ fn open_source_for_verification(path: &Path) -> Result<fs::File, String> {
 }
 
 #[cfg(windows)]
-fn delete_open_source(file: &fs::File, path: &Path) -> Result<(), String> {
+pub(crate) fn delete_open_source(file: &fs::File, path: &Path) -> Result<(), String> {
     use std::os::windows::io::AsRawHandle;
     use windows_sys::Win32::Storage::FileSystem::{
         FileBasicInfo, FileDispositionInfo, FileDispositionInfoEx, GetFileInformationByHandleEx,
@@ -2614,11 +2639,12 @@ fn promote_attempt_leased(
             }
         });
     }
-    if let Some(owner) = lease.as_deref_mut() {
-        owner.check_replacement()?;
-    }
     // Promotion already committed: never replay it just because backup cleanup failed.
-    remove_file_or_link(&backup_path, "destination backup").map_err(|e| {
+    let cleanup = match lease.as_deref_mut() {
+        Some(owner) => owner.check_replacement()?.remove(),
+        None => remove_file_or_link(&backup_path, "destination backup"),
+    };
+    cleanup.map_err(|e| {
         let reason = format!(
             "Published, but backup cleanup failed [{}]: {e}",
             backup_path.display()
@@ -2822,7 +2848,7 @@ pub fn guard_published_destination(
                 path.display()
             )
         })?;
-    let unstable = pretended_ids_change() || is_on_a_volume_that_changes_ids(&file);
+    let unstable = renumbers_files(&file);
     if !unstable && file_id_from_handle(&file) != Some(expected) {
         return Err(format!(
             "Copied, source retained: the published destination changed [{}]",
@@ -2847,12 +2873,11 @@ pub fn guard_published_destination(
             None => {
                 let mut source = open_source_for_verification(source_path)?;
                 let hash = hash_file_contents_to_the_end(&mut source)?;
-                // A source with a change time, on a volume whose IDs last, is
-                // proven unchanged at its deletion by its ID and change time,
-                // as on any other move. Only one without (itself on FAT or
-                // exFAT) is hashed again there.
-                let recheck =
-                    version.change_time.is_none() || is_on_a_volume_that_changes_ids(&source);
+                // Query the source independently of any simulated destination.
+                // Skip hashing at deletion only for a known stable volume
+                // with a change timestamp.
+                let recheck = version.change_time.is_none()
+                    || volume_renumbers_files(&source).unwrap_or(true);
                 (hash, recheck)
             }
         };
@@ -4244,6 +4269,22 @@ mod tests {
         )
         .unwrap());
         fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn a_failed_volume_or_metadata_read_cannot_create_an_id_only_replacement_record() {
+        use super::replacement_look;
+        use std::io::ErrorKind;
+
+        let unreadable = || Err(ErrorKind::PermissionDenied.into());
+        let unknown = replacement_look(Err(ErrorKind::TimedOut.into()), unreadable);
+        assert_eq!(unknown.unwrap_err().kind(), ErrorKind::TimedOut);
+        let fat = replacement_look(Ok(true), unreadable);
+        assert_eq!(fat.unwrap_err().kind(), ErrorKind::PermissionDenied);
+        assert_eq!(
+            replacement_look(Ok(false), || unreachable!()).unwrap(),
+            None
+        );
     }
 
     #[test]

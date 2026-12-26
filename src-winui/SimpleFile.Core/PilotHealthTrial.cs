@@ -35,9 +35,15 @@ internal static class PilotHealthTrial
         var path = Path.Combine(shadows, transaction + ".json");
         var snapshot = JsonSerializer.SerializeToUtf8Bytes(new
         {
-            // A reader restricted to copy tickets must reject the entire move
-            // shadow, including when it is the predecessor being probed.
-            Version = evidence.MaxTicketVersion >= 7 ? 3 : 2,
+            // Earlier trials must reject the entire shadow if any ticket
+            // uses a layout they cannot verify, including during rollback.
+            Version = evidence.MaxTicketVersion switch
+            {
+                0 or 4 or 5 => 2,
+                7 or 8 => 3,
+                9 => 4,
+                _ => throw new InvalidDataException("Unsupported trial ticket layout."),
+            },
             evidence.ProfileId, evidence.MinTicketVersion, evidence.MaxTicketVersion, evidence.CatalogVersion,
             WorkspaceVersion = 1, CommandLayoutVersion = 2, evidence.CatalogWatermark, evidence.ReceiptWatermark,
             evidence.StateDigest, evidence.AcceptedSet,

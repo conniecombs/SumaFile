@@ -24,6 +24,7 @@ internal sealed class PilotWindow : Window
     private readonly ListView _copies = List("Recent transfers", "Copies");
     private readonly Button _refresh = ActionButton("Refresh", "Refresh");
     private readonly Button _start = ActionButton("Copy to output", "Start");
+    private readonly Button _move = ActionButton("Move and verify…", "VerifiedMove");
     private readonly Button _pause = ActionButton("Pause", "Pause");
     private readonly Button _cancel = ActionButton("Cancel copy", "Cancel");
     private readonly Button _history = ActionButton("Undo copy", "History");
@@ -53,7 +54,10 @@ internal sealed class PilotWindow : Window
         page.Children.Add(panes);
         if (Application.Current.Resources.TryGetValue("AccentButtonStyle", out var accent) && accent is Style style)
             _start.Style = style;
-        page.Children.Add(Pair(_hint, _start));
+        var actions = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
+        actions.Children.Add(_move);
+        actions.Children.Add(_start);
+        page.Children.Add(Pair(_hint, actions));
         page.Children.Add(Text("Recent transfers", 18, true));
         _copies.Height = 126;
         page.Children.Add(_copies);
@@ -74,6 +78,7 @@ internal sealed class PilotWindow : Window
         _input.SelectionChanged += (_, _) => ShowSelection();
         _copies.SelectionChanged += (_, _) => ShowSelection();
         _refresh.Click += async (_, _) => await UpdateAsync(manual: true);
+        _move.Click += async (_, _) => await ReviewMoveAsync();
         _start.Click += async (_, _) =>
         {
             if (SelectedFile is not { } file) return;
@@ -107,6 +112,7 @@ internal sealed class PilotWindow : Window
         {
             _closed = true;
             _timer.Stop();
+            DialogHost.HideDialogsOn(page.XamlRoot);
             _lifetime.Cancel();
             _ = DetachAsync();
         };
@@ -116,7 +122,41 @@ internal sealed class PilotWindow : Window
     private PilotFile? SelectedFile => _state?.Input.Files.ElementAtOrDefault(_input.SelectedIndex);
     private PilotCopy? SelectedCopy => _state?.Copies.ElementAtOrDefault(_copies.SelectedIndex);
 
-    private async Task UpdateAsync(bool manual, Func<CancellationToken, Task>? command = null)
+    private async Task ReviewMoveAsync()
+    {
+        if (_closed || _busy || !_connected || _state?.ReviewVerifiedMove(SelectedFile) is not { } review) return;
+        try
+        {
+            var dialog = new ContentDialog
+            {
+                XamlRoot = Content.XamlRoot,
+                Title = "Move and verify this file?",
+                Content = EngineConflictDialog.ReviewContent(
+                    "Both folders must already exist. The engine copies and verifies the file, then moves the original " +
+                    "from Input into the profile for Undo. This frees no space on the input drive. Keep both folders " +
+                    "and the profile together. No existing file will be replaced.",
+                    [$"Move from\n{review.Source}", $"Move to\n{review.Destination}"]),
+                PrimaryButtonText = "Move file",
+                CloseButtonText = "Cancel",
+                DefaultButton = ContentDialogButton.Close,
+            };
+            if (await DialogHost.ShowIfFreeAsync(dialog) != ContentDialogResult.Primary || _closed) return;
+            if (!_connected || _state?.ReviewVerifiedMove(SelectedFile) != review)
+            {
+                Notice("The selection or engine changed. Refresh and review the file again.");
+                return;
+            }
+            _selectLatest = true;
+            await UpdateAsync(manual: true, ct => _desktop.StartVerifiedMoveAsync(review, ct),
+                "Move not confirmed. Check both folders, the selected file and the output drive, then refresh.");
+        }
+        catch (Exception)
+        {
+            if (!_closed) Notice("The move review could not open. Refresh and try again.");
+        }
+    }
+
+    private async Task UpdateAsync(bool manual, Func<CancellationToken, Task>? command = null, string? failure = null)
     {
         if (_closed || _busy || !manual && (_requests.CurrentCount == 0 || _failures >= 3)) return;
         if (manual) { _busy = true; ShowSelection(); }
@@ -149,7 +189,7 @@ internal sealed class PilotWindow : Window
             _connection.Text = "Waiting for a verified engine connection";
             Notice(command is null
                 ? "Could not refresh the workspace. Check the engine and select Refresh."
-                : "The request could not be confirmed. Refresh to check the file and its current state.");
+                : failure ?? "The request could not be confirmed. Refresh to check the file and its current state.");
         }
         finally
         {
@@ -186,7 +226,7 @@ internal sealed class PilotWindow : Window
         }
         _connection.Text = next.EngineId == 0 ? "Engine unavailable. Reopen the pilot to reconnect."
             : $"Engine {next.EngineId} connected" + (next.FromBackup ? "   ·   Previous workspace restored" : "");
-        Notice(next.LostReply ? "The submit reply was lost. Check the engine status below before starting another copy." : "");
+        Notice(next.LostReply ? "The submit reply was lost. Check the engine status below before starting another transfer." : "");
         _rendering = false;
     }
 
@@ -198,9 +238,13 @@ internal sealed class PilotWindow : Window
         var copy = SelectedCopy;
         _refresh.IsEnabled = !_busy;
         _start.IsEnabled = ready && _state?.CanStart(file) == true;
+        _move.Visibility = _state?.VerifiedMoveDrive is null ? Visibility.Collapsed : Visibility.Visible;
+        _move.IsEnabled = ready && _state?.ReviewVerifiedMove(file) is not null;
+        if (_state?.VerifiedMoveDrive is { } drive) _move.Content = $"Move and verify on {drive}:…";
         _pause.IsEnabled = ready && copy?.CanPauseOrResume == true;
         _pause.Content = copy?.Pause?.Requested == true ? "Resume" : "Pause";
         _cancel.IsEnabled = ready && copy?.CanControl == true;
+        _cancel.Content = copy?.VerifiedMove == true ? "Cancel move" : "Cancel copy";
         _history.Visibility = copy?.History is null ? Visibility.Collapsed : Visibility.Visible;
         _history.IsEnabled = ready && _state is { SafeMode: false, Frozen: false }
             && copy is { UndoEligible: true } or { RedoEligible: true };
@@ -210,7 +254,10 @@ internal sealed class PilotWindow : Window
         _history.Content = replace ? (redo ? "Redo replacement" : "Undo replacement")
             : move ? (redo ? "Redo move" : "Undo move") : (redo ? "Redo copy" : "Undo copy");
         AutomationProperties.SetName(_history, (string)_history.Content);
-        ToolTipService.SetToolTip(_history, replace
+        ToolTipService.SetToolTip(_history, copy?.VerifiedMove == true
+            ? (redo ? "Restore the verified output and retain the original in the profile."
+                : "Return the original to Input and keep the verified file beside the output for Redo.")
+            : replace
             ? (redo ? "Put the verified new copy back in Output and retain the original for Undo."
                 : "Restore the retained original to Output and keep the new copy for Redo.")
             : move
@@ -227,9 +274,11 @@ internal sealed class PilotWindow : Window
             { CapacityBlock: "pendingFull" } => "Too many unresolved transfers. Wait for active transfers or review interrupted work, then refresh.",
             { CapacityBlock: not null } => "The engine has reached a transfer limit. Refresh to check availability.",
             { Input.Available: false } or { Output.Available: false } => "A folder is unavailable. Restore it and select Refresh.",
-            { Submitting: true } => "The engine is processing your copy.",
+            { Submitting: true } => "The engine is processing your transfer.",
+            _ when copy?.VerifiedMove == true => "For move history, keep both folders and the profile. The Output list shows the local workspace only.",
             _ when replace => "Replacement history requires the unchanged input, output and retained file. Keep the profile for review if interrupted.",
             _ when file is null => "Choose one input file. Existing files are never replaced.",
+            _ when _move.IsEnabled => "Review both paths before moving. The original stays in the profile for Undo.",
             _ when _state?.CanStart(file) == false => "This file is already present or involved in another transfer.",
             _ => "The copy keeps its original name.",
         };

@@ -3,6 +3,18 @@ use std::fs::{self, File};
 use std::os::windows::fs::MetadataExt;
 use std::path::Path;
 
+// Do not adopt another operation's ready copy or parked output as a new
+// input or conflicting target. Existing receipts still have to be readable.
+pub(super) fn private_leaf(path: &str) -> bool {
+    let Some(name) = Path::new(path).file_name().and_then(|n| n.to_str()) else {
+        return false;
+    };
+    let name = name.to_ascii_lowercase();
+    name.strip_prefix(".sumafile-")
+        .and_then(|s| s.strip_suffix(".ready").or_else(|| s.strip_suffix(".undo")))
+        .is_some_and(super::catalog::valid_id)
+}
+
 // Validate the actual spelling before constructing Paths. Components() would
 // normalize repeated separators and "." before the policy can reject them.
 fn relative<'a>(base: &Path, raw: &'a str) -> Result<(&'a str, bool), String> {
@@ -52,6 +64,23 @@ pub(super) fn validate_scope(root: &Path, request: &Submit) -> Result<bool, Stri
         return Err("The copy must keep its original file name".into());
     }
     Ok(from_child || to_child)
+}
+
+// A v10 target may change the drive letter only. Checking a ticket for
+// replay must never open, resolve or enumerate the other drive.
+pub(super) fn validate_verified_move(
+    root: &Path,
+    source: &str,
+    destination: &str,
+) -> Result<(), String> {
+    let root = root.to_str().ok_or("Invalid verified move workspace")?;
+    if !matches!(destination.as_bytes(), [letter, b':', b'\\', ..] if letter.is_ascii_uppercase())
+        || !matches!(root.as_bytes(), [letter, b':', b'\\', ..] if letter.is_ascii_alphabetic())
+    {
+        return Err("Expected a fixed drive workspace".into());
+    }
+    let local = format!("{}{}", &root[..1], &destination[1..]);
+    validate_replacement(Path::new(root), source, &local)
 }
 
 pub(super) fn validate_replacement(
@@ -190,6 +219,16 @@ mod tests {
             }
             assert!(validate_keep_both(root, &source, r"R:\work\outside\other.txt").is_err());
         }
+    }
+
+    #[test]
+    fn private_names_are_reserved_even_through_case_aliases() {
+        for suffix in ["ready", "undo", "UNDO"] {
+            let name = format!(r"R:\folder\.sumafile-abcdef1234567890abcdef1234567890.{suffix}");
+            assert!(private_leaf(&name));
+        }
+        assert!(!private_leaf(".sumafile-not-a-ticket.ready"));
+        assert!(!private_leaf("document.undo"));
     }
 
     #[test]
