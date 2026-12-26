@@ -376,6 +376,12 @@ public sealed class BackendSession : IExplorerBackend, IListingViewBackend, IEnt
             RedirectStandardOutput = true,
         };
 
+        // StartUnlockedAsync is shared by the initial start and every reconnect.
+        // Both peers reject a dropped role before the shell can open its views.
+        if (EngineExplorer != start.Environment.ContainsKey("SUMAFILE_ENGINE_EXPLORER_SESSION"))
+            throw new InvalidOperationException("The Explorer browser session changed. Reopen Explorer.");
+        if (EngineExplorer) start.Arguments += " --explorer-browser";
+
         _service = Process.Start(start)
             ?? throw new InvalidOperationException("Failed to start simplefile-service.");
         timer.Mark("process-started", $"pid={_service.Id}");
@@ -436,14 +442,17 @@ public sealed class BackendSession : IExplorerBackend, IListingViewBackend, IEnt
 
     // The UI and the private service ship together. Detect a partially
     // replaced install before it can reopen views or continue saved jobs.
-    private static void RequireCompatibleService(HandshakeResult handshake)
+    internal void RequireCompatibleService(HandshakeResult handshake)
     {
         string? problem = handshake switch
         {
             { Identifier: not Protocol.Identifier } => "Unexpected file service identity.",
             { ProtocolVersion: not Protocol.Version } =>
                 $"Protocol version {handshake.ProtocolVersion}, expected {Protocol.Version}.",
-            { MethodCount: not Protocol.DomainMethodCount } =>
+            _ when EngineExplorer && !MatchesExplorerBrowser(handshake) ||
+                !EngineExplorer && handshake.ExplorerBrowserMethods is not null =>
+                "The file service returned a different Explorer browser policy.",
+            { MethodCount: not Protocol.DomainMethodCount } when !EngineExplorer =>
                 $"The service supports {handshake.MethodCount} methods, expected {Protocol.DomainMethodCount}.",
             { BinaryHotFrames: true, BinaryFrameVersion: not Protocol.BinaryFrameVersion } =>
                 $"Binary frame version {handshake.BinaryFrameVersion}, expected {Protocol.BinaryFrameVersion}.",
@@ -454,6 +463,12 @@ public sealed class BackendSession : IExplorerBackend, IListingViewBackend, IEnt
         if (problem is not null)
             throw new IpcException(Protocol.ErrHandshake, $"{problem} Restore the app and file service from the same SumaFile package.");
     }
+
+    private static bool MatchesExplorerBrowser(HandshakeResult handshake) =>
+        !handshake.TransferRequestFrames && handshake.ExplorerBrowserMethods is { } actual &&
+        handshake.MethodCount == actual.Length && actual.Length <= Protocol.DomainMethodCount &&
+        actual.Order(StringComparer.Ordinal).SequenceEqual(Protocol.DomainMethods
+            .Where(PilotRoutes.AllowsExplorerBrowser).Order(StringComparer.Ordinal), StringComparer.Ordinal);
 
     internal async Task InitializeClientAsync(
         NamedPipeJsonClient candidate, string authToken, StartupTimer timer, CancellationToken cancellationToken)
@@ -473,10 +488,15 @@ public sealed class BackendSession : IExplorerBackend, IListingViewBackend, IEnt
             timer.Mark("health");
             var appVersion = await candidate.GetAppVersionAsync(cancellationToken).ConfigureAwait(false);
             timer.Mark("app-version", appVersion);
-            var homeDir = await candidate.GetHomeDirAsync(cancellationToken).ConfigureAwait(false);
-            timer.Mark("home-dir", homeDir);
-            var drives = await candidate.ListDrivesLightAsync(cancellationToken).ConfigureAwait(false);
-            timer.Mark("drives-light", $"count={drives.Count}");
+            string? homeDir = null;
+            IReadOnlyList<DriveInfo> drives = [];
+            if (!EngineExplorer)
+            {
+                homeDir = await candidate.GetHomeDirAsync(cancellationToken).ConfigureAwait(false);
+                timer.Mark("home-dir", homeDir);
+                drives = await candidate.ListDrivesLightAsync(cancellationToken).ConfigureAwait(false);
+                timer.Mark("drives-light", $"count={drives.Count}");
+            }
             candidate.Disconnected += OnClientDisconnected;
             if (!candidate.IsConnected) throw IpcException.Transport("The file service disconnected during startup.");
             Handshake = handshake;

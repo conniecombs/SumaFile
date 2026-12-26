@@ -36,10 +36,19 @@ profiles under `pilot-install/profiles/<id>/profile`. Membership includes
 the directory's volume and file ID. An unknown participant, stale engine
 epoch or unverified build prevents admission.
 
-Use fresh version 1 catalogs for this trial. An Undo in the
+An Undo in the
 [desktop copy pilot](ENGINE_PILOT.md#what-undo-retains) creates a version 2
 history ledger and may retain a file for Redo. [Receipt compaction](ENGINE_PILOT.md#copy-limits)
-creates a version 3 or 4 catalog. The current trial refuses versions 2–4.
+creates a version 3 or 4 catalog. The trial measures catalog versions 1–4
+and the minimum and maximum ticket versions (4 or 5) in each profile.
+Version 5 binds nested selections. A version 5 ticket or a newer catalog
+requires matching projected and acknowledged receipts for every job.
+The original version 1 catalog with only version 4 tickets can still drain
+after a durable terminal result. The trial is limited to 4,096 jobs and
+128 MiB of sealed state per profile, including retained Undo files.
+An unexpected or altered retained file, pending history action, live
+Explorer lease or incomplete checkpoint defers the change. Even a brief
+Explorer launch invalidates prior consent.
 Keep the catalog with its original stage. Do not downgrade the catalog,
 discard retained files or rerun the trial on a partial profile.
 

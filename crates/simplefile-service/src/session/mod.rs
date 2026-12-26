@@ -120,6 +120,9 @@ where
             let dispatch_start = Instant::now();
             let (method, action) =
                 if state.handshake_done && payload.starts_with(transfer_request::MAGIC) {
+                    if state.explorer_browser {
+                        return Err("The Explorer browser refuses framed transfers".into());
+                    }
                     #[cfg(all(windows, feature = "local-copy-pilot"))]
                     if crate::local_copy::active() {
                         return Err("The copy fixture refuses framed legacy transfers".into());

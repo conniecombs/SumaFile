@@ -124,6 +124,19 @@ public sealed partial class MainWindow
     {
         var rows = ActiveSelectedRows;
         if (_workspace is not { } workspace || rows.Count == 0) return;
+        if (_engineRoute is not null)
+        {
+            // Do not expose an engine source as a Windows shell data object.
+            workspace.Clipboard.Clear();
+            if (!EngineFoldersReady(workspace)) return;
+            if (workspace.ActivePane == PaneId.Primary && rows is [{ IsDir: false } source])
+            {
+                workspace.Clipboard.SetCopy([source.Path], systemSynced: false, folders: [false]);
+                SetStatusText($"Copied {source.Name} in this window. Choose a folder in output and paste.");
+            }
+            else SetStatusText(EngineCommandUnavailable);
+            return;
+        }
         var folders = rows.Select(row => row.IsDir).ToArray();
         workspace.Clipboard.SetCopy(rows.Select(row => row.Path).ToArray(), folders: folders);
         var stamp = workspace.Clipboard.Stamp;
@@ -177,6 +190,14 @@ public sealed partial class MainWindow
     private async Task PasteFromClipboard(string? destinationOverride = null)
     {
         if (_workspace is null) return;
+        if (_engineRoute is not null)
+        {
+            if (destinationOverride is null && _workspace.ActivePane == PaneId.Secondary &&
+                _workspace.Clipboard is { Operation: ClipboardOperation.Copy, SourcePaths: [var source] })
+                await TransferWithConflictAsync([source], _workspace.Secondary.Path, move: false);
+            else SetStatusText(EngineCommandUnavailable);
+            return;
+        }
 
         // Where the paste goes is the folder that was active when it was asked for. Reading the Windows
         // clipboard takes a moment, and a pane switched or navigated meanwhile must not redirect the paste.
@@ -331,7 +352,8 @@ public sealed partial class MainWindow
         }
 
         var window = EnsureTransferProgressWindow(out _);
-        window.Start(_transfer, _workspace?.FileOps, this);
+        if (_engineRoute is null) window.Start(_transfer, _workspace?.FileOps, this);
+        else window.Start(_transfer, null, this);
         if (activate)
         {
             window.Activate();
@@ -439,6 +461,7 @@ public sealed partial class MainWindow
 
     private void OnFileProgressCancelRequested(TransferOperationViewModel operation)
     {
+        if (_engineRoute is not null && (!operation.EngineCopy || operation.Status != TransferOperationStatus.Queued)) return;
         _transfer?.Cancel(operation);
         SetStatusText($"Cancelling {operation.Title.ToLowerInvariant()}");
     }
@@ -448,6 +471,7 @@ public sealed partial class MainWindow
     /// </summary>
     private async void OnTransferPauseRequested(TransferOperationViewModel operation)
     {
+        if (_engineRoute is not null && (!operation.EngineCopy || operation.Status != TransferOperationStatus.Queued)) return;
         if (_transfer is null || _workspace?.FileOps is not { } fileOps)
         {
             return;
@@ -476,7 +500,7 @@ public sealed partial class MainWindow
     /// </summary>
     private void OnTransferRemoveRequested(TransferOperationViewModel operation)
     {
-        if (_transfer?.Remove(operation, out var kept) == true)
+        if (_transfer?.Remove(operation, out var kept) == true && _engineRoute is null)
         {
             _ = DiscardKeptFilesAsync(kept);
         }
@@ -579,12 +603,18 @@ public sealed partial class MainWindow
         created = true;
 
         var window = new TransferProgressWindow();
+        // Pre-admission pause/cancel act on the local queue only. Once a row
+        // starts, its controls belong to the engine's recovery window.
         window.CancelRequested += OnFileProgressCancelRequested;
         window.PauseRequested += OnTransferPauseRequested;
+        if (_engineRoute is null)
+        {
+            window.RetryRequested += OnTransferRetryRequested;
+            window.UnfinishedRequested += OnUnfinishedRequested;
+        }
+        else window.ShowEngineProgressOnly();
         window.ClearCompletedRequested += OnTransferClearCompletedRequested;
         window.RemoveRequested += OnTransferRemoveRequested;
-        window.RetryRequested += OnTransferRetryRequested;
-        window.UnfinishedRequested += OnUnfinishedRequested;
         window.CloseRequested += OnTransferWindowCloseRequested;
         window.Closed += OnTransferProgressWindowClosed;
         _transferProgressWindow = window;
@@ -599,7 +629,7 @@ public sealed partial class MainWindow
             window.PauseRequested -= OnTransferPauseRequested;
             window.RemoveRequested -= OnTransferRemoveRequested;
             window.RetryRequested -= OnTransferRetryRequested;
-        window.UnfinishedRequested -= OnUnfinishedRequested;
+            window.UnfinishedRequested -= OnUnfinishedRequested;
             window.ClearCompletedRequested -= OnTransferClearCompletedRequested;
             window.CloseRequested -= OnTransferWindowCloseRequested;
             window.Closed -= OnTransferProgressWindowClosed;

@@ -2,7 +2,8 @@
 
 Use this Windows test harness to exercise one create-only file copy on a
 fixed NTFS drive. The source and destination must have the same name in
-the fixture's `input` and `output` folders. Each test creates its own
+the fixture's `input` and `output` trees. Explorer can use existing
+subfolders. The original copy picker lists root files. Each test creates its own
 sibling `profile` directory. Never point these tools at a desktop profile.
 
 The standalone Rust executable requires the `engine-pilot` Cargo feature.
@@ -91,9 +92,9 @@ lost reply or an action in another window.
 
 The first admitted Undo upgrades a version 1 index to version 2, or a
 compacted version 3 index to version 4. Keep the build with its profile.
-The managed update trial currently requires version 1. Use a separate
-disposable workspace for that trial. Reading history alone leaves the
-catalog format unchanged.
+The [managed update trial](MANAGED_UPDATE_PILOT.md#g6-owner-coordination)
+can verify all four catalog formats within its separate snapshot limits.
+Reading history alone leaves the catalog format unchanged.
 
 If a rename was interrupted, **History needs review** blocks another
 action, reuse of that destination and a successful maintenance drain.

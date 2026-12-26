@@ -11,41 +11,37 @@ async fn main() {
 
 async fn run() -> Result<(), String> {
     let startup = Instant::now();
+    let args = Args::parse(std::env::args().skip(1))?;
+    let _browser_pins = check_browser_profile(args.explorer_browser)?;
     let pilot = configure_profile()?;
     simplefile_service::logging::install();
-    // How much to log is a stored setting. It is read beside the start, not
-    // in it: the store may be opening for the first time.
-    std::thread::spawn(|| {
-        let setting = simplefile_core::settings_store::get_db_setting(
-            simplefile_service::logging::LEVEL_SETTING_KEY.to_string(),
-        )
-        .ok()
-        .flatten();
-        simplefile_service::logging::apply_setting(setting.as_deref());
-    });
-    // Copies of archive entries opened more than a day ago, which their
-    // programs may still hold. Swept on a thread of its own.
-    if !pilot {
-        simplefile_core::open_with::sweep_archive_open_temps_in_background();
-    }
-    // Only registers a provider; the media process starts when a thumbnail
-    // or a preview first needs it.
-    simplefile_service::media_provider::install();
-    if let Some(profile) = sumafile_transfer::coordination::profile() {
-        sumafile_transfer::resources::use_shared_budget(profile);
-    }
-    // Transfers keep, while they run, a list of the folders they write into;
-    // one left by a transfer that did not end is what recovery at start
-    // goes by. Without an app-data folder no lists are kept.
-    sumafile_transfer::open_list::use_directory(
-        sumafile_transfer::app_data::app_data_dir()
+    // Reading the normal log setting can create or migrate a metadata DB
+    // on a detached thread. Neither restricted role owns that startup work.
+    if !pilot && !args.explorer_browser {
+        std::thread::spawn(|| {
+            let setting = simplefile_core::settings_store::get_db_setting(
+                simplefile_service::logging::LEVEL_SETTING_KEY.to_string(),
+            )
             .ok()
-            .map(|root| root.join("transfers")),
-    );
-    // A file that a transfer replaces goes to the Recycle Bin, where its
-    // drive has one.
-    simplefile_service::recycler::install();
-    let args = Args::parse(std::env::args().skip(1))?;
+            .flatten();
+            simplefile_service::logging::apply_setting(setting.as_deref());
+        });
+        simplefile_core::open_with::sweep_archive_open_temps_in_background();
+        simplefile_service::media_provider::install();
+        simplefile_service::recycler::install();
+    }
+    if !args.explorer_browser {
+        if let Some(profile) = sumafile_transfer::coordination::profile() {
+            sumafile_transfer::resources::use_shared_budget(profile);
+        }
+        // The transfer worker owns its active-folder records. A browser
+        // cannot start transfers and must not initialize their storage.
+        sumafile_transfer::open_list::use_directory(
+            sumafile_transfer::app_data::app_data_dir()
+                .ok()
+                .map(|root| root.join("transfers")),
+        );
+    }
     let pipe = pipe_path(&args.pipe_name);
     eprintln!(
         "simplefile-service {} starting for {pipe}",
@@ -102,6 +98,7 @@ async fn run() -> Result<(), String> {
 
         let state = SessionState {
             expected_token: Some(auth_token),
+            explorer_browser: args.explorer_browser,
             ..SessionState::default()
         };
         let (reader, writer) = tokio::io::split(server);
@@ -114,6 +111,121 @@ async fn run() -> Result<(), String> {
         let _ = pipe;
         Err("simplefile-service requires Windows named pipes".to_string())
     }
+}
+
+// The explicit switch fences old executables (which reject unknown flags).
+// The independent marker prevents a dropped switch on restart from silently
+// launching a full service against an Explorer session's settings directory.
+fn check_browser_profile(enabled: bool) -> Result<Vec<std::fs::File>, String> {
+    let marker = std::env::var_os("SUMAFILE_ENGINE_EXPLORER_SESSION");
+    let binding = std::env::var_os("SUMAFILE_ENGINE_EXPLORER_BINDING");
+    if !enabled && marker.is_none() && binding.is_none() {
+        return Ok(Vec::new());
+    }
+    let invalid = "The Explorer browser requires a matching isolated profile";
+    let id = marker.as_ref().and_then(|s| s.to_str()).ok_or(invalid)?;
+    let root = std::path::PathBuf::from(
+        std::env::var_os(sumafile_transfer::app_data::APP_DATA_DIR_ENV).ok_or(invalid)?,
+    );
+    if !enabled
+        || std::env::var_os("SUMAFILE_COPY_PILOT_ID").is_some()
+        || id.len() != 32
+        || !id
+            .bytes()
+            .all(|b| b.is_ascii_digit() || matches!(b, b'a'..=b'f'))
+        || !root.is_absolute()
+        || root.file_name() != Some(format!("explorer-{id}").as_ref())
+        || std::env::var_os("SIMPLEFILE_METADATA_DB").as_deref()
+            != Some(root.join("metadata.db").as_os_str())
+    {
+        return Err(invalid.into());
+    }
+    #[cfg(windows)]
+    return pin_browser_profile(
+        &root,
+        binding.and_then(|s| s.into_string().ok()).ok_or(invalid)?,
+    )
+    .map_err(|_| invalid.into());
+    #[cfg(not(windows))]
+    Err(invalid.into())
+}
+
+// Keep the selected directory chain and the exact database open without
+// delete sharing until this service exits. Repeat on every new connection.
+#[cfg(windows)]
+fn pin_browser_profile(root: &std::path::Path, binding: String) -> Result<Vec<std::fs::File>, ()> {
+    use std::fs::OpenOptions;
+    use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
+    use std::os::windows::io::AsRawHandle;
+    use sumafile_transfer::staging::{file_id_from_handle, FileIdentity};
+    use windows_sys::Win32::Storage::FileSystem::{
+        GetFileInformationByHandle, BY_HANDLE_FILE_INFORMATION, FILE_ATTRIBUTE_REPARSE_POINT,
+        FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_LIST_DIRECTORY,
+        FILE_READ_ATTRIBUTES, FILE_SHARE_READ, FILE_SHARE_WRITE,
+    };
+    let raw = root.to_str().ok_or(())?;
+    if !matches!(raw.as_bytes(), [drive, b':', b'\\', ..] if drive.is_ascii_alphabetic())
+        || raw[3..]
+            .split('\\')
+            .any(|s| simplefile_core::utils::validate_name(s).is_err())
+    {
+        return Err(());
+    }
+    let mut pins = Vec::new();
+    for path in root.ancestors().collect::<Vec<_>>().into_iter().rev() {
+        let handle = OpenOptions::new()
+            .access_mode(FILE_LIST_DIRECTORY | FILE_READ_ATTRIBUTES)
+            .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
+            .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
+            .open(path)
+            .map_err(|_| ())?;
+        let meta = handle.metadata().map_err(|_| ())?;
+        if !meta.is_dir() || meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+            return Err(());
+        }
+        pins.push(handle);
+    }
+    let folder = pins.last().ok_or(())?;
+    let FileIdentity(volume, index) = file_id_from_handle(folder).ok_or(())?;
+    let created = folder.metadata().map_err(|_| ())?.creation_time();
+    let prefix = format!("{volume:x}.{index:x}.0.{created:x}:");
+    let expected = binding.strip_prefix(&prefix).ok_or(())?;
+    // A reconnect can find SQLite sidecars. Check them before SQLite gets
+    // access, but let SQLite manage their rotation and deletion itself.
+    for name in [
+        "metadata.db",
+        "metadata.db-journal",
+        "metadata.db-wal",
+        "metadata.db-shm",
+    ] {
+        let handle = match OpenOptions::new()
+            .read(true)
+            .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
+            .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+            .open(root.join(name))
+        {
+            Ok(file) => file,
+            Err(e) if name != "metadata.db" && e.raw_os_error() == Some(2) => continue,
+            Err(_) => return Err(()),
+        };
+        let mut info = BY_HANDLE_FILE_INFORMATION::default();
+        // SAFETY: this handle remains live and the output has the required layout.
+        let read = unsafe { GetFileInformationByHandle(handle.as_raw_handle() as _, &mut info) };
+        if read == 0
+            || info.nNumberOfLinks != 1
+            || info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT != 0
+        {
+            return Err(());
+        }
+        if name == "metadata.db" {
+            let FileIdentity(volume, index) = file_id_from_handle(&handle).ok_or(())?;
+            if expected != format!("{volume:x}.{index:x}.") {
+                return Err(());
+            }
+            pins.push(handle);
+        }
+    }
+    Ok(pins)
 }
 
 // Check the explicit fixture root before opening settings or starting helpers.
@@ -253,15 +365,18 @@ use simplefile_service::secure_pipe::current_user_sid;
 struct Args {
     pipe_name: String,
     parent_pid: Option<u32>,
+    explorer_browser: bool,
 }
 
 impl Args {
     fn parse(args: impl IntoIterator<Item = String>) -> Result<Self, String> {
         let mut pipe_name = format!("SumaFile.dev.{}", std::process::id());
         let mut parent_pid = None;
+        let mut explorer_browser = false;
         let mut items = args.into_iter();
         while let Some(arg) = items.next() {
             match arg.as_str() {
+                "--explorer-browser" if !explorer_browser => explorer_browser = true,
                 "--pipe-name" => {
                     pipe_name = items
                         .next()
@@ -283,7 +398,7 @@ impl Args {
                     );
                 }
                 "--help" | "-h" => {
-                    eprintln!("Usage: simplefile-service [--pipe-name NAME] [--parent-pid PID]");
+                    eprintln!("Usage: simplefile-service [--pipe-name NAME] [--parent-pid PID] [--explorer-browser]");
                     std::process::exit(0);
                 }
                 other => return Err(format!("unknown argument: {other}")),
@@ -292,6 +407,7 @@ impl Args {
         Ok(Self {
             pipe_name,
             parent_pid,
+            explorer_browser,
         })
     }
 }

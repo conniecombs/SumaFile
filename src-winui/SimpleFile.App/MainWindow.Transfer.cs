@@ -49,6 +49,7 @@ public sealed partial class MainWindow
 
     private bool PopulateFileDragData(IEnumerable<FileRow> rows, DataPackage data)
     {
+        if (_engineRoute is not null) return false;
         var selection = rows.ToArray();
         if (selection.Any(row => row.IsPending || _rangeLoads.ContainsKey(row.Pane))) return false;
         _dragPaths = selection.Select(row => row.Path).ToArray();
@@ -196,7 +197,7 @@ public sealed partial class MainWindow
     private async Task HandleFileDropAsync(DragEventArgs e, PaneId pane)
     {
         ClearPaneDragHighlights();
-        if (_workspace?.FileOps is null)
+        if (_engineRoute is not null || _workspace?.FileOps is null)
         {
             return;
         }
@@ -635,6 +636,12 @@ public sealed partial class MainWindow
             return;
         }
 
+        if (_engineRoute is not null && (move || !workspace.DualPaneEnabled || workspace.ActivePane != PaneId.Primary))
+        {
+            SetStatusText(EngineCommandUnavailable);
+            return;
+        }
+
         if (!move && !workspace.DualPaneEnabled && ActiveProvider is { } remote)
         {
             await remote.UploadSelectedAsync();
@@ -659,6 +666,8 @@ public sealed partial class MainWindow
         // pane" would then be the pane the files came from.
         var destinationPane = workspace.OtherPane().Id;
         await TransferWithConflictAsync(paths, destination, move);
+        // The engine route refreshes its pinned panes on completion.
+        if (_engineRoute is not null) return;
         if (!ReferenceEquals(_workspace, workspace)
             || !PathRules.PathsEqual(workspace.Pane(destinationPane).Path, destination))
         {

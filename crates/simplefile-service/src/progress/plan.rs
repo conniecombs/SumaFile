@@ -446,7 +446,7 @@ pub(crate) fn prepare_transfer_inputs_cached(
     }
 
     check_cancelled(cancel)?;
-    crate::transfer_journal::recover_directory(&dest_path)?;
+    super::recover_transfer_folder(&dest_path)?;
     check_cancelled(cancel)?;
     let dest_network = volumes.is_network(&dest_path);
     let mut plans = Vec::with_capacity(sources.len());

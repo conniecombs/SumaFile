@@ -46,6 +46,10 @@ public sealed class HandshakeResult
     [JsonPropertyName("methodCount")]
     public int MethodCount { get; set; }
 
+    [JsonPropertyName("explorerBrowserMethods")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string[]? ExplorerBrowserMethods { get; set; }
+
     [JsonPropertyName("binaryHotFrames")]
     public bool BinaryHotFrames { get; set; }
 

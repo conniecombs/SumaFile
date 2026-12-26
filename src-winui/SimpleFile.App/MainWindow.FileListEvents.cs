@@ -534,6 +534,14 @@ public sealed partial class MainWindow
     {
         if (_workspace is not null && SelectedRowForPane(pane) is FileRow row)
         {
+            if (_engineRoute is not null)
+            {
+                if (row.IsDir && SyncPaths.ValidPart(row.Name) &&
+                    row.Path == System.IO.Path.Combine(_workspace.Pane(pane).Path, row.Name))
+                    await NavigateEngineFolderAsync(pane, row.Path);
+                else SetStatusText("Only ordinary folders can be opened here.");
+                return;
+            }
             await SaveViewIconSizeNowAsync();
             if (PathRules.IsRecycleBinPath(_workspace.Pane(pane).Path) && row.IsDir)
             {
@@ -602,6 +610,11 @@ public sealed partial class MainWindow
             return;
         }
 
+        if (_engineRoute is not null)
+        {
+            SetCountText($"{ActiveSelectedRows.Count:N0} selected");
+            return;
+        }
         var searchCount = _search?.IsActiveForPane(_workspace.ActivePane) == true
             ? _search.ResultCount
             : (int?)null;

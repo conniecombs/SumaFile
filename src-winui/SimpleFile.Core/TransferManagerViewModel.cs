@@ -1515,7 +1515,22 @@ public sealed class TransferManagerViewModel : ObservableObject
         ArgumentNullException.ThrowIfNull(detail);
         ArgumentNullException.ThrowIfNull(runner);
 
-        var operation = new TransferOperationViewModel(title, detail, runner, _now) { Sync = sync };
+        return StartIndependent(new TransferOperationViewModel(title, detail, runner, _now) { Sync = sync });
+    }
+
+    // An accepted engine job already owns its slot. Watching it must not
+    // queue another pass or offer controls through the ordinary service.
+    internal TransferOperationViewModel ObserveEngineCopy(string id, string source, string destination,
+        Task<TransferOperationStatus> outcome)
+    {
+        var operation = new TransferOperationViewModel($"Copy {Path.GetFileName(source)}", $"{source} → {destination}",
+            (_, _) => outcome, _now) { EngineCopy = true };
+        operation.SetOperationId(id);
+        return StartIndependent(operation);
+    }
+
+    private TransferOperationViewModel StartIndependent(TransferOperationViewModel operation)
+    {
         Operations.Insert(0, operation);
         _running.Add(operation);
         operation.MarkRunning();
@@ -1535,13 +1550,7 @@ public sealed class TransferManagerViewModel : ObservableObject
         ArgumentNullException.ThrowIfNull(detail);
         ArgumentNullException.ThrowIfNull(runner);
 
-        var operation = new TransferOperationViewModel(title, detail, runner, _now) { IsComparison = true };
-        Operations.Insert(0, operation);
-        _running.Add(operation);
-        operation.MarkRunning();
-        _ = RunOperationAsync(operation);
-        RefreshCounts();
-        return operation;
+        return StartIndependent(new TransferOperationViewModel(title, detail, runner, _now) { IsComparison = true });
     }
 
     public void Cancel(TransferOperationViewModel operation)

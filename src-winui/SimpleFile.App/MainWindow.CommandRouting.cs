@@ -11,7 +11,8 @@ public sealed partial class MainWindow
         EditWorkflowsAsync, static id => PluginManager.TryParseHostCommandId(id, out _, out _), RunPluginCommandAsync);
 
     private Task RunAppCommandAsync(string id) =>
-        _workspace is null ? Task.CompletedTask : AppCommands.TryExecuteAsync(id);
+        _workspace is null ? Task.CompletedTask :
+        _engineRoute is not null ? RunEngineCommandAsync(id) : AppCommands.TryExecuteAsync(id);
 
     private Dictionary<string, Func<Task>> CreateAppCommandHandlers()
     {

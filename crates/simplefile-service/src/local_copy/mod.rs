@@ -10,6 +10,7 @@ mod history;
 mod live;
 mod migration;
 mod retention;
+mod scope;
 mod store;
 pub(crate) use catalog::Waiter;
 pub(crate) use conflict::{inspect_conflict, resolve_conflict, ConflictRequest, ResolveConflict};
@@ -17,6 +18,7 @@ pub(crate) use history::{apply_history, history_status, HistoryCommand, HistoryR
 pub(crate) use live::{
     cancel, pause_state, progress, set_pause, CancelRequest, ProgressRequest, SetPause,
 };
+use scope::validate_scope;
 
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -345,7 +347,12 @@ pub(crate) fn before_promotion(
         &operation_id,
         "hold-before-promotion",
         "promotion.ready",
-    )
+    )?;
+    // The staging file now occupies the destination folder. Verify the
+    // selected identities again after any pause, immediately before rename.
+    let claim = fixture.execution(pass)?;
+    let copy = claim.lock().map_err(|_| "Copy worker failed")?;
+    copy.job.revalidate_selection()
 }
 
 fn hold_for_test(
@@ -468,21 +475,6 @@ pub(crate) fn acknowledge(request: Acknowledge) -> Result<bool, String> {
     Ok(true)
 }
 
-fn validate_scope(root: &Path, request: &Submit) -> Result<(), String> {
-    let name = Path::new(&request.source)
-        .file_name()
-        .and_then(|part| part.to_str())
-        .ok_or("Invalid copy source")?;
-    if name.contains(':')
-        || name.ends_with(['.', ' '])
-        || root.join("input").join(name).to_str() != Some(request.source.as_str())
-        || root.join("output").join(name).to_str() != Some(request.destination.as_str())
-    {
-        return Err("Expected a single file in the isolated input and output folders".into());
-    }
-    Ok(())
-}
-
 fn open_input(path: &str) -> Result<File, String> {
     // A read-only sharing mode pins the accepted source against writes and
     // replacement until the worker has settled and committed its outcome.
@@ -508,8 +500,6 @@ pub(crate) fn submit(request: Submit) -> Result<LocalCopyReceipt, String> {
     if let Some(receipt) = job.recover()? {
         return Ok(receipt);
     }
-    let root = fixture.profile.parent().ok_or("Missing fixture root")?;
-    validate_scope(root, &request)?;
     let id = &request.operation_id;
     let _reservation = fixture
         .shared
@@ -522,6 +512,11 @@ pub(crate) fn submit(request: Submit) -> Result<LocalCopyReceipt, String> {
             )
         })
         .transpose()?;
+    if let Some(reservation) = &_reservation {
+        job.check_parents(reservation)?;
+    } else if job.nested() {
+        return Err("Nested copies require shared admission".into());
+    }
     let source = open_input(&request.source)?;
     let stamp = staging::published_revision(&source).ok_or("Cannot identify the copy source")?;
     let worker = Arc::new(live::Worker::new(
@@ -544,7 +539,9 @@ pub(crate) fn submit(request: Submit) -> Result<LocalCopyReceipt, String> {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
         Err(_) => return job.finish("needsReview", "inspectionFailed", None),
     }
-    let folder = root.join("output");
+    let folder = Path::new(&request.destination)
+        .parent()
+        .ok_or("Missing output folder")?;
     let folder = folder.to_str().ok_or("Invalid output path")?.to_owned();
     let pass = crate::progress::generate_transfer_operation_id();
     let execution = Arc::new(Mutex::new(Execution {

@@ -39,7 +39,9 @@ internal sealed record PilotEvidence(string ProfileId, string Epoch, int Pid, lo
     int Supervisor, long SupervisorCreated, long AdmissionVersion,
     bool AlreadyFrozen, long CatalogWatermark, long ReceiptWatermark, string AcceptedSet, bool Exited,
     string StateDigest = "", long FrozenThrough = 0, string[]? InFlight = null,
-    string? TrialProof = null, string? StartupProof = null, string? RollbackProof = null);
+    string? TrialProof = null, string? StartupProof = null, string? RollbackProof = null,
+    string? ExplorerFence = null, string? WorkDigest = null,
+    int CatalogVersion = 0, int MinTicketVersion = 0, int MaxTicketVersion = 0);
 internal enum PilotDrainAction { Status, Resume, Cancel }
 internal sealed record PilotDrainReply(LocalCopyPause Observed, bool CancellationAccepted = false);
 
@@ -128,6 +130,7 @@ internal sealed partial class PilotInstallation
             using var owner = LocalCopyPilot.OpenSharedProfile(profile);
             if (owner.Length != 9 || File.Exists(Path.Combine(profile, PilotEndpoint.RecordName)))
                 throw new InvalidDataException("Only unused shared fixtures can enroll.");
+            using var explorers = PilotExplorerParticipant.Fence(profile, create: true);
             using var marker = new FileStream(Path.Combine(profile, MemberFile), FileMode.CreateNew, FileAccess.Write, FileShare.None);
             marker.Write(Encoding.UTF8.GetBytes(_identity));
             marker.Flush(true);

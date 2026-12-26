@@ -35,6 +35,9 @@ public sealed partial class MainWindow
     private Task RunKeyboardShortcutAsync(string commandId, ShortcutContext? context = null)
     {
         if (_workspace is null) return Task.CompletedTask;
+        if (_engineRoute is not null)
+            return RunEngineCommandAsync(commandId == "file.open" ? "open-folder" :
+                CommandShortcutMap.CommandIdFor(commandId) ?? "");
         _shortcutController ??= new ShortcutController(AppCommands, new Dictionary<string, Func<Task>>(StringComparer.Ordinal)
         {
             ["selection.all"] = () => RunSyncCommand(SelectAllActiveFileList),

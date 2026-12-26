@@ -1,0 +1,133 @@
+use super::{admission, directory, staging, Submit};
+use std::fs;
+use std::os::windows::fs::MetadataExt;
+use std::path::Path;
+
+// Validate the actual spelling before constructing Paths. Components() would
+// normalize repeated separators and "." before the policy can reject them.
+fn relative<'a>(base: &Path, raw: &'a str) -> Result<(&'a str, bool), String> {
+    let suffix = raw
+        .strip_prefix(base.to_str().ok_or("Invalid copy root")?)
+        .and_then(|s| s.strip_prefix('\\'))
+        .ok_or("Copy path is outside the workspace")?;
+    let parts = suffix.split('\\').enumerate();
+    let mut last = None;
+    for (depth, part) in parts {
+        admission::validate_part(part)?;
+        let lower = part.to_ascii_lowercase();
+        if depth > 32
+            || lower == ".sumafile-versions"
+            || (lower.starts_with('.')
+                && (lower.ends_with(".sumafile-partial")
+                    || lower.ends_with(".sumafile-partial.state")
+                    || lower.ends_with(".sumafile-replace-backup")
+                    || lower.starts_with(".sumafile-recycle-check-")
+                    || lower.starts_with(".sumafile-sync-")))
+        {
+            return Err("Unsupported copy path".into());
+        }
+        last = Some((part, depth != 0));
+    }
+    last.ok_or_else(|| "Missing copy name".into())
+}
+
+pub(super) fn validate_scope(root: &Path, request: &Submit) -> Result<bool, String> {
+    // Historical v4 proposals allowed names that the nested picker hides.
+    // Preserve their original scope for recovery and Undo.
+    if let Some(name) = Path::new(&request.source)
+        .file_name()
+        .and_then(|part| part.to_str())
+    {
+        if !name.contains(':')
+            && !name.ends_with(['.', ' '])
+            && root.join("input").join(name).to_str() == Some(request.source.as_str())
+            && root.join("output").join(name).to_str() == Some(request.destination.as_str())
+        {
+            return Ok(false);
+        }
+    }
+    let (source, from_child) = relative(&root.join("input"), &request.source)?;
+    let (destination, to_child) = relative(&root.join("output"), &request.destination)?;
+    if source != destination {
+        return Err("The copy must keep its original file name".into());
+    }
+    Ok(from_child || to_child)
+}
+
+// Only called with the admission walk's ancestor handles still pinned.
+// The parent survives sibling changes, but moving a replacement into the
+// same directory entry must invalidate the command, including Redo.
+pub(super) fn verify_parent(path: &str, expected: &str) -> Result<(), String> {
+    let parent = Path::new(path).parent().ok_or("Missing copy parent")?;
+    let handle = directory(parent)?;
+    let id = staging::file_id_from_handle(&handle).ok_or("Missing folder identity")?;
+    let created = handle
+        .metadata()
+        .map_err(|e| e.to_string())?
+        .creation_time();
+    if created == 0 || expected != format!("{:x}.{:x}.0.{created:x}", id.0, id.1) {
+        return Err("A copy folder changed".into());
+    }
+    verify_spelling(parent)
+}
+
+pub(super) fn verify_spelling(path: &Path) -> Result<(), String> {
+    let resolved = fs::canonicalize(path).map_err(|e| e.to_string())?;
+    let normal = resolved
+        .to_str()
+        .and_then(|s| s.strip_prefix(r"\\?\"))
+        .ok_or("Unknown copy path")?;
+    if !admission::same_name(normal, path.to_str().ok_or("Invalid copy path")?)? {
+        return Err("A copy path is an alias".into());
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_unambiguous_relative_paths_under_both_roots() {
+        for (a, b) in [
+            (r"R:\out\Foo", r"R:\out\foo\x"),
+            (r"R:\out\a\foo\x", r"R:\out\new\Foo"),
+        ] {
+            assert!(admission::pending_overlap(a, b).unwrap());
+            assert!(admission::pending_overlap(b, a).unwrap());
+        }
+        assert!(!admission::pending_overlap(r"R:\out\bar\x", r"R:\out\bar\y").unwrap());
+        let root = Path::new(r"R:\work");
+        let mut proposal = Submit {
+            operation_id: String::new(),
+            source: r"R:\work\input\item.txt".into(),
+            destination: r"R:\work\output\item.txt".into(),
+        };
+        assert!(!validate_scope(root, &proposal).unwrap());
+        proposal.source = r"R:\work\input\写真\🌿\item.txt".into();
+        assert!(validate_scope(root, &proposal).unwrap());
+        for suffix in [
+            r"sub\..\item.txt",
+            r"sub\\item.txt",
+            r".\item.txt",
+            r"CON\item.txt",
+            r".sumafile-versions\item.txt",
+            r"X:\item.txt",
+            r"bad.\item.txt",
+            r"item.txt:hidden",
+            r"sub/other\item.txt",
+            r"item.txt\",
+            r"LPT²\item.txt",
+            r"other.txt",
+        ] {
+            proposal.destination = format!(r"R:\work\output\{suffix}");
+            assert!(validate_scope(root, &proposal).is_err(), "{suffix}");
+        }
+        proposal.destination = format!(r"R:\work\output\{}item.txt", r"a\".repeat(33));
+        assert!(validate_scope(root, &proposal).is_err());
+        assert!(
+            admission::pending_overlap(r"R:\output\old\ITEM.TXT", r"R:\output\new\item.txt")
+                .unwrap()
+        );
+    }
+}

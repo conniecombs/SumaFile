@@ -796,7 +796,7 @@ pub(super) fn check_pending(
             return Err("Damaged destination reservation".into());
         }
         if destination
-            .map(|dest| admission::same_name(dest, &target))
+            .map(|dest| admission::pending_overlap(dest, &target))
             .transpose()?
             .unwrap_or(false)
         {

@@ -62,6 +62,7 @@ public sealed partial class LocalCopyPilotTests
         Assert.Equal(0, count);
         Assert.Equal("must survive", File.ReadAllText(f.Input(name)));
         Assert.False(File.Exists(f.Output(name)));
+        Assert.Empty(Directory.EnumerateFiles(f.Profile, "metadata.db*"));
         Directory.Delete(f.Root, recursive: true);
     }
 

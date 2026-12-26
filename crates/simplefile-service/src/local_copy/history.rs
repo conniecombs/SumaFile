@@ -187,7 +187,7 @@ pub(super) fn check_destination(
         let digest: String = row.get(4).map_err(error)?;
         let change = super::retention::decode(seq, &operation, &digest, &body, &checksum)?;
         let receipt = change.receipt.ok_or("Missing history receipt")?;
-        if admission::same_name(&receipt.destination, destination)? {
+        if admission::pending_overlap(&receipt.destination, destination)? {
             return Err("A previous history action needs review".into());
         }
     }
@@ -379,7 +379,7 @@ pub(crate) fn apply_history(request: HistoryCommand) -> Result<LocalCopyHistory,
     {
         return Err("Invalid history command or receipt".into());
     }
-    let (fixture, _lease) = super::claim(id)?;
+    let (fixture, lease) = super::claim(id)?;
     if receipt != original(&request.epoch, id)? {
         return Err("History receipt changed during admission".into());
     }
@@ -410,6 +410,7 @@ pub(crate) fn apply_history(request: HistoryCommand) -> Result<LocalCopyHistory,
         shared
             .admission
             .try_reserve(id, &[Path::new(&receipt.source)], &[output, &kept])?;
+    lease.check_parents(&_reservation)?;
     let source = open_input(&receipt.source)?;
     if staging::published_revision(&source).as_ref() != Some(&receipt.source_revision) {
         return Err("The original copy source changed".into());

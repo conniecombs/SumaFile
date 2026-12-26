@@ -20,6 +20,13 @@ The ordinary handshake reports `domainMethodCount`. A service launched in
 the isolated copy fixture reports the size of `pilotMethods` instead. Each
 session accepts its own domain commands plus the shared control methods.
 
+The optional restricted Explorer browser advertises an exact
+`explorerBrowserMethods` list in its handshake, reports its length in
+`methodCount` and sets `transferRequestFrames` to `false`. The host checks
+the list on each connection. Neither peer permits unlisted domain methods.
+This separate role exposes browsing and the isolated entry-fact cache.
+Ordinary and copy-engine handshakes omit the list.
+
 The [local copy golden](v1/goldens/local-copy-receipt.json) shows
 alternative terminal outcomes for one queue ID. After a lost response,
 look up that ID with `get_local_copy_receipt`. Commit the receipt and
@@ -33,7 +40,13 @@ epoch and high-water mark across proposal, acceptance, terminal receipt
 and acknowledgement. The receipt stays unchanged after acknowledgement.
 
 The fixture uses a fresh, isolated profile on fixed NTFS. Each create-only
-copy has a version 4 queue ticket with an ordinary GUID and exclusive `.busy` lease.
+copy has an ordinary GUID and exclusive `.busy` lease. Flat selections use
+version 4 tickets. Selections under existing input or output subfolders
+require shared admission and version 5 tickets. Their proposal checksum
+also covers source parent identity, destination parent identity and selected
+source revision, in that order. The intent digest embeds this checksum.
+The wire request and receipt shape are unchanged. Earlier readers reject
+the new version. Never downgrade an accepted ticket.
 The service binds the staged file identity to the accepted operation before
 publication. Only a verified rename through the original handle can supply an
 Undo revision. Recovery preserves an accepted copy with no durable outcome

@@ -13,11 +13,13 @@ internal sealed partial class PilotInstallation
             var profile = Profile(member);
             VerifyMarker(Path.Combine(profile, MemberFile), _identity);
             if (PilotUiLifetime.Status(profile).Running) throw new IOException("Desktop session still open.");
+            using var explorers = PilotExplorerParticipant.Fence(profile);
             var endpoint = PilotEndpoint.Read(profile, state.Runtime);
             if (endpoint is not { Retired: false, Supervisor: > 0, SupervisorCreated: > 0, Epoch.Length: > 0 })
                 throw new IOException("A participant cannot attest its identity.");
             return new PilotEvidence(member.Identity, endpoint.Epoch, endpoint.Pid, endpoint.Created,
-                endpoint.Supervisor, endpoint.SupervisorCreated, -1, false, 0, 0, "", false);
+                endpoint.Supervisor, endpoint.SupervisorCreated, -1, false, 0, 0, "", false,
+                ExplorerFence: PilotExplorerParticipant.Proof(explorers));
         }).ToArray();
     }
 
@@ -109,6 +111,9 @@ internal sealed partial class PilotInstallation
         // requiring a UI acknowledgement. Fail on gaps even across page boundaries.
         var operations = new Dictionary<string, string>(StringComparer.Ordinal);
         var receipts = new Dictionary<string, LocalCopyReceipt>(StringComparer.Ordinal);
+        // Bind the service's decoding of full and retained changes to the
+        // exact bytes we will inspect after the owner exits.
+        var catalog = atFreeze ? null : CatalogDigest(profile);
         var page = await client.GetLocalCopyPageAsync("", 0, 0, 64, ct);
         LocalCopyReplay.ValidatePage(page, "", 0, 0, 64);
         if (page.Epoch != owner.Epoch || page.HighWater > 65536) throw new InvalidDataException("Invalid catalog prefix.");
@@ -153,7 +158,12 @@ internal sealed partial class PilotInstallation
                 snapshot.Acknowledged != (operations[operation] == "acknowledged"))
                 throw new InvalidDataException("Ticket and catalog disagree.");
         }
-        return owner with { CatalogWatermark = page.HighWater, ReceiptWatermark = receipt };
+        owner = owner with { CatalogWatermark = page.HighWater, ReceiptWatermark = receipt };
+        var captured = ReadProfile(profile, owner, ct, receipts, catalog);
+        if ((captured.CatalogVersion != 1 || captured.MaxTicketVersion == 5) &&
+            operations.Values.Any(value => value != "acknowledged"))
+            throw new InvalidDataException("Newer copy layouts require acknowledged receipts.");
+        return captured;
     }
 
     // A controller holds this lock from the phase check through the reply.
@@ -222,7 +232,9 @@ internal sealed partial class PilotInstallation
             var profile = Profile(state.Members[i]);
             VerifyMarker(Path.Combine(profile, MemberFile), _identity);
             VerifyMarker(Path.Combine(profile, "local-copy.owner"), "engine-v1:" + state.Runtime);
+            using var explorers = PilotExplorerParticipant.Fence(profile);
             if (!evidence.Exited || evidence.AcceptedSet.Length != 64 ||
+                evidence.ExplorerFence != PilotExplorerParticipant.Proof(explorers) ||
                 Match(profile, state.Runtime, evidence) is not { Retired: true, LastExitCode: 0 } ||
                 PilotUiLifetime.Status(profile).Running)
                 throw new IOException("Missing verified exit.");

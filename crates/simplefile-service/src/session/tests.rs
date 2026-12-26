@@ -17,6 +17,20 @@ use tokio::io::{duplex, AsyncWrite, AsyncWriteExt};
 use tokio::sync::mpsc;
 
 #[tokio::test]
+async fn explorer_browser_drops_framed_transfers_before_reading_their_parts() {
+    let frame = encode_frame(transfer_request::MAGIC).unwrap();
+    let state = SessionState {
+        explorer_browser: true,
+        handshake_done: true,
+        ..SessionState::default()
+    };
+    let error = serve_connection(&frame[..], tokio::io::sink(), state)
+        .await
+        .unwrap_err();
+    assert_eq!(error, "The Explorer browser refuses framed transfers");
+}
+
+#[tokio::test]
 async fn stalled_login_reply_releases_the_writer_at_the_original_deadline() {
     let (mut reader, stream) = duplex(1);
     let writer = spawn_writer(stream);

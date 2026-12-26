@@ -35,7 +35,7 @@ internal static class PilotHealthTrial
         var path = Path.Combine(shadows, transaction + ".json");
         var snapshot = JsonSerializer.SerializeToUtf8Bytes(new
         {
-            Version = 1, evidence.ProfileId, TicketVersion = 4, CatalogVersion = 1,
+            Version = 2, evidence.ProfileId, evidence.MinTicketVersion, evidence.MaxTicketVersion, evidence.CatalogVersion,
             WorkspaceVersion = 1, CommandLayoutVersion = 2, evidence.CatalogWatermark, evidence.ReceiptWatermark,
             evidence.StateDigest, evidence.AcceptedSet,
         });

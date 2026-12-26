@@ -43,6 +43,7 @@ public sealed partial class MainWindow
 
     private void ApplyPreviewVisibility()
     {
+        if (_engineRoute is not null) return;
         var visible = _workspace?.Settings.PreviewVisible != false;
         var collapsed = _workspace is not null && SimpleFile.Core.PreviewLayoutPolicy.ShouldCollapse(
             _workspace.Settings, PreviewHasContent(), _workspace.DualPaneEnabled,
@@ -125,6 +126,11 @@ public sealed partial class MainWindow
 
     private void RefreshGeneratedThemeResources()
     {
+        if (_engineRoute is not null)
+        {
+            HighlightActivePane();
+            return;
+        }
         _breadcrumbs.RefreshTheme();
         PrimaryTabHost.Tag = null;
         SecondaryTabHost.Tag = null;
@@ -959,6 +965,12 @@ public sealed partial class MainWindow
 
     private async Task RunContextCommandAsync(string id, string? commandParameter = null)
     {
+        if (_engineRoute is not null)
+        {
+            // A target from another surface must never override the displayed folder.
+            await RunEngineCommandAsync(commandParameter is null ? CommandAliasCatalog.Normalize(id) : "");
+            return;
+        }
         if (id == "ctx-paste-as-file" && !string.IsNullOrWhiteSpace(commandParameter))
         {
             await PasteAsFileAsync(commandParameter);
@@ -1046,6 +1058,11 @@ public sealed partial class MainWindow
 
     private async Task HandleRootPreviewKeyAsync(KeyRoutedEventArgs e)
     {
+        if (_engineRoute is not null)
+        {
+            await HandleEngineKeyAsync(e);
+            return;
+        }
         if (_workspace is null || DialogHost.IsDialogOpen)
         {
             return;

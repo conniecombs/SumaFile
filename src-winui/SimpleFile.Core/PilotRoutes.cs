@@ -35,15 +35,16 @@ internal static class PilotRoutes
     internal static bool AllowsExplorerBrowser(string? method) => Find(method) switch
     {
         { Surface: Transport } => method is "ipc.handshake" or "ipc.health" or "ipc.shutdown",
-        { Surface: Ordinary, Effect: Observe or Inspect } => method is not "check_for_update",
+        { Surface: Ordinary, Effect: Observe or Inspect } => method is
+            "get_app_version" or "list_directory" or "list_subdirectories"
+            or "get_entry_info" or "get_listing_positions" or "get_listing_view_range"
+            or "file_identity" or "get_db_setting" or "get_db_settings"
+            or "get_file_annotations" or "get_tags_for_path" or "transfer_drives",
         { Surface: Ordinary, Effect: Session } => method is "open_listing_view" or "refresh_listing_view"
             or "watch_directory" or "session_cache",
         { Surface: Ordinary, Effect: Settle } => method is "close_listing_view" or "unwatch_directory"
-            or "cancel_entry_facts" or "cancel_folder_size" or "cancel_folder_item_count"
-            or "cancel_count_items" or "cancel_folder_metrics" or "cancel_search" or "cancel_disk_cleanup"
-            or "cancel_duplicate_check",
-        { Surface: Ordinary, Effect: Write } => method is "get_entry_facts" or "put_entry_facts"
-            or "set_db_setting" or "update_db_settings",
+            or "cancel_entry_facts",
+        { Surface: Ordinary, Effect: Write } => method is "get_entry_facts" or "put_entry_facts",
         _ => false,
     };
 

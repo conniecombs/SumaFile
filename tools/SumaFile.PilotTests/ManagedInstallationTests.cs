@@ -28,7 +28,8 @@ public sealed partial class LocalCopyPilotTests
 
         internal Guid Held { get; private set; }
 
-        internal async Task StartAsync(int count = 1, bool hold = false, bool incremental = false, bool delta = false)
+        internal async Task StartAsync(int count = 1, bool hold = false, bool incremental = false, bool delta = false,
+            Func<ProfileFixture, Task>? beforeLaunch = null)
         {
             if (delta) StageHybrid();
             else
@@ -39,6 +40,7 @@ public sealed partial class LocalCopyPilotTests
             for (int i = 0; i < count; i++)
                 Profiles.Add(await FrozenAdapterAsync(Ct, Path.Combine(Root, "profiles"), managed: true));
             Install.Initialize(Build, Baseline, _key.ExportSubjectPublicKeyInfo());
+            if (beforeLaunch is not null) await beforeLaunch(Profiles.Single());
             if (hold) Held = Profiles.Single().Reserve("active.txt");
             foreach (var f in Profiles) await LaunchAsync(f, hold ? Held.ToString("N") : null);
         }

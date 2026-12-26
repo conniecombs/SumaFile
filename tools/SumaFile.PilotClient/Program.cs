@@ -1,5 +1,27 @@
 using SimpleFile.Core;
 
+// Test process held on a private stdin pipe so a test can kill a real
+// Explorer registration without involving the shell or the installed app.
+if (args is ["--explorer-lease", var explorerProfile, var explorerEpoch] && Console.IsInputRedirected)
+{
+    using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(45));
+    try
+    {
+        if (await Console.In.ReadLineAsync(deadline.Token) != "register") return 2;
+        using var route = new ExplorerEngineRoute(AppContext.BaseDirectory, explorerProfile);
+        using var build = new PilotGeneration(AppContext.BaseDirectory);
+        if (PilotEndpoint.Read(explorerProfile, build.Digest)?.Epoch != explorerEpoch) return 2;
+        Console.WriteLine("registered");
+        await Console.Out.FlushAsync();
+        return await Console.In.ReadLineAsync(deadline.Token) == "close" ? 0 : 2;
+    }
+    catch (Exception error)
+    {
+        Console.Error.WriteLine(error.Message);
+        return 1;
+    }
+}
+
 // Explicit offline handoff only. No engine is started and no copy is submitted.
 if (args is ["--migrate-queued", var directory, var operationId, var fileName])
 {

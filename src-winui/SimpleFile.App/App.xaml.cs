@@ -54,7 +54,8 @@ public partial class App : Application
         try
         {
 #if SUMAFILE_PILOT_DESKTOP
-            if (Environment.GetCommandLineArgs() is [_, "--classic-menu-smoke"])
+            if (Environment.GetCommandLineArgs() is [_, "--classic-menu-smoke"] &&
+                Environment.GetEnvironmentVariable("SUMAFILE_ENGINE_DESKTOP_SMOKE") == "1")
             {
                 var window = new MainWindow();
                 _window = window;
@@ -72,6 +73,11 @@ public partial class App : Application
 #endif
                 return;
             }
+#if SUMAFILE_PILOT_DESKTOP
+            // A bare staged executable or an unexpected shell verb must
+            // never create an unrestricted window beside the engine.
+            Exit();
+#else
             if (ShellMenuHost.TryRun())
             {
                 Exit();
@@ -80,6 +86,7 @@ public partial class App : Application
             LogCrash("OnLaunched", null);
             _window = new MainWindow();
             _window.Activate();
+#endif
         }
         catch (Exception exception)
         {

@@ -102,6 +102,51 @@ fn wrong_protocol_reports_handshake_error_before_startup() {
 }
 
 #[test]
+fn explorer_browser_enforces_its_advertised_methods_before_parsing_params() {
+    let mut state = SessionState {
+        explorer_browser: true,
+        expected_token: Some("dev".into()),
+        ..SessionState::default()
+    };
+    let hello = request(
+        HANDSHAKE_METHOD,
+        1,
+        json!({"protocolVersion": 1, "clientName": "test", "authToken": "dev"}),
+    );
+    let result = reply(dispatch(&mut state, &hello)).result.unwrap();
+    assert_eq!(result["transferRequestFrames"], false);
+    let listed = result["explorerBrowserMethods"].as_array().unwrap();
+    let names: std::collections::HashSet<_> = listed.iter().map(|m| m.as_str().unwrap()).collect();
+    assert_eq!(result["methodCount"], names.len());
+    assert_eq!(listed.len(), names.len());
+    assert!(names.iter().all(|m| simplefile_ipc::is_domain_method(m)));
+    assert!(names.contains("list_directory"));
+    assert!(names.contains("get_app_version"));
+    let version = reply(dispatch(
+        &mut state,
+        &request("get_app_version", 2, json!({})),
+    ));
+    assert!(version.error.is_none());
+    for method in [
+        "copy_with_progress",
+        "move_entry",
+        "delete_entry",
+        "recover_interrupted_transfers",
+        "open_terminal",
+        "register_archive_engine",
+        "create_archive",
+        "install_update",
+        "submit_local_copy",
+        "plugin:action",
+        "LIST_DIRECTORY",
+    ] {
+        assert!(!names.contains(method));
+        let result = reply(dispatch(&mut state, &request(method, 3, json!({}))));
+        assert_eq!(result.error.unwrap().code, ERR_METHOD_NOT_FOUND, "{method}");
+    }
+}
+
+#[test]
 fn handshake_then_home_dir() {
     let mut state = SessionState {
         expected_token: Some("dev".to_string()),

@@ -23,11 +23,14 @@ internal static class Program
     private sealed record Request(int Version, string Transaction, string Nonce, string Generation,
         string Root, string Snapshot, string ProfileDigest, string ExecutableDigest, string Mode);
 
-    private sealed record Snapshot(int Version, string ProfileId, int TicketVersion, int CatalogVersion,
+    private sealed record Snapshot(int Version, string ProfileId, int MinTicketVersion, int MaxTicketVersion, int CatalogVersion,
         int WorkspaceVersion, int CommandLayoutVersion, long CatalogWatermark, long ReceiptWatermark,
         string StateDigest, string AcceptedSet)
     {
-        internal bool Compatible => Version == 1 && TicketVersion == 4 && CatalogVersion == 1
+        internal bool Compatible => Version == 2 && CatalogVersion is >= 1 and <= 4
+            && (CatalogWatermark == 0
+                ? CatalogVersion == 1 && MinTicketVersion == 0 && MaxTicketVersion == 0
+                : (MinTicketVersion, MaxTicketVersion) is (4, 4) or (4, 5) or (5, 5) && ReceiptWatermark > 0)
             && WorkspaceVersion == 1 && CommandLayoutVersion == 2
             && CatalogWatermark >= ReceiptWatermark && ReceiptWatermark >= 0
             && StateDigest.Length == 64 && StateDigest.All(char.IsAsciiHexDigitLower)

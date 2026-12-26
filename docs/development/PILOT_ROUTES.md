@@ -2,9 +2,10 @@
 
 The [opt-in Explorer client](ENGINE_EXPLORER.md) submits the qualified
 copy over the existing engine connection. Its separate browser service
-uses an outbound method filter and a fresh shell profile. This limits
-ordinary IPC on that connection. Other processes and direct filesystem
-operations still need independent ownership checks before general rollout.
+enforces a restricted handshake and an explicit method list on both ends.
+The window binds only browsing and engine copy commands. An open window
+or outstanding observer holds a participant lease that blocks maintenance.
+Independent ordinary processes still require separate ownership checks.
 
 Only registered, disposable [engine pilot](ENGINE_PILOT.md) profiles qualify for
 this maintenance exercise. One accepted copy belongs to its original engine
@@ -47,8 +48,9 @@ The [coordinator](../../src-winui/SimpleFile.Core/PilotInstallation.Drain.cs)
 binds each registered participant to its profile, build, process identities
 and epoch. It checks frozen admission and a contiguous catalog through a fixed
 watermark. An active or paused copy, an unresolved review or a missing
-terminal blocks readiness. Retained durable receipts allow drain without
-waiting for UI acknowledgement.
+terminal blocks readiness. The original v1 catalog with v4 tickets allows
+drain without waiting for UI acknowledgement. Newer formats also require
+matching projections and acknowledgement before managed activation.
 [PilotMaintenance](../../src-winui/SimpleFile.Core/PilotMaintenance.cs)
 checks clean process exit, retirement of the same owner, the launch lock
 and generation binding. A stale peer, timeout or missing evidence defers

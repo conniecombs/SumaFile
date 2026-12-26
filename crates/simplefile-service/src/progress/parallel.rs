@@ -1086,7 +1086,7 @@ fn prepare_directory(path: &Path, allow_merge: bool, known: Known) -> Result<boo
 /// interrupted transfer left in it, which is put right before the pass
 /// writes there.
 fn recover(folder: &Path) -> Result<(), Failure> {
-    crate::transfer_journal::recover_directory(folder)?;
+    super::recover_transfer_folder(folder)?;
     Ok(())
 }
 

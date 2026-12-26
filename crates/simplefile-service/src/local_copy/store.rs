@@ -64,6 +64,13 @@ struct Proposal {
     destination: String,
     checksum: String,
     accepted: i64,
+    selection: Option<Selection>,
+}
+
+struct Selection {
+    from: String,
+    to: String,
+    revision: String,
 }
 
 impl Proposal {
@@ -88,30 +95,51 @@ impl Proposal {
         let version: i64 = db
             .query_one("PRAGMA user_version", [], |row| row.get(0))
             .map_err(storage_error)?;
-        if version != 4 {
-            return Err("Expected a version 4 local copy proposal".into());
-        }
-        let proposal = db
-            .query_one(
-                "SELECT id, source, destination, checksum, accepted FROM proposal",
-                [],
-                |row| {
-                    Ok(Self {
-                        id: row.get(0)?,
-                        source: row.get(1)?,
-                        destination: row.get(2)?,
-                        checksum: row.get(3)?,
-                        accepted: row.get(4)?,
-                    })
-                },
-            )
+        let fields = match version {
+            4 => "SELECT id,source,destination,checksum,accepted FROM proposal",
+            5 => "SELECT id,source,destination,checksum,accepted,source_parent,destination_parent,selected_revision FROM proposal",
+            _ => return Err("Expected a version 4 or 5 local copy proposal".into()),
+        };
+        let mut query = db.prepare(fields).map_err(storage_error)?;
+        let mut proposals = query
+            .query_map([], |row| {
+                Ok(Self {
+                    id: row.get(0)?,
+                    source: row.get(1)?,
+                    destination: row.get(2)?,
+                    checksum: row.get(3)?,
+                    accepted: row.get(4)?,
+                    selection: if version == 5 {
+                        Some(Selection {
+                            from: row.get(5)?,
+                            to: row.get(6)?,
+                            revision: row.get(7)?,
+                        })
+                    } else {
+                        None
+                    },
+                })
+            })
             .map_err(storage_error)?;
+        let proposal = proposals
+            .next()
+            .ok_or("Missing proposal")?
+            .map_err(storage_error)?;
+        let mut fields = vec![operation_id, &proposal.source, &proposal.destination];
+        if let Some(selected) = &proposal.selection {
+            fields.extend([
+                selected.from.as_str(),
+                selected.to.as_str(),
+                selected.revision.as_str(),
+            ]);
+        }
         if proposal.id != operation_id
-            || proposal.source.contains('\0')
-            || proposal.destination.contains('\0')
+            || proposals.next().is_some()
+            || fields
+                .iter()
+                .any(|field| field.is_empty() || field.contains('\0'))
             || !matches!(proposal.accepted, 0 | 1)
-            || proposal.checksum
-                != checksum(&[operation_id, &proposal.source, &proposal.destination])
+            || proposal.checksum != checksum(&fields)
         {
             return Err("Damaged or mismatched local copy proposal".into());
         }
@@ -119,14 +147,18 @@ impl Proposal {
     }
 
     fn check_scope(&self, profile: &Path) -> Result<(), String> {
-        super::validate_scope(
+        let nested = super::validate_scope(
             profile.parent().ok_or("Missing fixture root")?,
             &super::Submit {
                 operation_id: self.id.clone(),
                 source: self.source.clone(),
                 destination: self.destination.clone(),
             },
-        )
+        )?;
+        if nested != self.selection.is_some() {
+            return Err("Wrong ticket version for this copy scope".into());
+        }
+        Ok(())
     }
 }
 
@@ -272,6 +304,7 @@ impl Job {
         }
         let tx = db.transaction().map_err(storage_error)?;
         let proposal = Proposal::read(&tx, operation_id)?;
+        proposal.check_scope(profile)?;
         let mut snapshot = LocalCopySnapshot {
             operation_id: operation_id.into(),
             epoch: epoch.into(),
@@ -325,6 +358,7 @@ impl Job {
         db.execute_batch("PRAGMA trusted_schema=OFF; PRAGMA synchronous=FULL;")
             .map_err(storage_error)?;
         let proposal = Proposal::read(&db, operation_id)?;
+        proposal.check_scope(profile)?;
         Ok(Self {
             db,
             proposal,
@@ -358,6 +392,9 @@ impl Job {
             Self::snapshot(profile, id, "migration")?;
         }
         let job = Self::claim(profile, id)?;
+        if job.nested() {
+            return Err("Only version 4 tickets can migrate from a single-copy profile".into());
+        }
         let mode: String = job
             .db
             .query_one("PRAGMA journal_mode", [], |r| r.get(0))
@@ -496,6 +533,26 @@ impl Job {
         Ok(())
     }
 
+    pub(super) fn nested(&self) -> bool {
+        self.proposal.selection.is_some()
+    }
+
+    pub(super) fn check_parents(
+        &self,
+        _reservation: &super::admission::Reservation,
+    ) -> Result<(), String> {
+        self.revalidate_selection()
+    }
+
+    pub(super) fn revalidate_selection(&self) -> Result<(), String> {
+        if let Some(selected) = &self.proposal.selection {
+            super::scope::verify_parent(&self.proposal.source, &selected.from)?;
+            super::scope::verify_parent(&self.proposal.destination, &selected.to)?;
+            super::scope::verify_spelling(Path::new(&self.proposal.source))?;
+        }
+        Ok(())
+    }
+
     fn intent(profile: &str, proposal: &Proposal, source_revision: &str) -> String {
         checksum(&[
             "local-copy-v1:create-only:staged:flush",
@@ -562,7 +619,14 @@ impl Job {
         source_revision: &str,
         skip: Option<(&str, &str)>,
     ) -> Result<Option<LocalCopyReceipt>, String> {
-        if self.proposal.accepted != 0 || source_revision.is_empty() {
+        if self.proposal.accepted != 0
+            || source_revision.is_empty()
+            || self
+                .proposal
+                .selection
+                .as_ref()
+                .is_some_and(|s| s.revision != source_revision)
+        {
             return Err("Cannot accept this local copy".into());
         }
         let digest = Self::intent(&self.profile, &self.proposal, source_revision);
@@ -570,6 +634,11 @@ impl Job {
             .db
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(storage_error)?;
+        if self.proposal.selection.is_some()
+            && Proposal::read(&tx, &self.proposal.id)?.checksum != self.proposal.checksum
+        {
+            return Err("The selected folders changed before acceptance".into());
+        }
         if self.changes.is_some() {
             catalog::accept(&tx, &self.proposal.id, &digest, &self.proposal.destination)?;
         }
@@ -688,6 +757,10 @@ impl Job {
             },
         ).map_err(storage_error)?;
         if source_revision.is_empty()
+            || proposal
+                .selection
+                .as_ref()
+                .is_some_and(|s| s.revision != source_revision)
             || digest != Self::intent(profile, proposal, &source_revision)
             || saved_checksum
                 != checksum(&[
@@ -880,9 +953,19 @@ mod tests {
                  checksum TEXT, accepted INTEGER DEFAULT 0);",
         )
         .unwrap();
+        let base = root.parent().unwrap();
+        let source = base.join("input").join("item");
+        let destination = base.join("output").join("item");
+        let source = source.to_str().unwrap();
+        let destination = destination.to_str().unwrap();
         db.execute(
-            "INSERT INTO proposal VALUES (?1, 'src', 'dst', ?2, 0)",
-            params![ID, checksum(&[ID, "src", "dst"])],
+            "INSERT INTO proposal VALUES (?1, ?2, ?3, ?4, 0)",
+            params![
+                ID,
+                source,
+                destination,
+                checksum(&[ID, source, destination])
+            ],
         )
         .unwrap();
         drop(db);

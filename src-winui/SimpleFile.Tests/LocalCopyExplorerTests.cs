@@ -23,17 +23,21 @@ public sealed partial class LocalCopyPilotTests
     }
 
     [LocalEngineTheory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task ExplorerQueueUsesOnlyTheLiveOwnerAndRejectsFallback(bool occupied)
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    [InlineData(true, true)]
+    public async Task ExplorerQueueUsesOnlyTheLiveOwnerAndRejectsFallback(bool occupied, bool nested)
     {
         var root = Environment.GetEnvironmentVariable("SUMAFILE_ENGINE_TEST_ROOT")!;
         var f = new ProfileFixture();
         using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(60));
         var ct = deadline.Token;
-        var source = f.Input("entry.bin");
-        var target = f.Output("entry.bin");
+        var source = f.Input(nested ? @"A\写真\entry.bin" : "entry.bin");
+        var target = f.Output(nested ? @"B\Hold here\entry.bin" : "entry.bin");
         var folder = Path.GetDirectoryName(target)!;
+        Directory.CreateDirectory(Path.GetDirectoryName(source)!);
+        Directory.CreateDirectory(folder);
         File.WriteAllText(source, "unchanged source");
         if (occupied) File.WriteAllText(target, "sentinel");
         var original = Hash(source);
@@ -53,6 +57,9 @@ public sealed partial class LocalCopyPilotTests
             using var recovery = Process.GetCurrentProcess();
             PilotUiLifetime.RecordLaunch(f.Profile, recovery);
             using var route = new ExplorerEngineRoute(root, f.Profile);
+            Assert.Throws<InvalidOperationException>(() => route.HoldFolder(f.Profile));
+            using (route.HoldFolder(folder))
+                Assert.Throws<IOException>(() => Directory.Move(folder, folder + ".moved"));
             var manager = new TransferManagerViewModel();
             TransferOperationViewModel Copy() => route.Enqueue(manager, [source], folder, false, true, null);
             Assert.Throws<InvalidOperationException>(() => route.Enqueue(manager, [source], folder, true, true, null));
@@ -92,6 +99,12 @@ public sealed partial class LocalCopyPilotTests
                 var entry = Assert.Single((await desktop.RefreshAsync(true, ct)).Copies);
                 Assert.Equal(id, entry.Id);
                 Assert.True(entry.UndoEligible);
+                if (nested)
+                {
+                    Assert.Contains(@"input\A\写真\entry.bin", entry.Name);
+                    Assert.Contains(@"output\B\Hold here\entry.bin", entry.Name);
+                    Assert.False(File.Exists(f.Output("entry.bin")));
+                }
             }
             Assert.Equal(original, Hash(source));
             var closed = await peer.Client.SetLocalCopyAdmissionAsync(peer.Epoch, Guid.NewGuid().ToString("N"),

@@ -397,7 +397,7 @@ public sealed partial class MainWindow
 
     private void ApplySidebarLayout()
     {
-        if (_workspace is null)
+        if (_workspace is null || _engineRoute is not null)
         {
             return;
         }

@@ -80,13 +80,28 @@ fn with_current<T>(
 }
 
 pub(crate) fn inspect_conflict(request: ConflictRequest) -> Result<LocalCopyConflict, String> {
-    let (_, epoch) = shared_session()?;
+    let (shared, epoch) = shared_session()?;
     if request.epoch != epoch {
         return Err("Stale conflict session".into());
     }
     let (fixture, job) = claim(&request.operation_id)?;
     let root = fixture.profile.parent().ok_or("Missing fixture root")?;
-    with_current(epoch, &job.proposed()?, root, Ok)
+    let proposal = job.proposed()?;
+    let _reservation = if job.nested() {
+        let reservation = shared.admission.try_reserve(
+            &request.operation_id,
+            &[
+                Path::new(&proposal.source),
+                Path::new(&proposal.destination),
+            ],
+            &[],
+        )?;
+        job.check_parents(&reservation)?;
+        Some(reservation)
+    } else {
+        None
+    };
+    with_current(epoch, &proposal, root, Ok)
 }
 
 pub(crate) fn resolve_conflict(request: ResolveConflict) -> Result<LocalCopyReceipt, String> {
@@ -105,7 +120,6 @@ pub(crate) fn resolve_conflict(request: ResolveConflict) -> Result<LocalCopyRece
     }
     let root = fixture.profile.parent().ok_or("Missing fixture root")?;
     let proposal = job.proposed()?;
-    validate_scope(root, &proposal)?;
     let _reservation = shared.admission.try_reserve(
         &request.operation_id,
         &[
@@ -114,6 +128,7 @@ pub(crate) fn resolve_conflict(request: ResolveConflict) -> Result<LocalCopyRece
         ],
         &[],
     )?;
+    job.check_parents(&_reservation)?;
     with_current(epoch, &proposal, root, |current| {
         if request.version != current.version {
             return Err("The files changed. Review this conflict again.".into());

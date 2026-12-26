@@ -21,6 +21,34 @@ use simplefile_ipc::rpc::{JsonRpcRequest, JsonRpcResponse};
 use simplefile_ipc::*;
 use std::sync::atomic::Ordering;
 
+// Independent of the client's guard. Announce exactly these ordinary
+// methods at login so a host with a different policy refuses this session.
+// Facts are scoped to the browser's own launch profile. In particular, an
+// inspection that starts a helper process is outside this role.
+const EXPLORER_BROWSER_METHODS: &[&str] = &[
+    METHOD_GET_APP_VERSION,
+    METHOD_LIST_DIRECTORY,
+    METHOD_LIST_SUBDIRECTORIES,
+    METHOD_GET_ENTRY_INFO,
+    METHOD_GET_LISTING_POSITIONS,
+    METHOD_GET_LISTING_VIEW_RANGE,
+    METHOD_FILE_IDENTITY,
+    METHOD_OPEN_LISTING_VIEW,
+    METHOD_REFRESH_LISTING_VIEW,
+    METHOD_SESSION_CACHE,
+    METHOD_WATCH_DIRECTORY,
+    METHOD_CLOSE_LISTING_VIEW,
+    METHOD_UNWATCH_DIRECTORY,
+    METHOD_CANCEL_ENTRY_FACTS,
+    METHOD_TRANSFER_DRIVES,
+    METHOD_GET_DB_SETTING,
+    METHOD_GET_DB_SETTINGS,
+    METHOD_GET_FILE_ANNOTATIONS,
+    METHOD_GET_TAGS_FOR_PATH,
+    METHOD_GET_ENTRY_FACTS,
+    METHOD_PUT_ENTRY_FACTS,
+];
+
 pub(crate) fn dispatch(state: &mut SessionState, request: &JsonRpcRequest) -> Dispatch {
     if request.jsonrpc != simplefile_ipc::JSONRPC_VERSION {
         return Dispatch::Reply(JsonRpcResponse::error(
@@ -36,6 +64,13 @@ pub(crate) fn dispatch(state: &mut SessionState, request: &JsonRpcRequest) -> Di
             ERR_INVALID_REQUEST,
             "ipc.handshake must be the first method",
         ));
+    }
+
+    if state.explorer_browser
+        && !is_control_method(&request.method)
+        && !EXPLORER_BROWSER_METHODS.contains(&request.method.as_str())
+    {
+        return Dispatch::Reply(method_not_found(request));
     }
 
     // This process owns a disposable single-ticket or shared copy profile.
@@ -1163,18 +1198,20 @@ fn handshake(state: &mut SessionState, request: &JsonRpcRequest) -> JsonRpcRespo
     let pilot = crate::local_copy::active();
     #[cfg(not(all(windows, feature = "local-copy-pilot")))]
     let pilot = false;
-    JsonRpcResponse::result(
-        request.id.clone(),
-        json!({
-            "protocolVersion": PROTOCOL_VERSION,
-            "appVersion": APP_VERSION,
-            "identifier": APP_IDENTIFIER,
-            "methodCount": if pilot { PILOT_DOMAIN_METHOD_COUNT } else { DOMAIN_METHOD_COUNT },
-            "binaryHotFrames": params.binary_hot_frames,
-            "binaryFrameVersion": simplefile_ipc::BINARY_FRAME_VERSION,
-            "transferRequestFrames": !pilot,
-        }),
-    )
+    let mut result = json!({
+        "protocolVersion": PROTOCOL_VERSION,
+        "appVersion": APP_VERSION,
+        "identifier": APP_IDENTIFIER,
+        "methodCount": if pilot { PILOT_DOMAIN_METHOD_COUNT } else { DOMAIN_METHOD_COUNT },
+        "binaryHotFrames": params.binary_hot_frames,
+        "binaryFrameVersion": simplefile_ipc::BINARY_FRAME_VERSION,
+        "transferRequestFrames": !pilot && !state.explorer_browser,
+    });
+    if state.explorer_browser {
+        result["methodCount"] = json!(EXPLORER_BROWSER_METHODS.len());
+        result["explorerBrowserMethods"] = json!(EXPLORER_BROWSER_METHODS);
+    }
+    JsonRpcResponse::result(request.id.clone(), result)
 }
 
 /// The identity of what `path` names, as text: the volume and the file's ID

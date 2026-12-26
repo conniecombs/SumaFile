@@ -18,6 +18,8 @@ pub(crate) use handlers::{carry_labels, forget_labels};
 pub(crate) use params::{CompareSelectionParams, OpenListingViewParams, ProgressCopyMoveParams};
 
 pub struct SessionState {
+    /// Fixed at process launch, never negotiated by the pipe client.
+    pub explorer_browser: bool,
     pub handshake_done: bool,
     /// Failed authentication attempts; the session closes after a few.
     pub handshake_failures: u8,
@@ -34,6 +36,7 @@ pub struct SessionState {
 impl Default for SessionState {
     fn default() -> Self {
         Self {
+            explorer_browser: false,
             handshake_done: false,
             handshake_failures: 0,
             binary_hot_frames: Arc::new(AtomicBool::new(false)),

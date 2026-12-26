@@ -7,9 +7,9 @@ namespace SimpleFile.Tests;
 public sealed class LocalCopyRouteTests
 {
     [Fact]
-    public void ExplorerBrowserRefusesAllOrdinaryWritersExceptItsOwnSettingsAndCaches()
+    public void ExplorerBrowserRefusesAllOrdinaryWritersExceptItsOwnEntryFactsCache()
     {
-        string[] metadata = ["get_entry_facts", "put_entry_facts", "set_db_setting", "update_db_settings"];
+        string[] metadata = ["get_entry_facts", "put_entry_facts"];
         foreach (var route in PilotRoutes.Inventory)
         {
             if (route.Surface is PilotRouteSurface.Engine or PilotRouteSurface.NonRpc)
@@ -23,6 +23,7 @@ public sealed class LocalCopyRouteTests
             "get_entry_info", "get_db_settings", "open_listing_view", "close_listing_view", "watch_directory" })
             Assert.True(PilotRoutes.AllowsExplorerBrowser(read), read);
         foreach (var denied in new string?[] { null, "", "new_write", "LIST_DIRECTORY", "list_directory ",
+            "get_home_dir", "list_drives", "generate_thumbnail", "read_file_preview", "list_archive", "search_files", "preflight_transfer",
             "cancel_operation", "pause_operation", "register_archive_engine", "check_for_update" })
             Assert.False(PilotRoutes.AllowsExplorerBrowser(denied), denied);
     }

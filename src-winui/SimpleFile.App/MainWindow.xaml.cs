@@ -87,8 +87,11 @@ public sealed partial class MainWindow : Window
     public ObservableCollection<DriveRow> Drives { get; } = [];
     public ObservableCollection<QuickAccessRow> QuickAccess { get; } = [];
 
-    public MainWindow()
+    public MainWindow() : this(null) { }
+
+    private MainWindow(ExplorerEngineRoute? engineRoute)
     {
+        _engineRoute = engineRoute;
         _uiActions = new((title, message) => ShowMessage(title, message, InfoBarSeverity.Error));
         try
         {
@@ -115,10 +118,13 @@ public sealed partial class MainWindow : Window
             () => _applyingWorkspace, SyncFromWorkspace);
         _folderRefresh = new FolderRefreshQueue(
             (paths, token) => _workspace?.RefreshAffectedPanesAsync(paths, token) ?? Task.CompletedTask, SetStatusText);
-        AttachControlEvents();
-        InitializePaneContextBars();
-        InitializePreviewLayout();
-        ApplyKeyboardShortcuts();
+        if (_engineRoute is null)
+        {
+            AttachControlEvents();
+            InitializePaneContextBars();
+            InitializePreviewLayout();
+            ApplyKeyboardShortcuts();
+        }
 
         _previewPresenter = new PreviewPresenter(
             () => _workspace,
@@ -191,7 +197,7 @@ public sealed partial class MainWindow : Window
         // As in OnClosed: the service, told nothing, keeps the large files it was copying when the setup ends it.
         _settingsHost.UpdateInstallStarted = () => _workspace?.FileOps?.StopTransfersOnClose();
 
-        InstallClassicMenu();
+        if (_engineRoute is null) InstallClassicMenu();
         RootGrid.ActualThemeChanged += OnRootActualThemeChanged;
         Title = StartedWithoutPlugins ? "SumaFile (started without plugins)" : "SumaFile";
         TitleReleaseText.Text = ReleaseText.DisplayVersion(Protocol.HostVersion);
@@ -219,6 +225,13 @@ public sealed partial class MainWindow : Window
         SecondaryFileList.ItemsSource = SecondaryFiles;
         PrimaryDetailsFileList.ItemsSource = PrimaryFiles;
         SecondaryDetailsFileList.ItemsSource = SecondaryFiles;
+        Closed += OnClosed;
+        Activated += OnActivated;
+        if (_engineRoute is not null)
+        {
+            AttachEngineControls();
+            return;
+        }
         PrimaryPane.LinkButton.Click += async (_, _) => await RunUiActionAsync("Link panes", TogglePaneLinkAsync);
         foreach (var pane in new[] { PrimaryPane, SecondaryPane })
         {
@@ -246,9 +259,7 @@ public sealed partial class MainWindow : Window
         }
         DriveList.ItemsSource = Drives;
         QuickAccessList.ItemsSource = QuickAccess;
-        Closed += OnClosed;
         AppWindow.Closing += FinishQueueOnClosing;
-        Activated += OnActivated;
     }
 
     private async void OnActivated(object sender, WindowActivatedEventArgs args)
@@ -262,12 +273,17 @@ public sealed partial class MainWindow : Window
         var timer = new StartupTimer("MainWindow.Connect");
         timer.Mark("begin");
         var serviceStarted = false;
-        // Scan plugins off-thread and warm the renderer while the service starts.
-        // Low priority queues the first render too late to help startup.
-        var pluginScan = PreparePluginScan();
-        DispatcherQueue.TryEnqueue(DispatcherQueuePriority.Normal, () => WarmPluginRendering());
         try
         {
+            if (_engineRoute is not null)
+            {
+                await StartEngineBrowserAsync(_engineRoute);
+                return;
+            }
+            // Scan plugins off-thread and warm the renderer while the service starts.
+            // Low priority queues the first render too late to help startup.
+            var pluginScan = PreparePluginScan();
+            DispatcherQueue.TryEnqueue(DispatcherQueuePriority.Normal, () => WarmPluginRendering());
             SetStatusText("Starting SumaFile's file service...");
             var backend = CreateBrowserSession();
             _connection = new WorkspaceConnection(backend, new ConnectionHost(this));
@@ -605,6 +621,11 @@ public sealed partial class MainWindow : Window
         _applyingWorkspace = true;
         try
         {
+            if (_engineRoute is not null)
+            {
+                SyncEnginePanes(_workspace);
+                return;
+            }
 #if DEBUG
             _workspace.Navigator.Timing?.Invoke("sync");
 #endif

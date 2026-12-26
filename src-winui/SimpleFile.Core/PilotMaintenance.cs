@@ -9,9 +9,10 @@ internal sealed class PilotMaintenance : IDisposable
 {
     private readonly SafeFileHandle _launcher;
     private readonly IDisposable _folder;
+    private readonly FileStream _explorers;
 
-    private PilotMaintenance(SafeFileHandle launcher, IDisposable folder) =>
-        (_launcher, _folder) = (launcher, folder);
+    private PilotMaintenance(SafeFileHandle launcher, IDisposable folder, FileStream explorers) =>
+        (_launcher, _folder, _explorers) = (launcher, folder, explorers);
 
     internal static async Task<PilotMaintenance?> TryAcquireAsync(
         PilotGeneration build, string profile, CancellationToken ct, PilotEvidence? expected = null)
@@ -22,18 +23,28 @@ internal sealed class PilotMaintenance : IDisposable
         ct.ThrowIfCancellationRequested();
         if (!PilotRoutes.CoversEngineScope(Protocol.PilotDomainMethods)) return null;
         using var participant = expected is null ? PilotInstallation.Enter(profile, build.Digest) : null;
-        var directory = FileRevision.HoldFolder(profile, FileRevision.Read(profile))
-            ?? throw new IOException("Cannot pin the pilot profile.");
+        var directory = FileRevision.HoldCopyFolder(profile);
         SafeFileHandle? lease = null;
+        FileStream? explorers = null;
         try
         {
             var record = PilotEndpoint.Read(profile, build.Digest);
             if (record is not { Retired: false, Epoch.Length: > 0 }) return null;
+            if (PilotUiLifetime.Status(profile).Running) return null;
             if (expected is not null && (expected.ProfileId != record.ProfileId || expected.Epoch != record.Epoch ||
                 expected.Pid != record.Pid || expected.Created != record.Created ||
                 expected.Supervisor != record.Supervisor || expected.SupervisorCreated != record.SupervisorCreated)) return null;
             using var engine = record.OpenEngine(build.Root);
             if (engine is null) return null;
+            // Close Explorer admission before freezing any work. The lock
+            // stays with the certificate through the caller's entire window.
+            try
+            {
+                explorers = PilotExplorerParticipant.Fence(profile, create: expected is null && participant is null);
+            }
+            catch (IOException) { return null; }
+            if (expected is not null && PilotExplorerParticipant.Proof(explorers) != expected.ExplorerFence)
+                return null;
 
             // Never wait for work while holding the supervisor's launch lock.
             await using (var client = await record.AttachAsync(engine, ct).ConfigureAwait(false))
@@ -79,14 +90,16 @@ internal sealed class PilotMaintenance : IDisposable
             marker.ReadExactly(data);
             if (System.Text.Encoding.ASCII.GetString(data) != "engine-v1:" + build.Digest) return null;
             ct.ThrowIfCancellationRequested();
-            var result = new PilotMaintenance(lease, directory);
+            var result = new PilotMaintenance(lease, directory, explorers);
             lease = null;
             directory = null;
+            explorers = null;
             return result;
         }
         finally
         {
             lease?.Dispose();
+            explorers?.Dispose();
             directory?.Dispose();
         }
     }
@@ -109,6 +122,7 @@ internal sealed class PilotMaintenance : IDisposable
     public void Dispose()
     {
         _launcher.Dispose();
+        _explorers.Dispose();
         _folder.Dispose();
     }
 }

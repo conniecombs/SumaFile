@@ -5,7 +5,7 @@ namespace SimpleFile.App;
 
 public sealed partial class MainWindow
 {
-    private ExplorerEngineRoute? _engineRoute;
+    private readonly ExplorerEngineRoute? _engineRoute;
 
     private BackendSession CreateBrowserSession() => new() { EngineExplorer = _engineRoute is not null };
 
@@ -20,27 +20,49 @@ public sealed partial class MainWindow
 
         var workspace = fixture is { } probe ? Path.Combine(stage, $"smoke-{probe:N}") : Path.Combine(stage, "workspace");
         var engine = new ExplorerEngineRoute(stage, Path.Combine(workspace, "profile"));
+        IDisposable? shellPin = null;
+        FileStream? database = null;
         try
         {
             // The general service gets a new profile, separate from both the
             // engine's queue and the user's normal settings and workspaces.
             var instance = Guid.NewGuid().ToString("N");
             var shell = Directory.CreateDirectory(Path.Combine(fixture is null ? stage : workspace, "explorer-" + instance)).FullName;
-            SyncPaths.VerifyRoot(shell);
+            shellPin = FileRevision.HoldCopyFolder(shell);
+            var metadata = Path.Combine(shell, "metadata.db");
+            database = File.Open(metadata, FileMode.CreateNew, FileAccess.ReadWrite, FileShare.ReadWrite);
+            var identity = FileRevision.ReadIdentity(database);
+            if (identity.Length == 0) throw new IOException("Cannot identify the Explorer database.");
+            // Retain both handles across service reconnects. SQLite may change
+            // the contents and timestamps, but neither name can be replaced.
+            Environment.SetEnvironmentVariable("SUMAFILE_ENGINE_EXPLORER_BINDING",
+                LocalCopyScope.Identity(metadata) + ":" + identity);
             Environment.SetEnvironmentVariable("SUMAFILE_ENGINE_EXPLORER_SESSION", instance);
             Environment.SetEnvironmentVariable("SIMPLEFILE_APP_DATA_DIR", shell);
-            Environment.SetEnvironmentVariable("SIMPLEFILE_METADATA_DB", Path.Combine(shell, "metadata.db"));
+            Environment.SetEnvironmentVariable("SIMPLEFILE_METADATA_DB", metadata);
             Environment.SetEnvironmentVariable("SIMPLEFILE_SERVICE_PATH", Path.Combine(stage, ServiceLocator.ExecutableName));
-            var window = new MainWindow { _engineRoute = engine, Title = "SumaFile · Engine copy test" };
-            window.Closed += (_, _) => engine.Dispose();
+            var window = new MainWindow(engine) { Title = "SumaFile · Engine copy test" };
+            window.Closed += (_, _) =>
+            {
+                window.ReleaseEngineFolders();
+                database.Dispose();
+                shellPin.Dispose();
+                engine.Dispose();
+            };
             return window;
         }
-        catch { engine.Dispose(); throw; }
+        catch { database?.Dispose(); shellPin?.Dispose(); engine.Dispose(); throw; }
     }
 
     private async Task<TransferRunStatus> CopyWithEngineAsync(ExplorerEngineRoute engine, ExplorerWorkspace workspace,
         TransferManagerViewModel manager, string[] sources, string destination, bool move, TransferTarget? chosen, bool fresh)
     {
+        if (!EngineFoldersReady(workspace)) return TransferRunStatus.NoOp;
+        if (destination != workspace.Secondary.Path)
+        {
+            SetStatusText(EngineCommandUnavailable);
+            return TransferRunStatus.NoOp;
+        }
         TransferOperationViewModel row;
         try { row = engine.Enqueue(manager, sources, destination, move, fresh, chosen); }
         catch (InvalidOperationException error)

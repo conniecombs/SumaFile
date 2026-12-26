@@ -220,6 +220,25 @@ pub(super) fn same_name(a: &str, b: &str) -> Result<bool, String> {
     )
 }
 
+// The durable index predates folder identities. After a crash a directory
+// could have been renamed, so reserve the unresolved leaf in *all* folders.
+pub(super) fn pending_overlap(a: &str, b: &str) -> Result<bool, String> {
+    let a: Vec<_> = a.split('\\').collect();
+    let b: Vec<_> = b.split('\\').collect();
+    let mut common = 0;
+    while common + 1 < a.len().min(b.len()) && same_name(a[common], b[common])? {
+        common += 1;
+    }
+    for (leaf, other) in [(a[a.len() - 1], &b), (b[b.len() - 1], &a)] {
+        for part in &other[common..] {
+            if same_name(leaf, part)? {
+                return Ok(true);
+            }
+        }
+    }
+    Ok(false)
+}
+
 fn ordinal_equal(a: &[u16], b: &[u16]) -> Result<bool, String> {
     let length = |name: &[u16]| i32::try_from(name.len()).map_err(|_| "Name too long");
     // SAFETY: both slices remain live and their lengths are in UTF-16 units.
@@ -237,6 +256,25 @@ fn capture(reads: &[&Path], writes: &[&Path], pins: &mut Vec<File>) -> Result<Ve
         }
     }
     Ok(scopes)
+}
+
+pub(super) fn validate_part(name: &str) -> Result<(), String> {
+    simplefile_core::utils::validate_name(name)?;
+    let stem = name
+        .split('.')
+        .next()
+        .unwrap_or_default()
+        .trim_end()
+        .to_ascii_uppercase();
+    if name.encode_utf16().count() > 255
+        || matches!(stem.as_str(), "CONIN$" | "CONOUT$")
+        || ["COM", "LPT"]
+            .iter()
+            .any(|prefix| matches!(stem.strip_prefix(prefix), Some("¹" | "²" | "³")))
+    {
+        return Err("Unsupported Windows name".into());
+    }
+    Ok(())
 }
 
 fn inspect(path: &Path, write: bool, pins: &mut Vec<File>) -> Result<Scope, String> {
@@ -259,21 +297,7 @@ fn inspect(path: &Path, write: bool, pins: &mut Vec<File>) -> Result<Scope, Stri
     let mut ancestors = Vec::new();
     let mut names = raw[3..].split('\\').peekable();
     while let Some(name) = names.next() {
-        simplefile_core::utils::validate_name(name)?;
-        let stem = name
-            .split('.')
-            .next()
-            .unwrap_or_default()
-            .trim_end()
-            .to_ascii_uppercase();
-        if name.encode_utf16().count() > 255
-            || matches!(stem.as_str(), "CONIN$" | "CONOUT$")
-            || ["COM", "LPT"]
-                .iter()
-                .any(|prefix| matches!(stem.strip_prefix(prefix), Some("¹" | "²" | "³")))
-        {
-            return Err("Unsupported Windows name".into());
-        }
+        validate_part(name)?;
         let leaf = names.peek().is_none();
         at.push(name);
         let object = pin(&at, !leaf, write && leaf, pins)?;
@@ -312,6 +336,8 @@ fn pin(
             .access_mode(FILE_READ_ATTRIBUTES)
             .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE);
     } else {
+        // Renaming a staged file into a folder requires write sharing on
+        // that folder. The directory entry itself cannot be renamed.
         options.read(true).share_mode(if ancestor {
             FILE_SHARE_READ | FILE_SHARE_WRITE
         } else {

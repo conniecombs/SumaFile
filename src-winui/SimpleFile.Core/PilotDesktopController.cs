@@ -148,6 +148,14 @@ internal sealed class PilotDesktopController(string root, string profile, bool s
             if (snapshot.State == "accepted")
                 pause = await client.GetLocalCopyPauseAsync(snapshot.Epoch, snapshot.OperationId, ct).ConfigureAwait(false);
             var copy = Present(id, snapshot, _names.GetValueOrDefault(id), monitor.Progress, pause, safeMode, false);
+            if (snapshot.Receipt is { } result && LocalCopyScope.Nested(profile, result.Source, result.Destination))
+            {
+                var workspace = Path.GetDirectoryName(profile)!;
+                copy = copy with
+                {
+                    Name = $"{Path.GetRelativePath(workspace, result.Source)} → {Path.GetRelativePath(workspace, result.Destination)}",
+                };
+            }
             if (snapshot is { Acknowledged: true, Receipt: { UndoEligible: true } receipt })
             {
                 var history = await client.GetLocalCopyHistoryAsync(snapshot.Epoch, snapshot.OperationId, ct)
@@ -274,16 +282,22 @@ internal sealed class PilotDesktopController(string root, string profile, bool s
     private bool CanChangeHistory(Guid id, LocalCopyReceipt receipt, LocalCopyHistory history, CancellationToken ct)
     {
         if (history.Version >= 64 || history.Revision is null
-            || !LocalCopyPilot.HasProjectedCopy(profile, id, receipt, ct)
-            || FileRevision.Read(receipt.Source) != receipt.SourceRevision)
+            || !LocalCopyPilot.HasProjectedCopy(profile, id, receipt, ct))
             return false;
-        var kept = Path.Combine(profile, $"undo-{id:N}.kept");
-        var redo = history.State == "undone";
-        if (FileRevision.Read(redo ? kept : receipt.Destination) != history.Revision) return false;
-        // A missing path is the only acceptable target. Access errors, broken
-        // links and unavailable parents must not look like free destinations.
-        try { _ = File.GetAttributes(redo ? receipt.Destination : kept); return false; }
-        catch (FileNotFoundException) { return true; }
+        try
+        {
+            var nested = LocalCopyScope.Nested(profile, receipt.Source, receipt.Destination);
+            using var parents = nested ? LocalCopyScope.Hold(profile, Path.GetDirectoryName(receipt.Source)!,
+                Path.GetDirectoryName(receipt.Destination)!) : null;
+            if (nested) LocalCopyPilot.CheckHistoryParents(profile, id, ct);
+            if (FileRevision.Read(receipt.Source) != receipt.SourceRevision) return false;
+            var kept = Path.Combine(profile, $"undo-{id:N}.kept");
+            var redo = history.State == "undone";
+            if (FileRevision.Read(redo ? kept : receipt.Destination) != history.Revision) return false;
+            // Only absence of the target itself is permission to proceed.
+            try { _ = File.GetAttributes(redo ? receipt.Destination : kept); return false; }
+            catch (FileNotFoundException) { return true; }
+        }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return false; }
     }
 

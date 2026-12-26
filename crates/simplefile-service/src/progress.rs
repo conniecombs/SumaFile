@@ -421,6 +421,17 @@ pub(crate) fn review_transfer_hold(_destination: &str, _expected: &str) -> Resul
     Ok(String::new())
 }
 
+// An admitted operation owns its own staging files and publication. A scan
+// here could also roll back an unrelated move or remove another job's
+// partials. The isolated engine never inherits those directory-wide rights.
+fn recover_transfer_folder(folder: &std::path::Path) -> Result<(), String> {
+    #[cfg(all(windows, feature = "local-copy-pilot"))]
+    if crate::local_copy::active() {
+        return Ok(());
+    }
+    crate::transfer_journal::recover_directory(folder)
+}
+
 /// The list of the folders a pass writes into, for as long as the pass runs.
 ///
 /// A list that is still there when SumaFile next starts names the folders
@@ -574,7 +585,7 @@ fn plans_for_items(
         return Err(format!("Destination is not a directory: {destination}"));
     }
     check_cancelled(cancel)?;
-    crate::transfer_journal::recover_directory(&dest_root)?;
+    recover_transfer_folder(&dest_root)?;
     check_cancelled(cancel)?;
     let mut planned = ItemPlans::default();
     let mut scanned_dirs = HashSet::new();
@@ -645,7 +656,7 @@ fn plan_item(
     if let Some(parent) = final_dest.parent() {
         if !scanned_dirs.contains(parent) && parent.is_dir() {
             check_cancelled(cancel)?;
-            crate::transfer_journal::recover_directory(parent)?;
+            recover_transfer_folder(parent)?;
             // Only once it worked: the next item for this folder tries again.
             scanned_dirs.insert(parent.to_path_buf());
         }
