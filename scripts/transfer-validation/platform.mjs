@@ -5,6 +5,30 @@ import { randomUUID } from 'node:crypto';
 import { checkoutPlugins } from '../lib/plugin-inputs.mjs';
 import { root, windows } from './engine.mjs';
 
+// Keep running the complete groups. A passing sibling cannot stand in for
+// any of these filesystem checks, even if their names share a prefix.
+export const filesystemCases = {
+  ntfs: [
+    'progress::fidelity::a_copied_or_moved_download_keeps_its_mark_and_its_other_streams',
+    'progress::fidelity::a_new_copy_inherits_destination_permissions_and_a_rename_keeps_explicit_permissions',
+    'progress::fidelity::links::a_copied_folder_keeps_its_junction_as_a_junction',
+    'progress::fidelity::efs::an_encrypted_file_copied_into_a_plain_folder_is_encrypted_there',
+  ],
+  // At least one completed case per test-on-filesystem.ps1 filter. Both
+  // the service and Core exercise drives without streams or EAs.
+  fat: [
+    'journal::tests::renumbered_recovery::replacement_records_use_the_test_volumes_native_layout',
+    'progress::crash::a_replace_without_a_record_leaves_no_backup_name_at_any_point',
+    'interrupted::tests::an_unresolved_replacement_blocks_replay_of_the_crashed_move',
+    'open_list::tests::the_first_line_names_the_task_and_is_on_disk_at_once',
+    'file_ops::metadata_preserve::tests::fat_metadata::an_ea_and_a_stream_copied_to_a_drive_without_streams_or_eas',
+    'progress::fidelity::a_download_needs_consent_on_a_drive_without_streams_or_eas',
+    'progress::fidelity::on_the_test_drive::a_folder_with_a_stream_goes_whole_to_the_drive',
+    'progress::fidelity::on_the_test_drive::encrypted_files_go_encrypted_or_fail_one_by_one',
+  ],
+};
+const exactCases = new Set([...filesystemCases.ntfs, ...filesystemCases.fat]);
+
 // Hardware runners can substitute a measurement adapter without controlling
 // expected hashes, cleanup, trial order or regression thresholds.
 export function measureWindows(c, { side, source, destination, existing, db }) {
@@ -31,9 +55,11 @@ export function rustResults(text, filters = []) {
   const names = [...text.matchAll(/^test (.+) \.\.\. ok\s*$/gm)].map(m => m[1]);
   for (const filter of filters)
     assert(
-      names.some(n => n.includes(filter)),
+      exactCases.has(filter) ? names.includes(filter) : names.some(n => n.includes(filter)),
       'no passing Rust test matched ' + filter,
     );
+  if (filters.some(filter => exactCases.has(filter)))
+    assert.equal(names.length, sum(1), 'filesystem test names and Rust pass counts disagree');
   return { passed: sum(1), ignored: sum(3), ...(filters.length ? { names } : {}) };
 }
 
@@ -65,9 +91,11 @@ export async function filesystem(c) {
       assert.equal(fs, 'NTFS');
       return { filesystem: fs };
     });
-    await c.service('NTFS fidelity, junctions, permissions, EFS and streams', ['progress::fidelity::'], {
-      SUMAFILE_EFS: 'required',
-    });
+    await c.service(
+      'NTFS fidelity, junctions, permissions, EFS and streams',
+      ['progress::fidelity::', ...filesystemCases.ntfs],
+      { SUMAFILE_EFS: 'required' },
+    );
   }
   for (const fs of ['fat32', 'exfat'])
     if (selected === 'all' || selected === fs) {
@@ -81,9 +109,7 @@ export async function filesystem(c) {
         });
         assert(!existsSync(letter + ':\\'), 'test volume is still attached');
         assert.doesNotMatch(log, /test disk could not be detached/i);
-        assert.match(log, /on_the_test_drive::/);
-        assert.match(log, /drive_without_streams_or_eas/);
-        return rustResults(log);
+        return rustResults(log, filesystemCases.fat);
       });
     }
 }

@@ -9,7 +9,7 @@ import { assess, growth, workloads, corpus, metrics } from '../transfer-validati
 import { execFileSync } from 'node:child_process';
 import { dimensions, pairwise } from '../transfer-validation/policy.mjs';
 import { modules, settings, matrix, parse, planComparison } from '../transfer-validation/options.mjs';
-import { checkSettingsPages, checkUi, rustResults } from '../transfer-validation/platform.mjs';
+import { checkSettingsPages, checkUi, filesystemCases, rustResults } from '../transfer-validation/platform.mjs';
 import { combine, failed, failure, writeReport, schema } from '../transfer-validation/report.mjs';
 import { parseWorkflow } from '../lib/workflow-policy.mjs';
 
@@ -326,6 +326,30 @@ test('a successful process without actual Rust or UI coverage is insufficient', 
       'none',
     ),
   );
+});
+
+test('filesystem qualification requires exact passing cases from every selected Rust group', () => {
+  const log = names => [
+    ...names.map(name => 'test ' + name + ' ... ok'),
+    'test result: ok. ' + names.length + ' passed; 0 failed; 0 ignored',
+  ].join('\r\n');
+  const fat = filesystemCases.fat;
+  for (const filter of ['journal::', '::crash::', 'interrupted::', 'open_list::', 'on_the_test_drive::'])
+    assert(fat.some(name => name.includes(filter)), 'missing filesystem filter ' + filter);
+  assert(fat.some(name => name.endsWith('replacement_records_use_the_test_volumes_native_layout')));
+  assert(fat.includes('file_ops::metadata_preserve::tests::fat_metadata::an_ea_and_a_stream_copied_to_a_drive_without_streams_or_eas'));
+  assert(fat.includes('progress::fidelity::a_download_needs_consent_on_a_drive_without_streams_or_eas'));
+  for (const required of [filesystemCases.ntfs, fat]) {
+    const complete = log(required.slice(0, 2)) + '\r\n' + log(required.slice(2));
+    assert.deepEqual(rustResults(complete, required).names, required);
+    assert.throws(() => rustResults(complete + '\ntest unrelated ... ok', required), /pass counts disagree/);
+    for (const missing of required) {
+      const partial = log(required.filter(name => name !== missing));
+      const skipped = 'test ' + missing + ' ... ignored\ntest result: ok. 0 passed; 0 failed; 1 ignored';
+      for (const misleading of ['filter: ' + missing, skipped, log([missing + '_other'])])
+        assert.throws(() => rustResults(partial + '\n' + misleading, required), /no passing Rust test/);
+    }
+  }
 });
 
 const goodSettings = {

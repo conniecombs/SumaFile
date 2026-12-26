@@ -10,6 +10,8 @@
     <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
   </PropertyGroup>
   <ItemGroup>
+    <!-- The hardware runner opts in at build time. Ordinary tests never select other disks. -->
+    <Compile Remove="Physical/**/*.cs" Condition="'$(SumaFilePhysicalMoves)' != 'true'" />
     <ProjectReference Include="../../src-winui/SimpleFile.Core/SimpleFile.Core.csproj" />
     <Compile Include="../../src-winui/SimpleFile.Tests/LocalCopy*Tests.cs" />
     <Compile Include="../../src-winui/SimpleFile.Tests/LocalEngineTheoryAttribute.cs" />

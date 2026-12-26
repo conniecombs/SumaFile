@@ -174,6 +174,35 @@ For managed profiles with receipts on several drives, see the
 After an interruption, look up the original ID. If it needs review, keep
 all surviving files on both volumes and do not repeat the move.
 
+#### Qualify two physical disks
+
+Use a standard PowerShell 7 session and a matching local pilot stage from
+`scripts/test-engine-pilot.ps1`. The hardware tests are excluded from the
+ordinary test build. Choose two fixed NTFS drives on different physical
+disks. The runner accepts directly attached NVMe, SATA, ATA and SAS disks
+with at least 256 MiB free. The account must be able to create a fresh
+directory at the root of each drive. No formatting or drive assignment
+is involved.
+
+From the repository, set `$stage` to the verified stage path and `$work`
+to a scratch directory. Substitute the two approved letters.
+
+```powershell
+dotnet build tools/SumaFile.PilotTests -p:SumaFilePhysicalMoves=true --artifacts-path "$work\build"
+if ($LASTEXITCODE) { throw 'Hardware test build failed' }
+.\scripts\test-physical-moves.ps1 -FirstDrive C -SecondDrive D -Stage $stage `
+    -TestAssembly "$work\build\bin\SumaFile.PilotTests\debug\SimpleFile.Tests.dll" -Results $work
+```
+
+Each case creates and removes its own `SumaFile-VolumeTest-<guid>` pair.
+The runner records both disk numbers and volume IDs in `endpoints.json`
+and writes a TRX report per direction. Require ten passes in each report.
+Coverage includes late occupants, interrupted publication and source
+retirement, verified contents and distinct volume identities, managed
+update and rollback, and Undo and Redo after relaunch. These checks cover
+the staged pilot on the selected disks. FAT32 and exFAT use a separate
+administrative VHD fixture in `scripts/test-on-filesystem.ps1`.
+
 ### Reviewed alternate names
 
 When the user chooses Keep both, Explorer creates a version 8 ticket for

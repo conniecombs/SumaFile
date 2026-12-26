@@ -156,10 +156,12 @@ function Write-Outcome([string]$Text) {
 
 function Invoke-TestSuite {
     $originalRoot = $env:SUMAFILE_TEST_ROOT
+    $originalFormat = $env:SUMAFILE_TEST_FILESYSTEM
     $originalEfs = $env:SUMAFILE_EFS
     $originalSweeps = $env:SUMAFILE_CRASH_SWEEPS
     try {
         $env:SUMAFILE_TEST_ROOT = "${Letter}:\"
+        $env:SUMAFILE_TEST_FILESYSTEM = $FileSystem
         # An encrypted file goes there encrypted, or fails alone: the EFS tests run, and fail where EFS cannot.
         $env:SUMAFILE_EFS = 'required'
         $sweeps = 0
@@ -183,6 +185,7 @@ function Invoke-TestSuite {
     } finally {
         $env:SUMAFILE_CRASH_SWEEPS = $originalSweeps
         $env:SUMAFILE_TEST_ROOT = $originalRoot
+        $env:SUMAFILE_TEST_FILESYSTEM = $originalFormat
         if ($null -eq $originalEfs) { Remove-Item Env:SUMAFILE_EFS -ErrorAction SilentlyContinue }
         else { $env:SUMAFILE_EFS = $originalEfs }
     }

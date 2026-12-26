@@ -7,11 +7,12 @@ namespace SimpleFile.Tests;
 
 public sealed partial class LocalCopyPilotTests
 {
-    // Use one disposable volume. An explicit verified move must take the
-    // two-object path even where a single NTFS rename would be possible.
+    // Ordinary tests use one volume. The physical runner supplies a private
+    // profile and the corresponding output tree on a second volume.
     private sealed class VerifiedMoveFixture : IDisposable
     {
-        internal ProfileFixture Files { get; } = new();
+        private readonly bool _ownsFiles;
+        internal ProfileFixture Files { get; }
         internal string Profile => Files.Profile;
         internal string Source { get; }
         internal string Target { get; }
@@ -22,10 +23,12 @@ public sealed partial class LocalCopyPilotTests
         internal string Retained => Path.Combine(Profile, $"move-{Operation}.kept");
         internal string Parked => Path.Combine(Path.GetDirectoryName(Target)!, $".sumafile-{Operation}.undo");
 
-        internal VerifiedMoveFixture(bool nested = false)
+        internal VerifiedMoveFixture(bool nested = false, ProfileFixture? files = null, string? output = null)
         {
+            _ownsFiles = files is null;
+            Files = files ?? new();
             Source = Files.Input(nested ? @"inbox\写真.bin" : "report.txt");
-            Target = Files.Output(nested ? @"archive\写真.bin" : "report.txt");
+            Target = Path.Combine(output ?? Files.Output(""), nested ? @"archive\写真.bin" : "report.txt");
             Directory.CreateDirectory(Path.GetDirectoryName(Source)!);
             Directory.CreateDirectory(Path.GetDirectoryName(Target)!);
             File.WriteAllText(Source, "verified move contents");
@@ -80,7 +83,10 @@ public sealed partial class LocalCopyPilotTests
             new[] { Source, Target, Retained, Parked }.Where(File.Exists)
                 .Select(path => (path, FileRevision.Read(path), File.ReadAllText(path))).ToArray();
 
-        public void Dispose() => Directory.Delete(Files.Root, recursive: true);
+        public void Dispose()
+        {
+            if (_ownsFiles) Directory.Delete(Files.Root, recursive: true);
+        }
     }
 
     private static async Task RefuseVerifiedMoveAsync(Func<Task> command)
@@ -200,6 +206,11 @@ public sealed partial class LocalCopyPilotTests
     public async Task LocalVerifiedMoveProtectsSourceWhenAnOccupantArrivesDuringCopy(bool nested, bool retention)
     {
         using var f = new VerifiedMoveFixture(nested);
+        await AssertVerifiedMoveCollisionAsync(f, retention);
+    }
+
+    private static async Task AssertVerifiedMoveCollisionAsync(VerifiedMoveFixture f, bool retention)
+    {
         await f.RunAsync(async (client, epoch, ct) =>
         {
             var pending = f.Move(client, epoch, ct);
@@ -264,6 +275,11 @@ public sealed partial class LocalCopyPilotTests
     public async Task LocalVerifiedMoveNeverRetriesSourceRetirementAfterInterruption(string cut, bool sourceVisible)
     {
         using var f = new VerifiedMoveFixture(nested: true);
+        await AssertVerifiedMoveInterruptionAsync(f, cut, sourceVisible);
+    }
+
+    private static async Task AssertVerifiedMoveInterruptionAsync(VerifiedMoveFixture f, string cut, bool sourceVisible)
+    {
         await f.RunAsync(async (client, epoch, ct) =>
         {
             var lost = await Assert.ThrowsAsync<IpcException>(() => f.Move(client, epoch, ct));

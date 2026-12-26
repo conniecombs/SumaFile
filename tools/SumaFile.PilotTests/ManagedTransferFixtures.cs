@@ -50,22 +50,24 @@ public sealed partial class LocalCopyPilotTests
     private sealed class EnrolledMove
     {
         private readonly ProfileFixture _files;
+        private readonly string _sourceHash;
         internal readonly string Source, Target, Original;
         internal readonly Guid Id;
         internal string Kept => Path.Combine(_files.Profile, $"undo-{Id:N}.kept");
         internal string Retained => Path.Combine(_files.Profile, $"move-{Id:N}.kept");
         internal string Parked => Path.Combine(Path.GetDirectoryName(Target)!, $".sumafile-{Id:N}.undo");
 
-        // Both endpoints stay on the disposable test drive. A v10 request
-        // must still publish a new object and preserve the exact original.
-        internal EnrolledMove(ProfileFixture files, bool nested = false, bool verified = false)
+        internal EnrolledMove(ProfileFixture files, bool nested = false, bool verified = false,
+            string? output = null, byte[]? payload = null)
         {
             _files = files;
             Source = files.Input(nested ? @"inbox\move.txt" : "move.txt");
-            Target = files.Output(nested ? @"archive\move.txt" : "move.txt");
+            Target = Path.Combine(output ?? files.Output(""), nested ? @"archive\move.txt" : "move.txt");
             Directory.CreateDirectory(Path.GetDirectoryName(Source)!);
             Directory.CreateDirectory(Path.GetDirectoryName(Target)!);
-            File.WriteAllText(Source, "original managed file");
+            using (var stream = new FileStream(Source, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+                stream.Write(payload is null ? "original managed file"u8 : payload.AsSpan());
+            _sourceHash = Hash(Source);
             Original = FileRevision.Read(Source);
             Id = verified ? LocalCopyPilot.ReserveVerifiedMove(files.Profile, Source, Target, Original)
                 : LocalCopyPilot.ReserveMove(files.Profile, Source, Target, Original);
@@ -97,8 +99,8 @@ public sealed partial class LocalCopyPilotTests
             var revision = Assert.IsType<string>(receipt.Revision);
             Assert.False(LocalCopyPilot.SameMovedFile(Original, revision));
             Assert.True(LocalCopyPilot.SameMovedFile(revision, FileRevision.Read(copy)));
-            Assert.Equal("original managed file", File.ReadAllText(original));
-            Assert.Equal(Hash(original), Hash(copy));
+            Assert.Equal(_sourceHash, Hash(original));
+            Assert.Equal(_sourceHash, Hash(copy));
         }
     }
 

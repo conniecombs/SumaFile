@@ -82,17 +82,17 @@ test('mock volumes must match the image and test settings survive success or fai
     function Write-Outcome {}
     function Invoke-FixtureTests {
         if ($env:SUMAFILE_TEST_ROOT -ne 'T:\\' -or $env:SUMAFILE_EFS -ne 'required' -or
-            $env:SUMAFILE_CRASH_SWEEPS -ne '1') { throw 'Incorrect test environment' }
+            $env:SUMAFILE_TEST_FILESYSTEM -ne 'exfat' -or $env:SUMAFILE_CRASH_SWEEPS -ne '1') { throw 'Incorrect test environment' }
         $script:ran = $true
         $script:LASTEXITCODE = $exitCode
     }
     foreach ($exitCode in 0, 1) {
         foreach ($prior in 'prior', $null) {
-            $env:SUMAFILE_TEST_ROOT = $env:SUMAFILE_EFS = $env:SUMAFILE_CRASH_SWEEPS = $prior
+            $env:SUMAFILE_TEST_ROOT = $env:SUMAFILE_TEST_FILESYSTEM = $env:SUMAFILE_EFS = $env:SUMAFILE_CRASH_SWEEPS = $prior
             $script:ran = $failed = $false
             try { Invoke-TestSuite } catch { $failed = $true }
             if (!$script:ran -or $failed -ne ($exitCode -ne 0) -or
-                $env:SUMAFILE_TEST_ROOT -ne $prior -or $env:SUMAFILE_EFS -ne $prior -or
+                $env:SUMAFILE_TEST_ROOT -ne $prior -or $env:SUMAFILE_TEST_FILESYSTEM -ne $prior -or $env:SUMAFILE_EFS -ne $prior -or
                 $env:SUMAFILE_CRASH_SWEEPS -ne $prior) { throw 'Test environment was not restored' }
         }
     }
