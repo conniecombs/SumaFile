@@ -124,9 +124,24 @@ internal sealed class PilotWindow : Window
 
     private async Task ReviewMoveAsync()
     {
-        if (_closed || _busy || !_connected || _state?.ReviewVerifiedMove(SelectedFile) is not { } review) return;
+        if (_closed || _busy || !_connected || _state?.ReviewVerifiedMove(SelectedFile) is not { } selection) return;
+        bool StillSelected()
+        {
+            if (_closed || !_connected) return false;
+            if (_state?.ReviewVerifiedMove(SelectedFile) == selection) return true;
+            Notice("The selection or engine changed. Refresh and review the file again.");
+            return false;
+        }
+
         try
         {
+            PilotMoveReview? review = null;
+            await UpdateAsync(manual: true, _ =>
+            {
+                review = _desktop.PrepareVerifiedMove(selection);
+                return Task.CompletedTask;
+            }, "Could not verify both folders. Check the output drive and refresh.");
+            if (review is null || !StillSelected()) return;
             var dialog = new ContentDialog
             {
                 XamlRoot = Content.XamlRoot,
@@ -135,17 +150,12 @@ internal sealed class PilotWindow : Window
                     "Both folders must already exist. The engine copies and verifies the file, then moves the original " +
                     "from Input into the profile for Undo. This frees no space on the input drive. Keep both folders " +
                     "and the profile together. No existing file will be replaced.",
-                    [$"Move from\n{review.Source}", $"Move to\n{review.Destination}"]),
+                    [$"Move from\n{selection.Source}", $"Move to\n{selection.Destination}"]),
                 PrimaryButtonText = "Move file",
                 CloseButtonText = "Cancel",
                 DefaultButton = ContentDialogButton.Close,
             };
-            if (await DialogHost.ShowIfFreeAsync(dialog) != ContentDialogResult.Primary || _closed) return;
-            if (!_connected || _state?.ReviewVerifiedMove(SelectedFile) != review)
-            {
-                Notice("The selection or engine changed. Refresh and review the file again.");
-                return;
-            }
+            if (await DialogHost.ShowIfFreeAsync(dialog) != ContentDialogResult.Primary || !StillSelected()) return;
             _selectLatest = true;
             await UpdateAsync(manual: true, ct => _desktop.StartVerifiedMoveAsync(review, ct),
                 "Move not confirmed. Check both folders, the selected file and the output drive, then refresh.");

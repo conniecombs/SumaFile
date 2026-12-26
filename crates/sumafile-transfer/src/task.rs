@@ -360,6 +360,16 @@ impl Task {
             .or_insert(identity);
     }
 
+    /// A removable drive must have identified itself when the pass began.
+    /// A serial learned later could belong to replacement media.
+    pub fn has_drive_identity(&self, root: &Path) -> bool {
+        self.drives
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(root)
+            .is_some_and(Option::is_some)
+    }
+
     pub fn watch_removable(&self, roots: Vec<PathBuf>) {
         let _ = self.removable.set(roots);
     }

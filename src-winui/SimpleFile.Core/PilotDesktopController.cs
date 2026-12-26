@@ -9,6 +9,7 @@ internal sealed record PilotFile(string Name, string Revision, long Bytes)
 
 internal sealed record PilotFolder(string Path, PilotFile[] Files, bool Available, bool Limited);
 internal sealed record PilotVerifiedMove(PilotFile File, string Source, string Destination, string Epoch);
+internal sealed record PilotMoveReview(PilotVerifiedMove Selection, VerifiedMoveParents Parents);
 
 internal sealed record PilotCopy(Guid Id, string Epoch, string Name, string Status, LocalCopyProgress? Progress,
     LocalCopyPause? Pause, bool Active, bool CanControl, bool UndoEligible,
@@ -34,8 +35,8 @@ internal sealed record PilotDesktopState(PilotFolder Input, PilotFolder Output, 
     internal bool CanStart(PilotFile? item) => item is not null && CanQueue(item) && Output.Available
         && !Output.Files.Any(f => string.Equals(item.Name, f.Name, StringComparison.OrdinalIgnoreCase));
 
-    // Review uses only the selected listing. The controller rechecks the
-    // actual destination after confirmation, before creating the ticket.
+    // Button eligibility uses only the selected listing. Inspect the drive
+    // on explicit review, then require the same folders at confirmation.
     internal PilotVerifiedMove? ReviewVerifiedMove(PilotFile? file)
     {
         if (VerifiedMoveDrive is not { Length: 1 } drive || !char.IsAsciiLetterUpper(drive[0]) ||
@@ -253,11 +254,22 @@ internal sealed class PilotDesktopController(string root, string profile, bool s
 
     internal Task StartAsync(PilotFile file, CancellationToken ct) => StartAsync(file, null, ct);
 
-    internal Task StartVerifiedMoveAsync(PilotVerifiedMove review, CancellationToken ct) =>
-        StartAsync(review.File, review, ct);
-
-    private async Task StartAsync(PilotFile file, PilotVerifiedMove? review, CancellationToken ct)
+    internal PilotMoveReview PrepareVerifiedMove(PilotVerifiedMove selection)
     {
+        if (safeMode || _state is null || _state.ReviewVerifiedMove(selection.File) != selection ||
+            LocalCopyPilot.EnabledVerifiedDrive(profile) != _state.VerifiedMoveDrive)
+            throw new InvalidOperationException("Choose an available verified move.");
+        using var registration = PilotInstallation.Enter(profile, minimum: PilotSelection.VerifiedMoves);
+        using var parents = LocalCopyScope.HoldVerifiedMove(profile, selection.Source, selection.Destination);
+        return new(selection, VerifiedMoveParents.Read(selection.Source, selection.Destination));
+    }
+
+    internal Task StartVerifiedMoveAsync(PilotMoveReview review, CancellationToken ct) =>
+        StartAsync(review.Selection.File, review, ct);
+
+    private async Task StartAsync(PilotFile file, PilotMoveReview? confirmation, CancellationToken ct)
+    {
+        var review = confirmation?.Selection;
         if (safeMode || _session is null || _state is null || _submission is not null ||
             (review is null ? !_state.CanStart(file) : _state.ReviewVerifiedMove(file) != review))
             throw new InvalidOperationException("Choose an available input file.");
@@ -270,8 +282,9 @@ internal sealed class PilotDesktopController(string root, string profile, bool s
             LocalCopyPilot.EnabledVerifiedDrive(profile) != _state.VerifiedMoveDrive))
             throw new InvalidOperationException("Review the verified move again.");
         ct.ThrowIfCancellationRequested();
-        var id = review is null ? Reserve(profile, file)
-            : LocalCopyPilot.ReserveVerifiedMove(profile, review.Source, review.Destination, file.Revision);
+        var id = confirmation is null ? Reserve(profile, file)
+            : LocalCopyPilot.ReserveVerifiedMove(profile, confirmation.Selection.Source, confirmation.Selection.Destination,
+                file.Revision, confirmation.Parents);
         Remember(id);
         _names[id] = file.Name;
         var layout = _workspace?.Layout ?? new WorkspaceLayout

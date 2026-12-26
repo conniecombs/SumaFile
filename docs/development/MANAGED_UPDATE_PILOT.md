@@ -94,6 +94,10 @@ uppercase drive letters without spaces (for example `D,E`). This list replaces
 new moves. Include every destination drive needed for update and rollback.
 
 The trial checks both parent identities, both files and the return paths.
+If a required output folder goes missing or a different folder takes its
+place before handoff, the update defers. Return the original folder and
+its contents before retrying. Copying identical bytes into a replacement
+folder cannot restore the original identities.
 Before Undo it expects the retained source in the profile
 and the published copy at its destination. After Undo it expects the
 source in input and the parked copy beside the destination. Return paths

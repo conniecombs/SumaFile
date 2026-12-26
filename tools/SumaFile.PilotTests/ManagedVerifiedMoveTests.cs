@@ -286,6 +286,50 @@ public sealed partial class LocalCopyPilotTests
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
+    public async Task ManagedTransactionVerifiedMoveWaitsForTheOriginalOutputToReturn(bool undone)
+    {
+        using var setup = new ManagedSetup();
+        await setup.StartAsync();
+        var version = undone ? 1 : 0;
+        var (move, receipt) = await PublishVerifiedMoveAsync(setup, version);
+        var path = undone ? move.Parked : move.Target;
+        var parent = Path.GetDirectoryName(path)!;
+        var away = parent + ".away";
+        var saved = Path.Combine(away, Path.GetFileName(path));
+        var original = FileRevision.Read(path);
+
+        async Task Deferred()
+        {
+            var state = await setup.Install.ActivateAsync(setup.Build, setup.Candidate, setup.Request(), setup.Ct);
+            Assert.True(state.Phase == PilotPhase.Deferred, state.Result);
+            Assert.False(Assert.Single(state.Evidence).Exited);
+            Assert.Equal(setup.Baseline.Digest, state.Selected.Digest);
+            Assert.Equal(original, FileRevision.Read(saved));
+        }
+
+        Directory.Move(parent, away);
+        await Deferred();
+        Assert.False(Directory.Exists(parent));
+        Directory.CreateDirectory(parent);
+        File.Copy(saved, path);
+        var other = FileRevision.Read(path);
+        Assert.NotEqual(original, other);
+        await Deferred();
+        Assert.Equal(other, FileRevision.Read(path));
+        File.Delete(path);
+        Directory.Delete(parent);
+        Directory.Move(away, parent);
+
+        var accepted = await setup.Install.ActivateAsync(setup.Build, setup.Candidate, setup.Request(), setup.Ct);
+        Assert.True(accepted.Phase == PilotPhase.Stable, accepted.Result);
+        Assert.Equal(setup.Candidate.Digest, accepted.Selected.Digest);
+        move.CheckVerified(receipt, undone);
+        await CheckVerifiedRelaunchAsync(setup, move, receipt, version);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
     public async Task ManagedTransactionVerifiedMoveProtectsRetainedFilesDuringOfflineRollback(bool undone)
     {
         using var setup = new ManagedSetup();

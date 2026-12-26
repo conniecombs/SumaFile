@@ -494,7 +494,12 @@ struct ListedPass {
 }
 
 impl ListedPass {
-    fn begin(operation_type: &str, request: &Request, destination: &str, task: &str) -> Self {
+    fn begin(
+        operation_type: &str,
+        request: &Request,
+        destination: &str,
+        task: &str,
+    ) -> Result<Option<Self>, String> {
         use sumafile_transfer::open_list::{self, Origin, TaskKind};
         let kind = if operation_type == "move" {
             TaskKind::Move
@@ -521,16 +526,16 @@ impl ListedPass {
             execute::test_faults::lists_for(Path::new(destination)).or_else(open_list::directory);
         #[cfg(not(test))]
         let lists = open_list::directory();
-        open_list::start_in(
+        let list = open_list::try_start_in(
             lists.as_deref(),
             task,
             kind,
             Path::new(destination),
             &origin,
-        );
-        Self {
+        )?;
+        Ok(list.map(|_| Self {
             task: task.to_string(),
-        }
+        }))
     }
 }
 
@@ -627,6 +632,7 @@ fn plans_for_items(
     destination: &str,
     volumes: &mut VolumeKindCache,
     cancel: &Arc<AtomicBool>,
+    task: &sumafile_transfer::task::Task,
 ) -> Result<ItemPlans, String> {
     check_cancelled(cancel)?;
     let dest_root = simplefile_core::utils::validate_existing_path_no_resolve(destination)?;
@@ -651,6 +657,7 @@ fn plans_for_items(
             &mut scanned_dirs,
             &reserved,
             cancel,
+            task,
         ) {
             Err(failure) if failure.is_cancelled() => return Err(CANCELLED_MESSAGE.into()),
             Ok(ItemPlan::Transfer(plan)) => {
@@ -679,6 +686,7 @@ fn plan_item(
     scanned_dirs: &mut HashSet<PathBuf>,
     reserved: &HashSet<String>,
     cancel: &Arc<AtomicBool>,
+    task: &sumafile_transfer::task::Task,
 ) -> Result<ItemPlan, Failure> {
     use simplefile_core::path_conflict::{
         path_collision_key, path_exists_no_follow, paths_refer_to_same_entry,
@@ -706,6 +714,7 @@ fn plan_item(
     if let Some(parent) = final_dest.parent() {
         if !scanned_dirs.contains(parent) && parent.is_dir() {
             check_cancelled(cancel)?;
+            drives::check_media(task, &source_path, parent)?;
             recover_transfer_folder(parent)?;
             // Only once it worked: the next item for this folder tries again.
             scanned_dirs.insert(parent.to_path_buf());
@@ -766,6 +775,7 @@ fn plan_item(
         check_cancelled(cancel)?;
         if !parent.is_dir() {
             check_cancelled(cancel)?;
+            drives::check_media(task, &source_path, parent)?;
             sumafile_transfer::ops::crash_point(sumafile_transfer::ops::Op::CreateDir, parent);
             std::fs::create_dir_all(parent)
                 .map_err(|error| format!("Failed to create {}: {error}", parent.display()))?;
@@ -958,6 +968,18 @@ fn transfer_with_policy_blocking(
             requested_sources.clone(),
         )
     };
+    let failed_before_start = |failure: &Failure, pending| {
+        let message = boundary_message(failure);
+        progress.emit_with_total(0, 0, String::new(), "error", Some(message.clone()));
+        TransferBatchError::failed(
+            operation_id.clone(),
+            message,
+            Vec::new(),
+            Vec::new(),
+            Vec::new(),
+            pending,
+        )
+    };
     if cancel.load(Ordering::Relaxed) {
         return Err(cancelled_before_start());
     }
@@ -988,25 +1010,15 @@ fn transfer_with_policy_blocking(
         }) {
             Ok(reservation) => reservation,
             Err(error) if error.is_cancelled() => return Err(cancelled_before_start()),
-            Err(error) => {
-                let message = boundary_message(&error);
-                progress.emit_with_total(0, 0, String::new(), "error", Some(message.clone()));
-                return Err(TransferBatchError::failed(
-                    operation_id,
-                    message,
-                    vec![],
-                    vec![],
-                    vec![],
-                    requested_sources,
-                ));
-            }
+            Err(error) => return Err(failed_before_start(&error, requested_sources)),
         }
     } else {
         None
     };
     // From here to the end of the pass, whichever way it ends, the pass
     // keeps a list of the folders it writes into; see `ListedPass`.
-    let _listed = ListedPass::begin(operation_type, &request, &destination, &operation_id);
+    let _listed = ListedPass::begin(operation_type, &request, &destination, &operation_id)
+        .map_err(|error| failed_before_start(&Failure::from(error), requested_sources.clone()))?;
     if cancel.load(Ordering::Relaxed) {
         return Err(cancelled_before_start());
     }
@@ -1045,6 +1057,12 @@ fn transfer_with_policy_blocking(
     let mut skipped: Vec<TransferResult> = Vec::new();
     let mut planned_skipped_bytes = 0u64;
     let mut planned_skipped_files = 0u64;
+    // Both planners recover the destination directory before any worker
+    // starts. Recovery itself can remove partials or restore a backup.
+    let root = Path::new(&destination);
+    if let Err(error) = drives::check_media(&task, root, root) {
+        return Err(failed_before_start(&error, requested_sources));
+    }
     let planned = match &request {
         Request::Selection {
             sources,
@@ -1082,8 +1100,8 @@ fn transfer_with_policy_blocking(
             }
             plans
         }),
-        Request::Items(items) => {
-            plans_for_items(items, &destination, &mut volumes, &cancel).map(|planned| {
+        Request::Items(items) => plans_for_items(items, &destination, &mut volumes, &cancel, &task)
+            .map(|planned| {
                 for (source, final_dest, failure) in &planned.failed {
                     failed.push(TransferFailure::new(source, final_dest, failure));
                 }
@@ -1099,8 +1117,7 @@ fn transfer_with_policy_blocking(
                     });
                 }
                 planned.plans
-            })
-        }
+            }),
     };
     if cancel.load(Ordering::Relaxed) {
         return Err(cancelled_before_start());
@@ -1111,22 +1128,10 @@ fn transfer_with_policy_blocking(
     let mut plans = match planned {
         Ok(plans) => plans,
         Err(error) => {
-            let failure = Failure::from(error);
-            progress.emit_with_total(
-                0,
-                0,
-                String::new(),
-                "error",
-                Some(boundary_message(&failure)),
-            );
-            return Err(TransferBatchError::failed(
-                operation_id,
-                boundary_message(&failure),
-                Vec::new(),
-                Vec::new(),
-                Vec::new(),
+            return Err(failed_before_start(
+                &Failure::from(error),
                 requested_sources,
-            ));
+            ))
         }
     };
     let mut session = adaptive::Session::on_route_with_targets(

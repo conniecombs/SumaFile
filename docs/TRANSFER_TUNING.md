@@ -471,12 +471,18 @@ consumes no file try. SumaFile stops assigning new files, hides speed and remain
 keeps the task’s queue slot unless paused.
 
 Reconnect the **original** drive or share. A detected volume change stops
-work there. If SumaFile recorded a serial number for removable or hot-plug
-storage, it checks that serial before file operations and before removing
-a move source. Losing that serial fails the check. Some devices supply
-none. Other endpoints rely on Windows information and periodic checks.
+work there. For drives detected as removable or hot-pluggable, SumaFile
+requires a serial number at the start and checks it before file operations
+and before removing a move source. If the original serial was unavailable,
+check the connection and start a new transfer. Other endpoints rely on
+Windows information and periodic checks.
 Polling cannot detect every swap immediately. Do not change media during
 a transfer.
+
+After restarting, new recovery records also check the local volume identity.
+If another disk takes the letter or the original was reformatted, recovery
+leaves the transfer pending. Reconnect the original volume at its original
+letter and restart SumaFile. A saved list can expire after 30 days.
 
 An eligible retry can reuse a validated checkpoint. A lost rename reply,
 a link or a direct write can require a separate decision. Reconnecting

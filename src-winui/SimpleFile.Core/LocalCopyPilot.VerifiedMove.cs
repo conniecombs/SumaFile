@@ -2,6 +2,14 @@ using SimpleFile.Ipc;
 
 namespace SimpleFile.Core;
 
+// A letter and path can name a different volume after the dialog opens.
+// Capture the same two folder identities the service checks on a v10 ticket.
+internal sealed record VerifiedMoveParents(string Source, string Destination)
+{
+    internal static VerifiedMoveParents Read(string source, string destination) =>
+        new(LocalCopyScope.Identity(source), LocalCopyScope.Identity(destination));
+}
+
 // Version 10 stages a new object and retains the selected source. It is
 // explicitly requested even on the same drive, never a fallback for v7.
 internal static partial class LocalCopyPilot
@@ -18,10 +26,11 @@ internal static partial class LocalCopyPilot
         return PilotInstallation.SupportsVerifiedMove(profile) ? drive : null;
     }
 
-    internal static Guid ReserveVerifiedMove(string profile, string source, string destination, string sourceRevision)
+    internal static Guid ReserveVerifiedMove(string profile, string source, string destination, string sourceRevision,
+        VerifiedMoveParents? reviewedParents = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(sourceRevision);
-        return Reserve(profile, source, destination, shared: true, move: new(sourceRevision, ActionKind.VerifiedMove));
+        return Reserve(profile, source, destination, shared: true, move: new(sourceRevision, ActionKind.VerifiedMove, reviewedParents));
     }
 
     internal static bool IsVerifiedMove(string profile, Guid id, CancellationToken ct) =>

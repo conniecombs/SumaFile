@@ -125,6 +125,17 @@ npm run validate:transfers -- --modules filesystem --filesystem refs --refs-volu
 
 These runs exercise the ordinary transfer engine. They leave the isolated pilot's fixed NTFS requirement in place. Record physical disconnects, power loss, network behavior and ReFS block cloning separately.
 
+### Disconnect and reuse a letter
+
+Run [the supervised NTFS check](../../scripts/test-media-remount.ps1) from PowerShell 7 as a standard user with cached Rust dependencies. Set `TEMP`, `TMP` and `CARGO_TARGET_DIR` on a separate local disk. Choose a disposable NTFS USB drive and a new state directory. For example, with the USB at F, run each step separately.
+
+1. Set `$run = @{ Letter='F'; State=(Join-Path $env:TEMP ([guid]::NewGuid().ToString('N'))) }`. Run `./scripts/test-media-remount.ps1 @run -Phase prepare`. The test stages a partial copy and writes the local list. Wait for the completion marker and process exit.
+2. Safely eject and unplug the USB. Leave it unplugged. Run `./scripts/test-media-remount.ps1 @run -Phase absent`. Two simulated service starts should report the unreachable transfer only once.
+3. Have the operator mount a **fresh disposable NTFS VHDX** at the vacant letter. Obtain its volume GUID path through the known image and partition. Run `./scripts/test-media-remount.ps1 @run -Phase replacement -ReplacementVolume $volumeId`. The test checks an absent folder, then a matching partial and journal. Discard the disposable image with its decoys after the script exits.
+4. Verify the letter is free. Reconnect the original USB unchanged at the same letter. Run `./scripts/test-media-remount.ps1 @run -Phase return`. The test compares device and filesystem identity, file IDs and hashes before recovery. It requires exactly one continuation offer, an empty second recovery and deletion of the empty pinned test directory.
+
+The script never formats, ejects or detaches storage. If the original was independently reformatted, `-Phase reformatted` checks that recovery refuses to scan it. This is a separate negative result. Keep the local evidence private as it contains device identifiers. An interrupted test can leave its test directory for manual inspection. This procedure covers recovery between processes after safe removal. It does not simulate pulling power during a write.
+
 ### Controls
 
 | Input | Meaning |

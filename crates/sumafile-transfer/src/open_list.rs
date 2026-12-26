@@ -28,11 +28,13 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError, RwLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+pub(crate) mod media;
+
 /// What a list file is called after its task's ID.
 pub const LIST_EXTENSION: &str = "open";
 /// The version of the lists this SumaFile writes. Recovery leaves a list of
 /// a later version alone: it is for the SumaFile that wrote it.
-pub(crate) const LIST_VERSION: u32 = 2;
+pub(crate) const LIST_VERSION: u32 = 3;
 /// Reserve most of the 64 MiB recovery reader's budget for folder lines.
 /// Larger selections still have the complete, disk-backed UI queue.
 const ORIGIN_BUDGET: usize = 16 * 1024 * 1024;
@@ -229,6 +231,8 @@ impl Origin {
 
 #[derive(Serialize)]
 struct FirstLine<'a> {
+    #[serde(skip_serializing_if = "media::Bindings::is_empty")]
+    volumes: media::Bindings,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     review_required: bool,
     version: u32,
@@ -311,6 +315,12 @@ impl OpenList {
         // A list left by an earlier pass of the task has its first line.
         let taken_up = file.metadata().is_ok_and(|meta| meta.len() > 0);
         if taken_up {
+            if !crate::interrupted::can_continue(&mut file) {
+                return Err(format!(
+                    "Cannot verify the original transfer media [{}]",
+                    path.display()
+                ));
+            }
             // That pass may have said that it ended. This one has not.
             crash_point(Op::Write, &path);
             file.write_all(&told_line(TOLD_BEGUN))
@@ -318,13 +328,17 @@ impl OpenList {
             crash_point(Op::Flush, &path);
             file.sync_all().map_err(|error| refused("Flush", error))?;
         } else {
+            let volumes = media::capture(destination, origin);
             let first = FirstLine {
                 review_required: origin.review_required,
-                version: if origin.compact.is_some() {
+                version: if !volumes.is_empty() {
                     LIST_VERSION
+                } else if origin.compact.is_some() {
+                    2
                 } else {
                     1
                 },
+                volumes,
                 compact: origin.compact.as_ref(),
                 task,
                 kind: kind.name(),
@@ -594,11 +608,37 @@ pub fn start_in(
     destination: &Path,
     origin: &Origin,
 ) -> Option<Arc<OpenList>> {
-    let list = match OpenList::begin(directory?, task, kind, destination, origin) {
+    try_start_in(directory, task, kind, destination, origin).unwrap_or_else(|error| {
+        log::warn!("{error}");
+        None
+    })
+}
+
+/// The service must distinguish an unavailable log directory (best effort)
+/// from a previous task whose media or ownership cannot be verified.
+pub fn try_start_in(
+    directory: Option<&Path>,
+    task: &str,
+    kind: TaskKind,
+    destination: &Path,
+    origin: &Origin,
+) -> Result<Option<Arc<OpenList>>, String> {
+    let Some(directory) = directory else {
+        return Ok(None);
+    };
+    let list = match OpenList::begin(directory, task, kind, destination, origin) {
         Ok(list) => list,
         Err(error) => {
+            if is_plain_name(task)
+                && directory
+                    .join(format!("{task}.{LIST_EXTENSION}"))
+                    .try_exists()
+                    .unwrap_or(true)
+            {
+                return Err(error);
+            }
             log::warn!("{error}");
-            return None;
+            return Ok(None);
         }
     };
     RUNNING
@@ -606,7 +646,7 @@ pub fn start_in(
         .unwrap_or_else(PoisonError::into_inner)
         .get_or_insert_with(HashMap::new)
         .insert(task.to_string(), list.clone());
-    Some(list)
+    Ok(Some(list))
 }
 
 /// The list of a running task, when it has one.

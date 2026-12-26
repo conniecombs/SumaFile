@@ -159,6 +159,9 @@ copy path without a second volume. Leave the variable unset to hide it.
 
 In the copy window, select one root file, choose **Move and verify** and
 check both paths before confirming. The destination must be vacant.
+The window records both parent identities before showing the dialog.
+If either folder changes while the dialog is open, the move stops before
+creating a ticket. Check the drive, refresh and review the paths again.
 This explicit version 10 ticket uses `submit_local_move`. The engine
 flushes, verifies and publishes a new file, then checks both revisions
 and the preserved metadata before renaming the source into

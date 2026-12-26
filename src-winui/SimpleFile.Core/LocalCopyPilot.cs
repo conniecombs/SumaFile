@@ -49,7 +49,7 @@ internal static partial class LocalCopyPilot
 
     private sealed record ReviewedCopy(string SourceRevision, string ExistingRevision, bool Replace);
     private enum ActionKind { Move = 7, VerifiedMove = 10, CreateFolder = 11 }
-    private sealed record SelectedAction(string Revision, ActionKind Kind)
+    private sealed record SelectedAction(string Revision, ActionKind Kind, VerifiedMoveParents? ReviewedParents = null)
     {
         internal bool Verified => Kind == ActionKind.VerifiedMove;
     }
@@ -134,6 +134,8 @@ internal static partial class LocalCopyPilot
         var bindParents = nested || move is not null;
         using var parents = move is { Verified: true } ? LocalCopyScope.HoldVerifiedMove(profile, source, destination)
             : bindParents ? LocalCopyScope.Hold(profile, Path.GetDirectoryName(source)!, Path.GetDirectoryName(destination)!) : null;
+        if (move?.ReviewedParents is { } expected && VerifiedMoveParents.Read(source, destination) != expected)
+            throw new IOException("A verified move folder changed. Review the move again.");
         SyncPaths.RequireDirectory(Path.GetDirectoryName(source)!);
         SyncPaths.RequireDirectory(Path.GetDirectoryName(destination)!);
         using var input = FileRevision.OpenOrdinaryFile(source);
@@ -221,8 +223,10 @@ internal static partial class LocalCopyPilot
             """);
         if (nested || action is not null)
         {
-            var from = LocalCopyScope.Identity(source);
-            var to = LocalCopyScope.Identity(destination);
+            // Persist the verified review even if a drive disappears after
+            // preflight. The service must see the exact folders confirmed.
+            var from = action?.ReviewedParents?.Source ?? LocalCopyScope.Identity(source);
+            var to = action?.ReviewedParents?.Destination ?? LocalCopyScope.Identity(destination);
             var revision = action?.Revision ?? reviewed?.SourceRevision ?? FileRevision.Read(source);
             if (revision.Length == 0) throw new IOException("Cannot identify the selected source.");
             db.Execute("""

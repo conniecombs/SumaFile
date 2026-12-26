@@ -329,6 +329,34 @@ fn a_paused_task_can_be_cancelled() {
 
 use super::execute::test_faults;
 
+#[test]
+fn retry_cannot_run_unlisted_when_the_original_media_cannot_be_verified() {
+    use super::kept::Copying;
+    let transfer = Copying::new("unverified_media");
+    let lists = transfer.root.join("lists");
+    fs::create_dir(&lists).unwrap();
+    test_faults::lists_under(&transfer.out(), &lists);
+    let id = super::generate_transfer_operation_id();
+    let path = lists.join(format!("{id}.open"));
+    let source = transfer.source("sample.bin", 64);
+    let bytes = fs::read(&source).unwrap();
+    let pending = serde_json::json!({
+        "version": 3, "task": id, "kind": "move", "destination": transfer.out(),
+        "sources": [source], "volumes": {}
+    })
+    .to_string();
+    fs::write(&path, &pending).unwrap();
+    let request = Request::Selection {
+        sources: vec![source.to_string_lossy().into_owned()],
+        conflict_action: "error".into(),
+    };
+    let (outcome, _) = transfer.pass_called(&id, "move", request, Copying::policy());
+    assert!(outcome.unwrap_err().outcome.committed.is_empty());
+    assert_eq!(fs::read(&source).unwrap(), bytes);
+    assert_eq!(fs::read_to_string(path).unwrap(), pending);
+    assert!(fs::read_dir(transfer.out()).unwrap().next().is_none());
+}
+
 /// A destination on a drive that a test can pull out and put back.
 struct Stick {
     root: PathBuf,
@@ -381,6 +409,36 @@ impl Drop for Stick {
         test_faults::forget_drive(&self.destination);
         let _ = fs::remove_dir_all(&self.root);
     }
+}
+
+#[test]
+fn a_retry_never_creates_a_folder_on_replacement_media() {
+    let stick = Stick::with_files("retry_replaced", 2);
+    let task = task::Task::default();
+    super::drives::remember(&task, [stick.destination.as_path()]);
+    test_faults::plug_drive(&stick.destination, "replacement");
+    let item = |name: &str, parent: &Path| super::TransferItem {
+        allow_stream_loss: false,
+        source: stick.source.join(name).to_string_lossy().into_owned(),
+        destination: parent.join(name).to_string_lossy().into_owned(),
+        action: "error".into(),
+    };
+    let missing = stick.destination.join("missing");
+    let local = stick.root.join("local");
+    let items = [item("0000.bin", &missing), item("0001.bin", &local)];
+    let plans = super::plans_for_items(
+        &items,
+        &stick.root.to_string_lossy(),
+        &mut super::VolumeKindCache::default(),
+        &Arc::default(),
+        &task,
+    )
+    .unwrap();
+    assert_eq!(plans.failed.len(), 1);
+    assert!(plans.failed[0].2.is_another_drive());
+    assert!(!missing.exists());
+    assert_eq!(plans.plans.len(), 1);
+    assert_eq!(plans.plans[0].final_dest, local.join("0001.bin"));
 }
 
 /// A drive that drops out in the middle of a task is waited for. The task

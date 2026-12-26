@@ -74,10 +74,12 @@ function Get-PhysicalMediaEndpoint {
 
 function Assert-SamePhysicalMedia {
     [CmdletBinding()]
-    param([Parameter(Mandatory)] $Expected)
+    param([Parameter(Mandatory)] $Expected, [switch] $AfterReconnect)
 
     $current = Get-PhysicalMediaEndpoint -Letter $Expected.Letter -FileSystem $Expected.FileSystem -OrdinaryRefs:$Expected.OrdinaryRefs
     foreach ($name in $current.PSObject.Properties.Name) {
+        # Windows can assign a new ordinal when the same disk returns.
+        if ($AfterReconnect -and $name -eq 'DiskNumber') { continue }
         if ($current.$name -ne $Expected.$name) {
             throw "Physical test media changed on $($Expected.Letter) ($name)."
         }

@@ -127,8 +127,23 @@ test('storage checks reject unsafe, mismatched or ambiguous metadata and changed
         & $mutate
         $null = Read-Fixture
         Expect-Rejection "$mutate" { Assert-SamePhysicalMedia -Expected $before }
+        if ($disk.Number -ne $before.DiskNumber) {
+            Assert-SamePhysicalMedia -Expected $before -AfterReconnect
+        } else {
+            Expect-Rejection "reconnect $mutate" { Assert-SamePhysicalMedia -Expected $before -AfterReconnect }
+        }
     }
   `);
+});
+
+test('remount checks are opt-in, never manage disks and only remove the empty returned folder', () => {
+  const script = readFileSync(new URL('../test-media-remount.ps1', import.meta.url), 'utf8');
+  assert.doesNotMatch(script, /Format-Volume|\b(?:Dis)?Mount-|Remove-Item|DiskPart|-Recurse|\.Delete\(/iu);
+  assert.match(script, /'File Backed Virtual'/u);
+  assert.match(script, /Invoke-RecoveryCase 'empty'[\s\S]+::CreateDirectoryW\(\$folder/u);
+  assert.match(script, /--offline --locked [^\n]+--exact --ignored/u);
+  assert.match(script, /if \(\$Phase -eq 'return'\) \{ \[SumaFile\.TestDiskGuard\]::RemoveEmptyFolder\(\$pin\) \}/u);
+  assert.match(script, /finally \{\s+\$pin\.Dispose\(\)/u);
 });
 
 test('a fixed internal disk needs a separate ReFS request', t => {
