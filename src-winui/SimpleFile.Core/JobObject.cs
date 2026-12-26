@@ -9,6 +9,7 @@ namespace SimpleFile.Core;
 /// </summary>
 public sealed class JobObject : IDisposable
 {
+    private const uint JOB_OBJECT_LIMIT_JOB_MEMORY = 0x00000200;
     internal const uint JOB_OBJECT_LIMIT_BREAKAWAY_OK = 0x00000800;
     internal const uint JOB_OBJECT_LIMIT_SILENT_BREAKAWAY_OK = 0x00001000;
     internal const uint JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE = 0x00002000;
@@ -57,7 +58,15 @@ public sealed class JobObject : IDisposable
 
     public static JobObject? TryCreate() => TryCreate(DefaultLimitFlags);
 
-    private static JobObject? TryCreate(uint limitFlags)
+    // Cap committed memory across the whole worker tree. No breakaway.
+    internal static JobObject CreateBoundedWorker(nuint bytes)
+    {
+        ArgumentOutOfRangeException.ThrowIfZero(bytes);
+        return TryCreate(JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE | JOB_OBJECT_LIMIT_JOB_MEMORY, bytes)
+            ?? throw new IOException("Cannot establish the worker memory limit.");
+    }
+
+    private static JobObject? TryCreate(uint limitFlags, nuint jobMemoryLimit = 0)
     {
         var handle = CreateJobObjectW(IntPtr.Zero, null);
         if (handle == IntPtr.Zero)
@@ -71,6 +80,7 @@ public sealed class JobObject : IDisposable
             {
                 LimitFlags = limitFlags,
             },
+            JobMemoryLimit = jobMemoryLimit,
         };
 
         var size = Marshal.SizeOf<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>();

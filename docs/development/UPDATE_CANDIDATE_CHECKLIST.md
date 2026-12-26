@@ -1,0 +1,90 @@
+# Update candidate checklist
+
+Use one record per source build, candidate, installation type and test environment.
+This checklist records evidence for review. Publishing follows the
+[release process](../../.github/RELEASE.md).
+
+## Identify the exact inputs
+
+- Record `git rev-parse HEAD`, `git status --short`, the version, channel,
+  Windows build, architecture, toolchain versions and build flags. Include
+  local changes and untracked inputs in the evidence for a development run.
+  Repeat on a clean release revision before promotion.
+- Record both package names, byte counts, SHA-256 hashes, manifest and
+  signature identities, public key fingerprint and selected plugin versions.
+  Keep the verified source packages and per-file inventories. Distinguish
+  updater signatures from Windows publisher signatures. Exclude secrets.
+- Record the install owner, canonical root, profile identity, data schema
+  and pending transfer IDs. Use generated files and disposable profiles.
+  Save the launch command, exit code, elapsed time, logs and independent
+  before/after checks for each row. Redact private paths before sharing.
+
+## Local evidence matrix
+
+Mark each row **PASS** for observed success including its refusal cases,
+**FAIL** for a mismatch, or **BLOCKED** for missing inputs, skips or an
+unavailable environment. Record the reason and evidence path. Keep results
+for fixtures, installed packages and physical storage separate.
+
+| Check | Evidence required | Result and evidence |
+| --- | --- | --- |
+| Source and contracts | Run `npm run check` and [recovery validation](TRANSFER_VALIDATION.md). Check catalog replay, interrupted copies, command availability and Undo after two restarts. | |
+| Managed pilot | Run [the desktop, bridge and delta suite](MANAGED_UPDATE_PILOT.md) with `-DesktopSmoke -Bridge -Delta` from unelevated PowerShell. Test a paused copy, competing launch, lost reply, expired consent, failed startup and rollback. Require one selection and one receipt per completed operation. | |
+| Delivery | Compare full, whole-file and binary delta paths against the same signed target. Verify exact final paths, lengths and hashes. Exercise corrupt or missing bases, truncated changes, output limits and low space. Record fallback, transferred bytes including overhead, temporary disk, CPU, peak memory and wall time idle and while copying. | |
+| Package contents | Run [package verification](../../scripts/verify-winui-packages.ps1) against the candidate. Check ZIP, Setup and MSI payloads, optional components and startup. Save extraction results separately from installation. | |
+| Installed lifecycle | Complete the disposable VM checks below with the actual historic and candidate packages. Record setup logs and ownership before and after each transition. | |
+| Physical storage | Follow [remaining validation](../VALIDATION.md#remaining-validation) on disposable SSD, HDD, removable and network storage. Test interruption, disconnection and power loss separately from process exits. Reconnect, restart twice and verify independent copies. | |
+
+## Disposable Windows installations
+
+- **Setup** — Follow the [bridge matrix](MANAGED_BRIDGE_PREFLIGHT.md).
+  Supply verified local `-PreviousInstaller` and `-NewInstaller` paths to
+  [the upgrade smoke](../../scripts/smoke-winui-upgrade.ps1). Exercise
+  default and custom paths, signed in-app installation, plugin choices,
+  repair and uninstall separately. Manifest overrides can still initiate
+  downloads. Leave that path blocked in an offline run.
+- **MSI** — Verify product and upgrade identities, registered path and
+  features against [the WiX definition](../../packaging/winui/Product.wxs).
+  Repair a missing owned file, then perform a major upgrade without
+  specifying the path. Check the remembered root, plugin choices and
+  user data. Test downgrade refusal, Setup path collision, reinstall and
+  removal in separate snapshots. The [lifecycle smoke](../../scripts/smoke-winui-msi-lifecycle.ps1)
+  uses a test identity. Repeat with the actual historical UpgradeCode.
+  Windows Installer must retain ownership throughout.
+- **Portable** — Extract to a fresh dedicated folder. Move it, change drive
+  letters, duplicate it and try an unrelated folder, copied marker and
+  junction. Require manual ZIP replacement where no verified portable
+  ownership marker binds the current root. Reject managed writes on
+  ambiguity. A stray `uninstall.exe` must never establish ownership.
+  Check the [Setup eligibility rules](../../crates/simplefile-core/src/updater/ownership.rs)
+  at offer time and again before launch. Exercise a mismatched uninstaller
+  command, a missing or partial registration, an overlapping MSI location
+  and a registration change during download.
+- **Shared profile** — Start a portable and an installed copy under one
+  account. Keep one transfer pending. Require deferral while any writer
+  is unaccounted for. Verify both copies see the latest queue and plugin
+  state after recovery. Preserve unrelated installations and user files.
+
+## Hold, recover and support
+
+Hold promotion on any required failure or blocker. Check the
+[release signature requirement](UPDATER_RELEASE.md#what-a-release-publishes-for-the-updater)
+and `-RequireUpdaterSignature` build record. Confirm version, channel,
+size, hash and signature against the exact candidate. Verify that an explicit
+`install_ready=false` prevents automatic installation in the
+[updater](../../crates/simplefile-core/src/updater.rs). An omitted field
+does not request a hold. Recheck the offer at install time.
+
+On an interrupted switch, keep new writes closed. Preserve the journal,
+latest profile and both generations. Check owner exit, receipts and schema
+compatibility before selecting a verified predecessor. If it cannot read
+the newest state, keep recovery read-only and prepare a compatible signed
+forward repair. Never restore stale user data to make an older binary run.
+Reopen only after startup checks and two consistent restarts.
+
+For manual support, identify the owner before suggesting a package.
+Use verified Setup for Setup installs, Windows Installer repair or upgrade
+for MSI, and a fresh verified ZIP for portable copies. Follow the
+[manual switch instructions](../../README.md#switching-from-1x) for legacy
+versions. Repeat the failed checks on the repaired candidate and retain
+the original failure record.

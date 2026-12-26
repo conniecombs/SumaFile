@@ -32,12 +32,16 @@ internal sealed partial class PilotInstallation
         ct.ThrowIfCancellationRequested();
         using var previous = state.Selected.Verify(_root, state.Publisher, state.Selected.Sequence - 1);
         using var candidate = target.Verify(_root, state.Publisher, state.SequenceFloor);
+        if (consent.BridgeSignature is not null && state.Registration is not null)
+            throw new InvalidOperationException("This installation has already crossed the bridge.");
+        using var bridge = PilotBridge.Verify(build, _root, consent, state.Publisher);
         // All callers acquire with no wait. An existing UI, controller or
         // underway launch defers the attempt before any owner is frozen.
         using (FileRevision.AcquirePilotTransitionLock(_root, Gate))
         {
             var owners = Owners(state);
             if (Fingerprint(owners) != consent.Participants) throw new IOException("Consent is stale.");
+            bridge?.Revalidate();
             ct.ThrowIfCancellationRequested();
             state = state with
             {
@@ -62,13 +66,18 @@ internal sealed partial class PilotInstallation
 
             // Selection changes atomically, but ordinary startup remains
             // blocked until a separate postcommit readiness check succeeds.
+            bridge?.Revalidate();
             RequireCurrentConsent(consent, ct);
             state = Publish(state with { Predecessor = state.Selected, Selected = target,
                 SequenceFloor = target.Sequence }, PilotPhase.Committed, "Awaiting startup readiness");
             cut?.Invoke(state.Phase);
             await ProbeAsync(state, candidate, startupMode, ct);
+            bridge?.Revalidate();
             RequireCurrentConsent(consent, ct);
-            return Publish(state with { Candidate = null }, PilotPhase.Stable, "Candidate ready");
+            // The registration and both shortcut projections become visible
+            // in the same durable record that reopens admission.
+            return Publish(state with { Candidate = null, Registration = bridge?.Projection ?? state.Registration },
+                PilotPhase.Stable, "Candidate ready");
         }
         catch (PilotTrialExitUnverified)
         {
@@ -76,7 +85,7 @@ internal sealed partial class PilotInstallation
         }
         catch (Exception error) when (ExpectedFailure(error))
         {
-            return await ResolveAsync(build, Read(), cut);
+            return await ResolveAsync(build, Read(), bridge, cut);
         }
     }
 
@@ -87,13 +96,23 @@ internal sealed partial class PilotInstallation
         using var writer = FileRevision.AcquirePilotTransitionLock(_root, "selection.lock");
         var state = Read();
         if (state.Runtime != build.Digest) throw new InvalidDataException("Wrong recovery runtime.");
-        return await ResolveAsync(build, state);
+        if (state.AllowsLaunch || state.Phase == PilotPhase.Rescue) return state;
+        try
+        {
+            using var bridge = PilotBridge.Verify(build, _root, state.Consent!, state.Publisher);
+            return await ResolveAsync(build, state, bridge);
+        }
+        catch (Exception error) when (ExpectedFailure(error))
+        {
+            return Publish(Read(), PilotPhase.Rescue, "Recovery could not verify installation ownership.");
+        }
     }
 
-    private async Task<PilotSelection> ResolveAsync(PilotGeneration build, PilotSelection state, Action<PilotPhase>? cut = null)
+    private async Task<PilotSelection> ResolveAsync(PilotGeneration build, PilotSelection state, PilotBridge? bridge,
+        Action<PilotPhase>? cut = null)
     {
         if (state.AllowsLaunch || state.Phase == PilotPhase.Rescue) return state;
-        if (state.Phase is PilotPhase.Quiescing or PilotPhase.Draining) return await DeferAsync(build, state);
+        if (state.Phase is PilotPhase.Quiescing or PilotPhase.Draining) return await DeferAsync(build, state, bridge);
         var previous = state.Selected.Digest == state.Consent!.Source ? state.Selected : state.Predecessor;
         state = Publish(state, PilotPhase.RollingBack, "Rechecking predecessor against current state");
         cut?.Invoke(state.Phase);
@@ -103,6 +122,7 @@ internal sealed partial class PilotInstallation
             using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(20));
             using var inventory = previous.Verify(_root, state.Publisher, previous.Sequence - 1);
             await ProbeAsync(state, inventory, "normal", timeout.Token);
+            bridge?.Revalidate();
             return Publish(state with
             {
                 Selected = previous, Candidate = null,

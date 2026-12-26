@@ -10,6 +10,15 @@ try
 {
     if (args is ["--update-trial"])
         return await PilotUpdate.RunAsync();
+    if (args is ["--bridge-trial", var legacyRoot])
+        return await PilotUpdate.RunBridgeAsync(legacyRoot);
+    if (args is ["--resolve-bridge", var install] && Console.IsOutputRedirected)
+    {
+        _ = PilotBridge.LegacyRoot(install);
+        using var resolver = new PilotGeneration(AppContext.BaseDirectory);
+        Console.WriteLine(new PilotInstallation(install).ResolveBridge(resolver));
+        return 0;
+    }
     if (args is ["--desktop" or "--desktop-smoke" or "--stop-desktop"])
         return await PilotDesktop.RunAsync(args[0]);
     if (!Console.IsInputRedirected || args.Length != 0) return 2;

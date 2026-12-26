@@ -19,6 +19,7 @@ internal sealed class PilotGeneration : IDisposable
     private readonly List<FileStream> _pins = [];
     internal string Root { get; }
     internal string Digest { get; }
+    internal bool HasDelta { get; private set; }
 
     internal PilotGeneration(string root)
     {
@@ -27,8 +28,10 @@ internal sealed class PilotGeneration : IDisposable
         using var identity = WindowsIdentity.GetCurrent(TokenAccessLevels.Query);
         const int tokenElevation = 20;
         if (!GetTokenInformation(identity.AccessToken, tokenElevation, out var elevated, sizeof(uint),
-                out var size) || size != sizeof(uint) || elevated != 0)
-            throw new UnauthorizedAccessException("The pilot requires an unelevated Windows token.");
+                out var size) || size != sizeof(uint))
+            throw new UnauthorizedAccessException("Windows could not verify the pilot process token.");
+        if (elevated != 0)
+            throw new UnauthorizedAccessException("The pilot requires a non-administrator window. Open PowerShell from Win+R and rerun the test.");
         Root = Path.TrimEndingDirectorySeparator(Path.GetFullPath(root));
         if (!string.Equals(Root, Environment.GetEnvironmentVariable("SUMAFILE_ENGINE_TEST_ROOT"),
             StringComparison.OrdinalIgnoreCase) || Root.StartsWith(@"\\", StringComparison.Ordinal)
@@ -44,6 +47,8 @@ internal sealed class PilotGeneration : IDisposable
                 "SumaFile.PilotClient.deps.json", "SumaFile.PilotClient.runtimeconfig.json",
                 "SimpleFile.Core.dll", "SimpleFile.Ipc.dll",
                 Engine, "simplefile-service.exe" };
+            if (File.Exists(Path.Combine(Root, PilotDeltaWorker.Executable)))
+                files.Add(PilotDeltaWorker.Executable);
             if (Directory.Exists(Path.Combine(Root, "desktop")))
             {
                 SyncPaths.VerifyRoot(Path.Combine(Root, "desktop"));
@@ -55,16 +60,20 @@ internal sealed class PilotGeneration : IDisposable
             {
                 var file = FileRevision.OpenOrdinaryFile(Path.Combine(Root, name));
                 _pins.Add(file);
+                if (name == PilotDeltaWorker.Executable && !FileRevision.IsPlainInventoryFile(file.SafeFileHandle))
+                    throw new InvalidDataException("The delta helper is not an ordinary staged file.");
                 hash.AppendData(Encoding.UTF8.GetBytes(name + "\0"));
                 hash.AppendData(SHA256.HashData(file));
             }
             Digest = Convert.ToHexStringLower(hash.GetHashAndReset());
+            HasDelta = files.Contains(PilotDeltaWorker.Executable);
         }
         catch { Dispose(); throw; }
     }
 
     public void Dispose()
     {
+        HasDelta = false;
         foreach (var pin in _pins) pin.Dispose();
     }
 

@@ -33,7 +33,8 @@ internal sealed record PilotRelease(byte[] Manifest, byte[] Signature, bool Incl
 
 internal sealed record PilotMember(string Name, string Identity);
 internal sealed record PilotConsent(string Transaction, string InstallId, string Runtime, string Source,
-    string Target, string Artifact, string Participants, long Revision, long Deadline, string Proof = "");
+    string Target, string Artifact, string Participants, long Revision, long Deadline, string Proof = "",
+    string? BridgeSignature = null);
 internal sealed record PilotEvidence(string ProfileId, string Epoch, int Pid, long Created,
     int Supervisor, long SupervisorCreated, long AdmissionVersion,
     bool AlreadyFrozen, long CatalogWatermark, long ReceiptWatermark, string AcceptedSet, bool Exited,
@@ -44,7 +45,8 @@ internal sealed record PilotDrainReply(LocalCopyPause Observed, bool Cancellatio
 
 internal sealed record PilotSelection(int Version, string InstallId, string Runtime, byte[] Publisher,
     PilotMember[] Members, long Revision, long SequenceFloor, PilotPhase Phase, PilotRelease Selected,
-    PilotRelease? Predecessor, PilotRelease? Candidate, PilotConsent? Consent, PilotEvidence[] Evidence, string Result)
+    PilotRelease? Predecessor, PilotRelease? Candidate, PilotConsent? Consent, PilotEvidence[] Evidence, string Result,
+    PilotManagedRegistration? Registration = null)
 {
     internal bool AllowsLaunch => Phase is PilotPhase.Stable or PilotPhase.RolledBack or PilotPhase.Deferred;
 }
@@ -71,6 +73,21 @@ internal sealed partial class PilotInstallation
     }
 
     private string Profile(PilotMember member) => Path.Combine(_root, "profiles", member.Name, "profile");
+
+    // Read-only trial equivalent of following either managed shortcut.
+    internal string ResolveBridge(PilotGeneration build)
+    {
+        var legacy = PilotBridge.LegacyRoot(_root);
+        using var gate = FileRevision.OpenOrdinaryFile(Path.Combine(_root, Gate));
+        var state = Read();
+        var expected = PilotBridge.Shortcut(build, _root);
+        if (!state.AllowsLaunch || state.Runtime != build.Digest || state.Registration is not { } registration ||
+            registration.Original.InstallLocation != legacy || registration.StartMenuShortcut != expected ||
+            registration.DesktopShortcut != expected)
+            throw new InvalidDataException("No verified bridge selection.");
+        using var selected = state.Selected.Verify(_root, state.Publisher, state.Selected.Sequence - 1);
+        return selected.Digest;
+    }
 
     private PilotMember[] Members()
     {
@@ -184,14 +201,15 @@ internal sealed partial class PilotInstallation
         if (!bytes.AsSpan().SequenceEqual(expected)) throw new InvalidDataException("Profile binding changed.");
     }
 
-    internal PilotConsent Consent(PilotRelease target, DateTimeOffset deadline)
+    internal PilotConsent Consent(PilotRelease target, DateTimeOffset deadline, string? bridgeSignature = null)
     {
         target = target.Snapshot();
         var state = Read();
         if (!state.AllowsLaunch || target.Sequence <= state.SequenceFloor) throw new InvalidOperationException("Ineligible update.");
         using var verified = target.Verify(_root, state.Publisher, state.SequenceFloor);
         var request = new PilotConsent(Guid.NewGuid().ToString("N"), _identity, state.Runtime, state.Selected.Digest, target.Digest,
-            Fingerprint(target), Fingerprint(Owners(state)), state.Revision, deadline.ToUnixTimeSeconds());
+            Fingerprint(target), Fingerprint(Owners(state)), state.Revision, deadline.ToUnixTimeSeconds(),
+            BridgeSignature: bridgeSignature);
         var proof = ProtectedData.Protect(Encoding.ASCII.GetBytes(Fingerprint(request)), _entropy,
             DataProtectionScope.CurrentUser);
         return request with { Proof = Convert.ToBase64String(proof) };

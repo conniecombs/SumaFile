@@ -230,12 +230,13 @@ internal sealed partial class PilotInstallation
         }
     }
 
-    private async Task<PilotSelection> DeferAsync(PilotGeneration build, PilotSelection state)
+    private async Task<PilotSelection> DeferAsync(PilotGeneration build, PilotSelection state, PilotBridge? bridge)
     {
         using var cleanup = new CancellationTokenSource(TimeSpan.FromSeconds(5));
         try
         {
             using var controls = await CloseControlsAsync(cleanup.Token);
+            bridge?.Revalidate();
             for (int i = 0; i < state.Evidence.Length; i++)
             {
                 var entry = state.Evidence[i];
@@ -262,6 +263,7 @@ internal sealed partial class PilotInstallation
                     throw new IOException("Could not restore admission.");
             }
             using var previous = state.Selected.Verify(_root, state.Publisher, state.Selected.Sequence - 1);
+            bridge?.Revalidate();
             return Publish(state, PilotPhase.Deferred, "Update deferred. The previous generation remains selected.");
         }
         catch (Exception error) when (ExpectedFailure(error))

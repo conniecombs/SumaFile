@@ -40,6 +40,104 @@ public sealed class LocalCopyInventoryTests : IDisposable
         return PilotInventory.Stage(Install, Source, bytes, Sign(bytes), Pin, 5, includeData);
     }
 
+    private PilotRelease Predecessor(bool includeData = false)
+    {
+        var bytes = JsonSerializer.SerializeToUtf8Bytes(Describe() with { Sequence = 5 });
+        var signature = Sign(bytes);
+        using var prior = PilotInventory.Stage(Install, Source, bytes, signature, Pin, 4, includeData);
+        return new(bytes, signature, includeData, prior.Digest, prior.Sequence);
+    }
+
+    private PilotInventory Incremental(PilotRelease prior, PilotInventoryManifest manifest, string changes, bool includeData = true)
+    {
+        var bytes = JsonSerializer.SerializeToUtf8Bytes(manifest);
+        return PilotInventory.StageIncremental(Install, changes, bytes, Sign(bytes), Pin, 5, includeData, prior, Source);
+    }
+
+    [Fact]
+    public void ChangedOnlyDeliveryPublishesIndependentFilesIncludingNewlySelectedData()
+    {
+        var prior = Predecessor();
+        var exe = Path.Combine(Source, PilotInventory.Executable);
+        var changed = File.ReadAllBytes(exe);
+        changed[0] ^= 1; // Same length as the old file.
+        File.WriteAllBytes(exe, changed);
+        var manifest = Describe();
+        var changes = Directory.CreateDirectory(Path.Combine(_root, "changes")).FullName;
+        foreach (var name in new[] { PilotInventory.Executable, PilotInventory.DataFile })
+            File.Copy(Path.Combine(Source, name), Path.Combine(changes, name));
+        Directory.Delete(Source, recursive: true);
+        using var target = Incremental(prior, manifest, changes);
+        Assert.False(target.FellBack);
+        Assert.Equal(manifest.Files.Where(f => f.Path == PilotInventory.Executable || f.Component == "data")
+            .Sum(f => f.Length), target.PayloadBytes);
+        Assert.Equal(manifest.Files.Sum(f => f.Length), target.PayloadBytes + target.ReusedBytes);
+        Assert.Equal(changed, File.ReadAllBytes(Path.Combine(target.Root, PilotInventory.Executable)));
+        Assert.True(File.Exists(Path.Combine(target.Root, PilotInventory.DataFile)));
+        File.WriteAllText(Path.Combine(Generations, prior.Digest, "SumaFile.PilotTrial.dll"), "changed later");
+        target.Revalidate();
+    }
+
+    [Fact]
+    public void FullDirectoryCanSupplyAnIncrementalWithoutReadingUnchangedFiles()
+    {
+        var prior = Predecessor(includeData: true);
+        var manifest = Describe();
+        using var locked = File.Open(Path.Combine(Source, PilotInventory.Executable), FileMode.Open, FileAccess.ReadWrite, FileShare.None);
+        using var target = Incremental(prior, manifest, Source, includeData: false);
+        Assert.Equal(0, target.PayloadBytes);
+        Assert.Equal(manifest.Files.Where(f => f.Component == "app").Sum(f => f.Length), target.ReusedBytes);
+        Assert.False(File.Exists(Path.Combine(target.Root, PilotInventory.DataFile)));
+        using var retry = Incremental(prior, manifest, Source, includeData: false);
+        Assert.Equal(target.Digest, retry.Digest);
+        Assert.Equal(0, retry.PayloadBytes + retry.ReusedBytes);
+    }
+
+    [Theory]
+    [InlineData("missing")]
+    [InlineData("damaged")]
+    [InlineData("signature")]
+    public void UnverifiableBaseRequiresACompleteVerifiedPayload(string fault)
+    {
+        var prior = Predecessor(includeData: true);
+        var old = Path.Combine(Generations, prior.Digest, PilotInventory.Executable);
+        if (fault == "missing") File.Delete(old);
+        if (fault == "damaged") File.WriteAllText(old, "wrong");
+        if (fault == "signature") prior.Signature[0] ^= 1;
+        var manifest = Describe();
+        var changes = Directory.CreateDirectory(Path.Combine(_root, "changes")).FullName;
+        var source = Path.Combine(Source, PilotInventory.Executable);
+        var bytes = File.ReadAllBytes(source);
+        File.WriteAllBytes(source, [0]);
+        Assert.Throws<InvalidDataException>(() => Incremental(prior, manifest, changes));
+        Assert.Single(Directory.EnumerateDirectories(Generations));
+        File.WriteAllBytes(source, bytes);
+        using var target = Incremental(prior, manifest, changes);
+        Assert.True(target.FellBack);
+        Assert.Equal(0, target.ReusedBytes);
+        Assert.Equal(manifest.Files.Sum(f => f.Length), target.PayloadBytes);
+        Assert.Equal(bytes, File.ReadAllBytes(Path.Combine(target.Root, PilotInventory.Executable)));
+        if (fault == "missing") Assert.False(File.Exists(old));
+        if (fault == "damaged") Assert.Equal("wrong", File.ReadAllText(old));
+    }
+
+    [Theory]
+    [InlineData("extra")]
+    [InlineData("missing")]
+    [InlineData("corrupt")]
+    public void InvalidChangesAreRejectedEvenWithAnAvailableFullSource(string fault)
+    {
+        var prior = Predecessor();
+        var manifest = Describe();
+        var changes = Directory.CreateDirectory(Path.Combine(_root, "changes")).FullName;
+        var data = Path.Combine(changes, PilotInventory.DataFile);
+        if (fault != "missing") File.Copy(Path.Combine(Source, PilotInventory.DataFile), data);
+        if (fault == "extra") File.WriteAllText(Path.Combine(changes, "foreign"), "extra");
+        if (fault == "corrupt") File.WriteAllBytes(data, new byte[File.ReadAllBytes(data).Length]);
+        Assert.Throws<InvalidDataException>(() => Incremental(prior, manifest, changes));
+        Assert.Single(Directory.EnumerateDirectories(Generations));
+    }
+
     [Fact]
     public void CompleteGenerationIsSelectedPinnedAndReopenedWithoutThePayload()
     {

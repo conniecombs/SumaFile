@@ -2303,6 +2303,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "sumafile-pilot-delta"
+version = "0.1.0"
+dependencies = [
+ "zstd",
+]
+
+[[package]]
 name = "sumafile-plugin"
 version = "1.2.0"
 dependencies = [

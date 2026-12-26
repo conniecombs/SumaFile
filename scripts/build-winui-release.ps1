@@ -21,6 +21,7 @@ $appProject = Join-Path $root "src-winui\SimpleFile.App\SimpleFile.App.csproj"
 
 # Validate the imported plugin set again in the finished payload.
 . (Join-Path $PSScriptRoot "lib\plugin-staging.ps1")
+. (Join-Path $PSScriptRoot "lib\payload-ownership.ps1")
 # Resolve-WixBin and New-WinUIMsi build the MSI (WiX v3 with WixUtilExtension).
 . (Join-Path $PSScriptRoot "lib\wix-msi.ps1")
 # Write-Step and Invoke-Native.
@@ -400,6 +401,7 @@ if (-not $publishDir) {
 }
 
 New-WinUIPayload -PublishDir $publishDir -ServiceExe $serviceExe -Destination $payloadDir
+Assert-WinUIPayloadOwnership -Path $payloadDir
 
 $portableZip = Join-Path $distRoot "SumaFile_${version}_x64-winui-portable.zip"
 $setupName = "SumaFile_${version}_x64-winui-setup.exe"

@@ -8,7 +8,7 @@ namespace SimpleFile.Tests;
 
 public sealed partial class LocalCopyPilotTests
 {
-    private sealed class ManagedSetup : IDisposable
+    private sealed partial class ManagedSetup : IDisposable
     {
         private readonly ECDsa _key = ECDsa.Create(ECCurve.NamedCurves.nistP256);
         internal readonly PilotGeneration Build = new(Environment.GetEnvironmentVariable("SUMAFILE_ENGINE_TEST_ROOT")!);
@@ -26,10 +26,14 @@ public sealed partial class LocalCopyPilotTests
 
         internal Guid Held { get; private set; }
 
-        internal async Task StartAsync(int count = 1, bool hold = false)
+        internal async Task StartAsync(int count = 1, bool hold = false, bool incremental = false, bool delta = false)
         {
-            Baseline = Stage(1);
-            Candidate = Stage(2);
+            if (delta) StageHybrid();
+            else
+            {
+                Baseline = Stage(1);
+                Candidate = incremental ? StageChangedFiles() : Stage(2);
+            }
             for (int i = 0; i < count; i++)
                 Profiles.Add(await FrozenAdapterAsync(Ct, Path.Combine(Root, "profiles"), managed: true));
             Install.Initialize(Build, Baseline, _key.ExportSubjectPublicKeyInfo());

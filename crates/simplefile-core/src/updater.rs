@@ -10,6 +10,9 @@ use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+#[cfg(any(windows, test))]
+mod ownership;
+
 const APP_NAME: &str = "SumaFile";
 const UPDATE_MANIFEST_URL: &str =
     "https://github.com/conniecombs/SumaFile/releases/latest/download/latest-winui.json";
@@ -123,14 +126,18 @@ where
     decode_public_key(public_key)?;
     let folder = installed_by_setup_in().ok_or_else(|| {
         concat!(
-            "This copy of SumaFile was not installed by the SumaFile setup, so the setup cannot update it. ",
+            "SumaFile could not confirm that Setup owns this copy. ",
             "Download the new version from the release page: the .msi for an MSI install, the zip for a portable copy."
         )
         .to_string()
     })?;
     let downloaded = download_verified_update(&package, public_key, progress)?;
-    let result = verify_installer_version(&downloaded.path, &manifest.version)
-        .and_then(|()| launch_installer(&downloaded.path, &folder));
+    let result = verify_installer_version(&downloaded.path, &manifest.version).and_then(|()| {
+        if installed_by_setup_in().as_ref() != Some(&folder) {
+            return Err("Installation ownership changed. Setup was not started.".to_string());
+        }
+        launch_installer(&downloaded.path, &folder)
+    });
     if result.is_err() {
         let _ = std::fs::remove_file(&downloaded.path);
     }
@@ -139,17 +146,16 @@ where
 
 /// The folder this copy runs from, when the SumaFile setup installed it
 /// there; `None` for an MSI install, a portable copy, or a build.
+#[cfg(windows)]
 fn installed_by_setup_in() -> Option<PathBuf> {
     let exe = std::env::current_exe().ok()?;
     let folder = exe.parent()?;
-    is_setup_install(folder).then(|| folder.to_path_buf())
+    ownership::registered_setup(folder).then(|| folder.to_path_buf())
 }
 
-/// Whether `folder` is an installation the SumaFile setup made: the setup
-/// writes its uninstaller there, and neither the MSI nor the portable zip
-/// has one.
-fn is_setup_install(folder: &Path) -> bool {
-    folder.join("uninstall.exe").is_file()
+#[cfg(not(windows))]
+fn installed_by_setup_in() -> Option<PathBuf> {
+    None
 }
 
 impl LatestManifest {
@@ -609,8 +615,8 @@ fn installer_version(_path: &Path) -> Result<[u64; 3], String> {
 #[cfg(windows)]
 fn launch_installer(path: &Path, folder: &Path) -> Result<(), String> {
     use std::os::windows::process::CommandExt;
-    // Into the folder this copy runs from, whatever folder an install
-    // recorded last. `/D=` must be the last argument and must not be quoted,
+    // Use the running folder after rechecking its registration.
+    // `/D=` must be the last argument and must not be quoted,
     // spaces in the path included: the setup takes the rest of the line.
     std::process::Command::new(path)
         .arg("/S")
@@ -638,9 +644,7 @@ mod tests {
     use std::path::PathBuf;
     use std::time::Duration;
 
-    /// The automatic update runs the setup. Only a folder the setup itself
-    /// installed into has its uninstaller; an MSI install and a portable
-    /// copy have the program and nothing else, and must not be offered it.
+    /// A stray uninstaller in a portable or MSI copy must never opt it in.
     #[test]
     fn only_a_folder_the_setup_installed_into_is_updated_by_the_setup() {
         let root = std::env::temp_dir().join(format!(
@@ -657,14 +661,33 @@ mod tests {
         for folder in [&setup, &other, &odd] {
             std::fs::create_dir_all(folder).unwrap();
             std::fs::write(folder.join("SumaFile.exe"), b"program").unwrap();
+            std::fs::write(folder.join("simplefile-service.exe"), b"service").unwrap();
         }
         std::fs::write(setup.join("uninstall.exe"), b"uninstaller").unwrap();
+        std::fs::write(other.join("uninstall.exe"), b"stray").unwrap();
         std::fs::create_dir(odd.join("uninstall.exe")).unwrap();
 
-        assert!(super::is_setup_install(&setup));
-        assert!(!super::is_setup_install(&other));
-        assert!(!super::is_setup_install(&odd));
-        assert!(!super::is_setup_install(&root.join("missing")));
+        use super::ownership::matches_setup;
+        let command =
+            |dir: &std::path::Path| format!("\"{}\"", dir.join("uninstall.exe").display());
+        let uninstall = command(&setup);
+        assert!(matches_setup(&setup, &setup, &uninstall, None));
+        assert!(matches_setup(&setup, &setup, &uninstall, Some(&other)));
+        assert!(!matches_setup(&other, &setup, &uninstall, None));
+        assert!(!matches_setup(&setup, &other, &uninstall, None));
+        assert!(!matches_setup(&setup, &setup, &command(&other), None));
+        assert!(!matches_setup(&setup, &setup, &uninstall, Some(&setup)));
+        assert!(!matches_setup(&odd, &odd, &command(&odd), None));
+        assert!(!matches_setup(
+            &setup,
+            &setup,
+            &(uninstall.clone() + " /S"),
+            None
+        ));
+        let missing = root.join("missing");
+        assert!(!matches_setup(&missing, &missing, &command(&missing), None));
+        std::fs::remove_file(setup.join("simplefile-service.exe")).unwrap();
+        assert!(!matches_setup(&setup, &setup, &uninstall, None));
 
         let _ = std::fs::remove_dir_all(&root);
     }

@@ -135,11 +135,17 @@ remaining ownership and shutdown checks.
 
 ### Install kinds
 
-The in-app update is the NSIS setup, so it is offered only to a copy the setup
-installed. The updater tells that by the setup's `uninstall.exe` beside the
-running program. For such a copy it runs the setup with `/D=` set to the folder
-the copy runs from, so the copy that is running is the one upgraded, whatever
-folder an earlier install recorded in the registry.
+The in-app update runs the NSIS setup. The running service folder must match
+the current user's SumaFile-WinUI `InstallLocation` and quoted `UninstallString`.
+The updater requires ordinary app, service and uninstaller files, checks the
+local path for redirects and refuses an overlapping or incomplete MSI
+registration. A moved copy or an older installation with missing registration
+needs manual review. The updater repeats the check before starting Setup
+and uses the running folder for `/D=`. It never runs a registry command.
+
+The release build reserves the root `uninstall.exe` for NSIS. Package
+verification rejects that name in the shared payload, portable ZIP and MSI.
+Older clients may still use that file alone to classify a copy.
 
 Every other copy is told a new version exists and gets **Open download page**;
 nothing is downloaded or run.

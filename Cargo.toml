@@ -13,6 +13,7 @@ members = [
   "crates/sumafile-plugin",
   "crates/sumafile-transfer",
   "crates/hello-plugin-backend",
+  "tools/SumaFile.PilotDelta",
 ]
 
 # Release builds are optimized across the crates of each program ("thin" link-time optimization). Measured on the

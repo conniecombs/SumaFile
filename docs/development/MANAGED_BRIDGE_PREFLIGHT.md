@@ -1,11 +1,19 @@
 # G8 preflight for a per-user NSIS installation
 
-**Keep the managed bridge disabled.** G0 §§7–8 require proof of ownership,
+**Keep the release bridge disabled.** G0 §§7–8 require proof of ownership,
 safe exit and recovery before replacing a legacy installation. The
 [managed fixture](../../tools/SumaFile.PilotTests/ManagedInstallationTests.cs#L10-L49)
 uses disposable keys, an isolated `pilot-install` and a trial executable.
 It exercises the [selection and recovery protocol](../../src-winui/SimpleFile.Core/PilotInstallation.Activation.cs#L10-L84)
 without registering or upgrading SumaFile.
+
+The [local NSIS exercise](MANAGED_UPDATE_PILOT.md#g8-local-nsis-bridge)
+uses synthetic 0.8.0 and 0.8.5 labels, inert legacy files and a file-backed
+registration. It checks a custom path with spaces, six setup choices, both
+bundle manifests and a known user plugin, its data, approvals and log.
+Unexpected files cause refusal. The labels do not establish compatibility
+with historical binaries. Only the disposable NSIS adapter, supervisor,
+copy engines and trial programs actually run.
 
 ## What closes today
 
@@ -18,7 +26,9 @@ without registering or upgrading SumaFile.
   waits up to five seconds for pending queue writes. Forced termination can bypass
   that wait and [window cleanup](../../src-winui/SimpleFile.App/MainWindow.xaml.cs#L1368-L1424).
 * [The service](../../crates/simplefile-core/src/updater.rs#L74-L172)
-  treats adjacent `uninstall.exe` as its NSIS signal. It reloads unsigned
+  [checks Setup registration](../../crates/simplefile-core/src/updater/ownership.rs)
+  and the running folder before an automatic upgrade. Older clients may
+  check only for an adjacent `uninstall.exe`. The service reloads unsigned
   `latest-winui.json`, requires a newer version within the 0.x line for 0.x
   clients, rejects explicit `install_ready=false` and checks the release URL
   and filename. It checks declared size, SHA-256, detached Ed25519 signature

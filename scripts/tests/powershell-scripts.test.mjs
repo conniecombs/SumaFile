@@ -20,6 +20,78 @@ const missing = version.error || version.status !== 0 || Number(version.stdout.t
   ? 'PowerShell 7 (pwsh) is not installed'
   : false;
 
+// Each process supplies only the native query result. An invalid package path
+// ensures a missing preflight fails the test without starting a build.
+for (const [scenario, ok, elevated, size, message] of [
+  ['elevated', true, 1, 4, /cannot run as Administrator.*Win\+R/u],
+  ['unreadable', false, 0, 4, /could not verify the current process token/u],
+  ['short response', true, 0, 0, /could not verify the current process token/u],
+]) {
+  test(`pilot token preflight rejects ${scenario} before checking build inputs`, {
+    skip: missing || (process.platform !== 'win32' && 'Windows token checks require Windows'),
+  }, () => {
+    const run = pwsh(['-Command', `
+      $ErrorActionPreference = 'Stop'
+      Add-Type -Namespace SumaFile -Name PilotToken -MemberDefinition @'
+public static bool GetTokenInformation(Microsoft.Win32.SafeHandles.SafeAccessTokenHandle token,
+    int tokenClass, out uint value, uint length, out uint returned) {
+    if (token.IsInvalid || tokenClass != 20 || length != 4) throw new System.ArgumentException();
+    value = ${elevated}; returned = ${size}; return ${ok};
+}
+'@
+      try {
+        & ./scripts/test-engine-pilot.ps1 -WorkRoot $env:TEMP -MaintenanceOnly -OfflinePackages 'relative'
+      } catch {
+        [Console]::Error.WriteLine($_.Exception.Message)
+        exit 17
+      }
+    `]);
+    assert.equal(run.status, 17, run.stderr);
+    assert.match(run.stderr, message);
+    assert.match(run.stderr, /No pilot tests were started/u);
+  });
+}
+
+test('pilot evidence separates reports and detects a same-size build change', { skip: missing }, t => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'pilot-evidence-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const result = pwsh(['-Command', `
+    $ErrorActionPreference = 'Stop'
+    . ./scripts/lib/pilot-evidence.ps1
+    function Get-PilotInputs { @{head='fixture'} }
+    function dotnet { 'fixture' }
+    function rustc { 'fixture' }
+    $stage = Join-Path $env:TEST_ROOT stage
+    New-Item -ItemType Directory -Path $stage | Out-Null
+    $binary = Join-Path $stage test.exe
+    Set-Content $binary old
+    $before = @(Get-PilotBinaries $stage)
+    $samples = foreach ($busy in $false,$true) {
+        foreach ($kind in 'full','whole','delta') { @{copying=$busy; delivery=@{Kind=$kind}} }
+    }
+    foreach ($change in $true,$false) {
+        $results = Join-Path $env:TEST_ROOT $(if ($change) { 'refused' } else { 'results' })
+        New-Item -ItemType Directory -Path $results | Out-Null
+        Set-Content (Join-Path $results pilot.trx) '<TestRun><ResultSummary><Counters total="1" passed="1" failed="0" notExecuted="0"/></ResultSummary></TestRun>'
+        Set-Content $binary $(if ($change) { 'new' } else { 'old' })
+        foreach ($file in 'delta-measurements.json','delta-apphost.json','menu-0123456789abcdef0123456789abcdef.json') {
+            @{samples=$samples} | ConvertTo-Json -Depth 5 | Set-Content (Join-Path $stage $file)
+        }
+        try {
+            Write-PilotEvidence $stage $results (Get-PilotInputs) $before @{desktopSmoke=$true}
+            if ($change) { throw 'Accepted changed build' }
+        } catch {
+            if (!$change -or $_.Exception.Message -notlike 'The tested build changed*') { throw }
+        }
+    }
+  `], { env: { ...process.env, TEST_ROOT: dir } });
+  assert.equal(result.status, 0, result.stderr);
+  const record = JSON.parse(readFileSync(path.join(dir, 'results', 'pilot-evidence.json'), 'utf8'));
+  assert.equal(record.releaseQualified, false);
+  assert.deepEqual(record.files.map(f => f.path), ['test.exe']);
+  assert.equal(record.comparisons.length, 2);
+});
+
 test('every PowerShell script parses', { skip: missing }, () => {
   // Git still lists a removed script until its deletion is staged.
   const files = [...identityInputs(root)].filter(file => file.toLowerCase().endsWith('.ps1') && existsSync(path.join(root, file)));

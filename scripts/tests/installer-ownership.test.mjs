@@ -2,7 +2,9 @@
 // never put SumaFile into a folder that holds somebody's files; and nothing is ended before the user has chosen to
 // install. The installer is built and run on Windows only, so this reads its script and its smoke.
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
@@ -17,6 +19,46 @@ const section = name => {
   assert.ok(start >= 0, `the script has the section ${name}`);
   return nsis.slice(start, nsis.indexOf('SectionEnd', start));
 };
+
+test('only extracted NSIS setup may supply a root uninstaller', () => {
+  const build = readFileSync(join(root, 'scripts', 'build-winui-release.ps1'), 'utf8');
+  const verify = readFileSync(join(root, 'scripts', 'verify-winui-packages.ps1'), 'utf8');
+  for (const script of [build, verify]) assert.match(script, /lib\\payload-ownership\.ps1/u);
+  assert.match(build, /New-WinUIPayload -PublishDir [^\n]+\s+Assert-WinUIPayloadOwnership -Path \$payloadDir/u);
+  assert.match(verify, /Assert-WinUIPayloadOwnership -Path \$payload\s+\$expected = Read-Payload \$payload/u);
+  assert.match(verify, /if \(-not \$Nsis\) \{ Assert-WinUIPayloadOwnership -Path \$Path \}/u);
+  assert.match(verify, /Assert-PayloadMatches 'NSIS setup' [^\n]* -Nsis/u);
+  for (const label of ['Portable ZIP', 'MSI']) {
+    const call = verify.split(/\r?\n/u).find(line => line.includes("Assert-PayloadMatches '" + label + "'"));
+    assert.ok(call);
+    assert.doesNotMatch(call, /-Nsis/u);
+  }
+});
+
+test('the shared payload guard refuses a root marker and leaves nested files alone', t => {
+  const dir = mkdtempSync(join(tmpdir(), 'sumafile-ownership-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const check = () => spawnSync('pwsh', ['-NoProfile', '-Command',
+    '. ./scripts/lib/payload-ownership.ps1; try { Assert-WinUIPayloadOwnership -Path $env:TEST_PAYLOAD } ' +
+    'catch { [Console]::Error.WriteLine($_.Exception.Message); exit 1 }'],
+    { cwd: root, encoding: 'utf8', env: { ...process.env, TEST_PAYLOAD: dir } });
+  const nested = join(dir, 'plugin');
+  mkdirSync(nested);
+  writeFileSync(join(nested, 'uninstall.exe'), 'nested');
+  const clean = check();
+  if (clean.error?.code === 'ENOENT') return t.skip('PowerShell 7 is unavailable');
+  assert.equal(clean.status, 0, clean.stderr);
+  const marker = join(dir, 'Uninstall.EXE');
+  writeFileSync(marker, 'foreign');
+  const refused = check();
+  assert.notEqual(refused.status, 0);
+  assert.match(refused.stderr, /reserved for NSIS/u);
+  assert.equal(readFileSync(marker, 'utf8'), 'foreign');
+  rmSync(marker);
+  mkdirSync(marker);
+  assert.notEqual(check().status, 0);
+  assert.equal(readFileSync(join(nested, 'uninstall.exe'), 'utf8'), 'nested');
+});
 
 test('SumaFile is not installed into a folder that holds files and is not a SumaFile folder', () => {
   const install = section('SumaFile (required)');

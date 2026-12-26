@@ -30,9 +30,11 @@ Expect refusal diagnostics from the negative tests. Check the test
 summaries and exit code. Each run leaves a separate staged build in the
 work directory. Failed fixtures remain available for inspection.
 
-Use `-MaintenanceOnly` for the focused [G6 and G7 checks](MANAGED_UPDATE_PILOT.md).
-The default run includes these checks. The separate desktop switches
-require the full suite.
+Use `-MaintenanceOnly` for the focused [maintenance and update checks](MANAGED_UPDATE_PILOT.md).
+The default run includes the same cases. Add `-Bridge` to compile and test
+the isolated NSIS adapter using a local NSIS installation. Add `-Delta` for
+the bounded worker, direct update tests and local comparison report. The
+separate desktop switches require the full suite.
 
 ### Try the desktop
 

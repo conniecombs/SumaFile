@@ -3,7 +3,8 @@
 The pilot exercises a full-generation selection under an installation-wide
 launch fence. It uses actual local copy engines, two different builds of a
 read-only .NET probe, and a disposable signing key. All state belongs to the
-test run. The normal app, registry, updater, NSIS and MSI never participate.
+test run. The normal app, system registration, updater and release
+installers never participate.
 
 ## Run the checks
 
@@ -13,6 +14,12 @@ packages and an offline Cargo cache. At the repository root run
 ```powershell
 pwsh -NoProfile -File .\scripts\test-engine-pilot.ps1 -WorkRoot (Join-Path $env:TEMP 'SumaFile-Pilot') -MaintenanceOnly
 ```
+
+An elevated shell passes its token to child processes, even with
+`-NoProfile`. If the runner reports administrator privileges, press
+**Win+R**, enter `pwsh -NoProfile`, then press **Enter**. Run the command
+from the repository in that window. Both the runner and the supervisor
+check the Windows token. A failed token query also prevents launch.
 
 The runner builds the engine, adapter, launcher, client and two versions of
 the trial executable. It refuses identical trial assemblies. A new stage and
@@ -84,6 +91,110 @@ interrupt a real coordinator at six boundaries, test receipt preservation,
 change membership and predecessor bytes, and exercise timeout, rollback,
 mixed tickets, attached clients and a parked copy. A rollback never restores
 old copies of user data.
+
+## G8 local NSIS bridge
+
+With NSIS installed locally, add `-Bridge` to either runner mode. This
+builds a [separate test executable](../../tools/SumaFile.PilotTests/NsisBridge.nsi).
+It does not invoke the release installer, read HKCU, create shell links,
+stop legacy processes or write into an installed SumaFile directory.
+
+```powershell
+pwsh -NoProfile -File .\scripts\test-engine-pilot.ps1 -WorkRoot (Join-Path $env:TEMP 'SumaFile-Pilot') -MaintenanceOnly -Bridge
+```
+
+The [process tests](../../tools/SumaFile.PilotTests/BridgeTests.cs)
+run the compiled adapter with a final, unquoted `/D=` path containing a
+space. A disposable signature pins the executable through process exit.
+The supervisor verifies a separate signature covering the source tree,
+fixture registration, runtime, setup hash and target. A prior approval
+cannot authorize a copied directory, different plugin choices or new files.
+The coordinator holds exclusive access to the modeled legacy files.
+
+The test models registration and both shortcuts in the same protected
+selection record. They become visible together only after postcommit
+readiness. A shortcut launches the supervisor's read-only resolver,
+which returns the verified selection digest. An interrupted trial rechecks
+the old installation before rollback. Invalid evidence keeps admission
+closed. See the [remaining VM matrix](MANAGED_BRIDGE_PREFLIGHT.md).
+
+## G9 whole-file delivery
+
+`PilotInventory.StageIncremental` accepts a signed target and either a
+directory of changed files or the full payload. Only verified files from
+the selected predecessor with the same path, component, length and SHA-256
+can supply unchanged content. The worker copies bounded bytes from pinned
+handles into independent files, rechecks the result and publishes the
+complete generation via the existing staging path.
+
+If the predecessor is missing or damaged, the worker requires a complete
+verified fallback. A corrupt changed payload fails staging. A full fallback
+can prepare a target but cannot authorize activation without a verified
+rollback path. The bridge tests exercise this delivery mode with both
+compiled trial versions. [Inventory tests](../../src-winui/SimpleFile.Tests/LocalCopyInventoryTests.cs)
+cover optional data selection, repeat staging, missing or altered inputs,
+and independent files.
+
+## G10 binary delta pilot
+
+Use `-Delta` to build the [offline Rust worker](../../tools/SumaFile.PilotDelta/src/main.rs)
+and include signed compressed packages. No worker ships in an installer.
+The local package builder uses the existing locked Zstandard dependency
+with a raw prefix and the built-in .NET Brotli codec for whole replacements.
+Release selection still requires comparison on verified distribution binaries.
+
+* The [fixture packager](../../tools/SumaFile.PilotTests/DeltaPackageBuilder.cs)
+  accepts up to three distinct earlier signed inputs. Each representation
+  targets one final signed inventory directly. Unchanged files are omitted
+  and newly selected files travel whole. Removed files are absent from the
+  new generation. No operation can delete a file from an old generation.
+* The experimental policy considers files of 128 KiB through 8 MiB. A patch
+  must save at least 20% including entry metadata and reconstruct the exact
+  target. The planner prefers simpler packages when total savings fall below
+  5%. These thresholds remain provisional. Use ordinary staging outside
+  the bundle limits.
+* The signed index contains the representation, base and target references,
+  content hashes and lengths. A body concatenates the ordered entries.
+  [The assembler](../../src-winui/SimpleFile.Core/PilotInventory.Bundles.cs)
+  checks the index signature, package digest, individual entries, actual
+  base bytes, decoded output, selected file set and published directory.
+  No path from the compressed data is interpreted as a filename.
+* One worker accepts one bounded request on redirected pipes. Input,
+  output and window limits are each 8 MiB. The job has a 128 MiB commit
+  limit, below-normal process priority and a ten-second deadline. Each
+  decoder accepts exactly one frame. A single staging lane in the
+  coordinator yields between 64 KiB writes during observed transfer work.
+  The pilot has no network transport or cross-machine bandwidth control.
+* Invalid trust stops the transaction. A damaged or unsupported payload
+  can try the signed whole replacement and then the signed full payload.
+  There is at most one attempt per representation. Cancellation and
+  uncertain worker exit stop publication. An already staged selection
+  still requires complete verification.
+
+## G11 local candidate check
+
+Run from an unelevated PowerShell 7 window in this checkout. The command
+requires a local NSIS compiler, Cargo cache and .NET package cache.
+
+```powershell
+pwsh -NoProfile -File .\scripts\test-engine-pilot.ps1 -WorkRoot (Join-Path $env:TEMP 'SumaFile-Pilot') -DesktopSmoke -Bridge -Delta
+```
+
+The runner records `pilot.trx` and `pilot-evidence.json` under a unique
+`results-stage-*` directory. It compares the local revision, changed
+source hashes and staged binaries before and after the tests. A changed
+input invalidates that comparison. The combined scenarios check multi-profile
+deferral, a lost success reply, receipt replay and new work after relaunch.
+
+Two test-key corpora exercise a rebuilt apphost and a small change in
+generated data. Each compares the same signed target in full, whole-file
+and hybrid form, first idle and then alongside a local engine copy. The
+report separates body and metadata byte counts, elapsed time, test-host
+CPU and lifetime peak working set, successful worker measurements, staging
+bytes and observed throttling. Values are local samples. They do not
+establish real network cost, cold-cache speed, p95 interference or release
+eligibility. Use the [candidate checklist](UPDATE_CANDIDATE_CHECKLIST.md)
+before making any release decision.
 
 ## Offline release feasibility checks
 

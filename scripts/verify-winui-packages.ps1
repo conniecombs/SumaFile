@@ -7,6 +7,7 @@ param([string]$SevenZip = '7z.exe', [switch]$WriteHashes, [switch]$TestLauncher,
 
 Set-StrictMode -Version 3.0
 $ErrorActionPreference = 'Stop'
+. "$PSScriptRoot\lib\payload-ownership.ps1"
 $root = (Resolve-Path -LiteralPath "$PSScriptRoot\..").Path
 $dist = "$root\dist\winui"
 $payload = "$dist\payload"
@@ -37,6 +38,7 @@ function Read-Payload([string]$Path, [switch]$Nsis) {
 }
 
 function Assert-PayloadMatches([string]$Label, [string]$Path, [switch]$Nsis) {
+    if (-not $Nsis) { Assert-WinUIPayloadOwnership -Path $Path }
     $actual = Read-Payload -Path $Path -Nsis:$Nsis
     foreach ($file in $expected.Keys) {
         if (-not $actual.ContainsKey($file)) { throw "$Label is missing $file" }
@@ -164,6 +166,7 @@ function Test-MissingService([string]$Project, [string]$Source) {
 
 if ($TestCommands) { . "$PSScriptRoot\lib\smoke-release-commands.ps1" }
 
+Assert-WinUIPayloadOwnership -Path $payload
 $expected = Read-Payload $payload
 if (-not $expected.ContainsKey('SumaFile.exe') -or -not $expected.ContainsKey('simplefile-service.exe')) {
     throw 'Build the WinUI payload first.'

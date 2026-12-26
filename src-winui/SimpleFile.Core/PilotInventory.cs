@@ -13,7 +13,7 @@ internal sealed record PilotInventoryManifest(int Version, string Target, string
 
 // Offline trial fixture only. The trusted caller supplies its pinned public key,
 // durable sequence floor and component selection independently of the candidate.
-internal sealed class PilotInventory : IDisposable
+internal sealed partial class PilotInventory : IDisposable
 {
     internal const string Executable = "SumaFile.PilotTrial.exe";
     internal const string DataFile = "trial-data.bin";
@@ -36,6 +36,10 @@ internal sealed class PilotInventory : IDisposable
     internal long Sequence { get; }
     internal bool IncludeData { get; }
     internal string ExecutableDigest { get; }
+    // Selected bytes copied into a new generation. Opening an existing one copies nothing.
+    internal long ReusedBytes { get; private set; }
+    internal long PayloadBytes { get; private set; }
+    internal bool FellBack { get; private set; }
 
     internal static string InstallIdentity(string installRoot)
     {
@@ -66,17 +70,26 @@ internal sealed class PilotInventory : IDisposable
         byte[] pinnedKey, long previousSequence, bool includeData) =>
         new(installRoot, source ?? throw Invalid(), bytes, signature, pinnedKey, previousSequence, includeData);
 
+    // The signed target is identical for whole-file and full delivery. A caller
+    // may supply only changed files and reserve a separate full payload for repair.
+    internal static PilotInventory StageIncremental(string installRoot, string source, byte[] bytes, byte[] signature,
+        byte[] pinnedKey, long previousSequence, bool includeData, PilotRelease predecessor, string? fullFallback = null) =>
+        new(installRoot, source ?? throw Invalid(), bytes, signature, pinnedKey, previousSequence, includeData,
+            predecessor ?? throw Invalid(), fullFallback);
+
     internal static PilotInventory Open(string installRoot, byte[] bytes, byte[] signature,
         byte[] pinnedKey, long previousSequence, bool includeData) =>
         new(installRoot, null, bytes, signature, pinnedKey, previousSequence, includeData);
 
     private PilotInventory(string installRoot, string? source, byte[] bytes, byte[] signature,
-        byte[] pinnedKey, long previousSequence, bool includeData)
+        byte[] pinnedKey, long previousSequence, bool includeData, PilotRelease? predecessor = null, string? fullFallback = null,
+        BundleRequest? request = null)
     {
         if (bytes is not { Length: > 0 and <= 16384 } || signature is not { Length: 64 }
             || pinnedKey is not { Length: > 0 and <= 256 } || previousSequence < 0) throw Invalid();
         bytes = [.. bytes];
-        var manifest = Verify(bytes, signature, pinnedKey);
+        pinnedKey = [.. pinnedKey];
+        var manifest = Verify<PilotInventoryManifest>(bytes, signature, pinnedKey);
         if (manifest.Version != 1 || manifest.Target != Target || manifest.Sequence <= previousSequence
             || manifest.Expires <= DateTimeOffset.UtcNow.ToUnixTimeSeconds() || manifest.Held) throw Invalid();
         CheckEntries(manifest.Files);
@@ -88,7 +101,8 @@ internal sealed class PilotInventory : IDisposable
         Sequence = manifest.Sequence;
         InstallId = InstallIdentity(installRoot);
         if (manifest.InstallId != InstallId) throw Invalid();
-        Digest = Hash([includeData ? (byte)1 : (byte)0, .. bytes]);
+        Digest = ComputeDigest(includeData, bytes);
+        if (request is not null && (request.Target != Digest || request.Sequence != Sequence)) throw Invalid();
         ExecutableDigest = selected.Single(f => f.Path == Executable).Sha256;
         var generations = Path.Combine(installRoot, "generations");
         Root = Path.Combine(generations, Digest);
@@ -100,7 +114,17 @@ internal sealed class PilotInventory : IDisposable
             if (InstallIdentity(installRoot) != InstallId) throw Invalid();
             if (source is not null) Directory.CreateDirectory(generations);
             _pins.Add(PinFolder(generations));
-            if (source is not null) StagePayload(source, generations, manifest.Files, selected);
+            if (source is not null)
+            {
+                using var prior = OpenPredecessor(predecessor, pinnedKey, previousSequence);
+                if (request is not null)
+                    StagePackages(request, source, generations, selected, prior, pinnedKey);
+                else
+                {
+                    FellBack = predecessor is not null && prior is null;
+                    StagePayload(FellBack ? fullFallback ?? source : source, generations, manifest.Files, selected, prior);
+                }
+            }
             _pins.Add(PinFolder(Root));
             CheckNames(Root, selected);
             foreach (var entry in selected)
@@ -114,7 +138,10 @@ internal sealed class PilotInventory : IDisposable
         catch { Dispose(); throw; }
     }
 
-    private static PilotInventoryManifest Verify(byte[] bytes, byte[] signature, byte[] pinnedKey)
+    internal static string ComputeDigest(bool includeData, byte[] bytes) =>
+        Hash([includeData ? (byte)1 : (byte)0, .. bytes]);
+
+    internal static T Verify<T>(byte[] bytes, byte[] signature, byte[] pinnedKey) where T : class
     {
         try
         {
@@ -123,7 +150,7 @@ internal sealed class PilotInventory : IDisposable
             if (read != pinnedKey.Length || verifier.ExportParameters(false).Curve.Oid.Value != ECCurve.NamedCurves.nistP256.Oid.Value
                 || !verifier.VerifyData(bytes, signature, HashAlgorithmName.SHA256,
                     DSASignatureFormat.IeeeP1363FixedFieldConcatenation)) throw Invalid();
-            return JsonSerializer.Deserialize<PilotInventoryManifest>(bytes, Format) ?? throw Invalid();
+            return JsonSerializer.Deserialize<T>(bytes, Format) ?? throw Invalid();
         }
         catch (Exception e) when (e is JsonException or CryptographicException or ArgumentException)
         {
@@ -131,21 +158,45 @@ internal sealed class PilotInventory : IDisposable
         }
     }
 
-    private void StagePayload(string source, string generations, PilotInventoryEntry[] inventory, PilotInventoryEntry[] selected)
+    private PilotInventory? OpenPredecessor(PilotRelease? prior, byte[] pin, long floor)
+    {
+        // A rollback can leave the selected generation below the sequence floor.
+        if (prior is null || prior.Sequence <= 0 || prior.Sequence > floor) return null;
+        try { return prior.Snapshot().Verify(_install, pin, prior.Sequence - 1); }
+        catch (Exception error) when (error is IOException or InvalidDataException or UnauthorizedAccessException)
+        {
+            // Only failure to verify the base permits a retry with the full payload.
+            return null;
+        }
+    }
+
+    private void StagePayload(string source, string generations, PilotInventoryEntry[] inventory,
+        PilotInventoryEntry[] selected, PilotInventory? prior)
     {
         CheckDirectory(source);
         if (SyncPaths.Under(source, generations)) throw Invalid();
-        // Check all components together, including unselected data. Copy from
-        // the verified handles so a later open cannot resolve to new content.
+        // Record equality includes the exact path, component, length and hash.
+        // A prior generation can lend only the files it actually installed.
+        var reused = prior?._files.Where(f => selected.Contains(f.Entry))
+            .ToDictionary(f => f.Entry, f => f.File) ?? [];
         var inputs = new Dictionary<PilotInventoryEntry, FileStream>();
         var directories = new Stack<IDisposable>();
         try
         {
             foreach (var directory in Ancestors(source)) directories.Push(PinFolder(directory));
-            CheckNames(source, inventory);
-            foreach (var entry in inventory) inputs.Add(entry, OpenChecked(source, entry));
-            CheckNames(source, inventory);
-            if (!Directory.Exists(Root)) Prepare(generations, selected, inputs);
+            var changed = selected.Where(f => !reused.ContainsKey(f)).ToArray();
+            var expected = prior is not null && Names(source).SequenceEqual(changed.Select(f => f.Path).Order(StringComparer.Ordinal))
+                ? changed : inventory;
+            CheckNames(source, expected);
+            foreach (var entry in expected)
+                if (!reused.ContainsKey(entry)) inputs.Add(entry, OpenChecked(source, entry));
+            CheckNames(source, expected);
+            if (!Directory.Exists(Root))
+            {
+                Prepare(generations, selected, inputs, reused);
+                ReusedBytes = reused.Keys.Sum(f => f.Length);
+                PayloadBytes = changed.Sum(f => f.Length);
+            }
         }
         finally
         {
@@ -154,7 +205,9 @@ internal sealed class PilotInventory : IDisposable
         }
     }
 
-    private void Prepare(string generations, PilotInventoryEntry[] selected, Dictionary<PilotInventoryEntry, FileStream> inputs)
+    private void Prepare(string generations, PilotInventoryEntry[] selected, Dictionary<PilotInventoryEntry, FileStream> inputs,
+        Dictionary<PilotInventoryEntry, FileStream> reused,
+        Func<PilotInventoryEntry, Stream>? reconstruct = null, BundleRequest? request = null)
     {
         RequireSpace(Available(), selected.Sum(file => file.Length));
         var temp = Path.Combine(generations, ".preparing-" + Guid.NewGuid().ToString("N"));
@@ -165,6 +218,7 @@ internal sealed class PilotInventory : IDisposable
         var owned = new List<(string Path, string Identity)>();
         try
         {
+            var buffer = new byte[64 * 1024];
             foreach (var entry in selected)
             {
                 var path = Path.Combine(temp, entry.Path);
@@ -172,11 +226,23 @@ internal sealed class PilotInventory : IDisposable
                 var id = FileRevision.ReadIdentity(output);
                 if (id.Length == 0) throw Invalid();
                 owned.Add((path, id));
-                inputs[entry].CopyTo(output);
+                using var decoded = !reused.ContainsKey(entry) ? reconstruct?.Invoke(entry) : null;
+                var input = decoded ?? (reused.TryGetValue(entry, out var existing) ? existing : inputs[entry]);
+                input.Position = 0;
+                for (long remaining = entry.Length; remaining > 0;)
+                {
+                    request?.Pace();
+                    var count = input.Read(buffer, 0, (int)Math.Min(buffer.Length, remaining));
+                    if (count == 0) throw Invalid();
+                    output.Write(buffer, 0, count);
+                    remaining -= count;
+                }
+                if (input.ReadByte() != -1) throw Invalid();
                 output.Flush(flushToDisk: true);
             }
             CheckNames(temp, selected);
             foreach (var entry in selected) { using var file = OpenChecked(temp, entry); }
+            request?.Token.ThrowIfCancellationRequested();
             FileRevision.RequireHeldName(directory, temp);
             FileRevision.RenameHeld(directory, temp, Root);
         }
@@ -213,7 +279,7 @@ internal sealed class PilotInventory : IDisposable
         RequireSpace(Available(), 0);
     }
 
-    private static FileStream OpenChecked(string root, PilotInventoryEntry entry)
+    internal static FileStream OpenChecked(string root, PilotInventoryEntry entry)
     {
         var file = FileRevision.OpenOrdinaryFile(Path.Combine(root, entry.Path));
         try
@@ -232,7 +298,7 @@ internal sealed class PilotInventory : IDisposable
         return Convert.ToHexStringLower(SHA256.HashData(file));
     }
 
-    private static void CheckEntries(PilotInventoryEntry[] files)
+    internal static void CheckEntries(PilotInventoryEntry[] files)
     {
         if (files is not { Length: 4 or 5 }) throw Invalid();
         var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -254,7 +320,7 @@ internal sealed class PilotInventory : IDisposable
         if (!Names(root).SequenceEqual(files.Select(f => f.Path).Order(StringComparer.Ordinal))) throw Invalid();
     }
 
-    private static void CheckDirectory(string path)
+    internal static void CheckDirectory(string path)
     {
         if (FileCollection.OrdinaryPath(path) != path || path.StartsWith(@"\\", StringComparison.Ordinal)) throw Invalid();
         var drive = new DriveInfo(Path.GetPathRoot(path)!);
