@@ -147,17 +147,36 @@ export function parse(args, env = process.env) {
       ...Object.fromEntries([...keys, 'group', 'out', 'driver', 'replay'].map(k => [k, { type: 'string' }])),
       strict: { type: 'boolean' },
       'refs-dev-drive': { type: 'boolean' },
+      'media-drive': { type: 'string' },
+      'refs-volume': { type: 'string' },
       plan: { type: 'boolean' },
       'keep-failed': { type: 'boolean' },
       'working-tree': { type: 'boolean' },
     },
   });
-  const { group, out, driver, plan, replay, 'keep-failed': keep, 'working-tree': workingTree, ...overrides } = values;
+  const {
+    group, out, driver, plan, replay, 'keep-failed': keep, 'working-tree': workingTree,
+    'media-drive': mediaDrive, 'refs-volume': refsVolume, ...overrides
+  } = values;
   const saved = replay
     ? JSON.parse(readFileSync(replay, 'utf8')).options
     : JSON.parse(env.SF_VALIDATION_OPTIONS || '{}');
   assert(saved && typeof saved === 'object' && !Array.isArray(saved), 'invalid saved options');
+  // A letter can refer to a different device next time. Never take it from
+  // a replay file or the CI environment, even when the profile is the same.
+  assert(!Object.hasOwn(saved, 'physical'), 'physical media requires fresh command-line selection');
   const options = settings({ ...saved, ...overrides });
+  if (mediaDrive !== undefined || refsVolume !== undefined) {
+    assert(env.GITHUB_ACTIONS !== 'true' && !replay, 'physical drives are local, explicit targets only');
+    assert(mediaDrive === undefined || refsVolume === undefined, 'select one drive');
+    assert.deepEqual(options.modules, ['filesystem'], 'select only the filesystem module for a physical drive');
+    const letter = mediaDrive ?? refsVolume;
+    assert(/^[A-Za-z]$/.test(letter), 'provide a single drive letter');
+    assert(['fat32', 'exfat', 'ntfs', 'refs'].includes(overrides.filesystem), 'name the expected local filesystem');
+    assert(!options['refs-dev-drive'], 'Dev Drive formatting is only available on disposable images');
+    assert(refsVolume === undefined || options.filesystem === 'refs', '--refs-volume requires ReFS');
+    options.physical = { letter: letter.toUpperCase(), ordinaryRefs: refsVolume !== undefined };
+  }
   const jobs = matrix(options);
   if (group) {
     const selected = jobs.include.find(x => x.group === group);

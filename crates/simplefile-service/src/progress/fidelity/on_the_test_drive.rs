@@ -190,6 +190,56 @@ fn verified_copy_replace_and_move_keep_bytes_and_attributes() {
     fs::remove_dir(root).unwrap();
 }
 
+/// A same-volume rename cannot prove a move verified the copy before
+/// deleting the source. Require two actual volumes and observe both steps
+/// in order, including when the selected drive is the source.
+#[test]
+fn verified_moves_round_trip_across_volumes() {
+    if std::env::var_os("SUMAFILE_TEST_FILESYSTEM").is_none() {
+        return;
+    }
+    let (drive, _) = test_folder("move_round_trip");
+    let local = unique_root("move_round_trip");
+    fs::create_dir(&local).unwrap();
+    assert_ne!(
+        file_identity(&local).unwrap().0,
+        file_identity(&drive).unwrap().0,
+        "the selected drive must be on a different volume from TEMP"
+    );
+
+    let name = "round-trip.bin";
+    let bytes: Vec<_> = (0..VERIFY_CHUNK + 37).map(|i| (i % 239) as u8).collect();
+    fs::write(local.join(name), &bytes).unwrap();
+    let mut policy = without_retries();
+    policy.verify_contents = Some(true);
+    for (from, to) in [(&local, &drive), (&drive, &local)] {
+        let source = from.join(name);
+        let target = to.join(name);
+        let original = file_identity(&source).unwrap();
+        let (signal, events) = std::sync::mpsc::channel();
+        let verifying = signal.clone();
+        test_faults::before_verifying_under(to, move |_| verifying.send("verify").unwrap());
+        let published = target.clone();
+        test_faults::before_retiring_under(from, move |path| {
+            assert_eq!(file_identity(path).unwrap(), original);
+            assert!(published.try_exists().unwrap());
+            signal.send("retire").unwrap();
+        });
+
+        let result = transfer_with("move", &source, to, "error", policy.clone())
+            .unwrap_or_else(|e| panic!("{}", e.message));
+        assert_eq!(events.try_iter().collect::<Vec<_>>(), ["verify", "retire"]);
+        assert_eq!(result.len(), 1);
+        assert!(!source.try_exists().unwrap());
+        assert_eq!(fs::read(&target).unwrap(), bytes);
+        let id = published_id(&target, result[0].revision.as_deref());
+        assert_ne!(id.0, original.0);
+    }
+    fs::remove_file(local.join(name)).unwrap();
+    fs::remove_dir(local).unwrap();
+    fs::remove_dir(drive).unwrap();
+}
+
 #[test]
 fn a_folder_with_a_stream_goes_whole_to_the_drive() {
     let root = unique_root("folder_to_drive");

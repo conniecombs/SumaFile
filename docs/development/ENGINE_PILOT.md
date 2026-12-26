@@ -201,7 +201,8 @@ Coverage includes late occupants, interrupted publication and source
 retirement, verified contents and distinct volume identities, managed
 update and rollback, and Undo and Redo after relaunch. These checks cover
 the staged pilot on the selected disks. The ordinary transfer engine has a
-separate [FAT32, exFAT and ReFS procedure](TRANSFER_VALIDATION.md#qualify-local-filesystems).
+separate [FAT32, exFAT and ReFS procedure](TRANSFER_VALIDATION.md#qualify-local-filesystems)
+and [physical media checks](TRANSFER_VALIDATION.md#test-an-existing-physical-drive).
 Those results do not expand the pilot's fixed NTFS admission rules.
 
 ### Reviewed alternate names

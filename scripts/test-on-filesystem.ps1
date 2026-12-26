@@ -24,7 +24,7 @@ second time.
 
 .EXAMPLE
 ./scripts/test-on-filesystem.ps1 -FileSystem refs -DevDrive
-On Windows clients with Dev Drive support enabled, use a dynamic 64 GiB image.
+Both ReFS modes use a dynamic 64 GiB image. Dev Drive support must already be enabled for -DevDrive.
 This does not enable Dev Drives or change the host's filter settings.
 #>
 param(
@@ -34,7 +34,8 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
-$root = Split-Path -Parent $PSScriptRoot
+. "$PSScriptRoot\lib\test-disk-guard.ps1"
+. "$PSScriptRoot\lib\filesystem-suite.ps1"
 $FileSystem = $FileSystem.ToLowerInvariant()
 if ($DevDrive -and $FileSystem -ne 'refs') { throw 'Dev Drive requires ReFS.' }
 $Letter = $Letter.ToUpperInvariant()
@@ -42,77 +43,6 @@ $id = [guid]::NewGuid().ToString('N')
 $scratch = Join-Path ([IO.Path]::GetTempPath()) "sumafile-$id"
 $vhd = Join-Path $scratch 'test.vhdx'
 $label = 'SF' + $id.Substring(0, 8).ToUpperInvariant()
-
-# Hold the folder against renames. The VHD driver may need exclusive data
-# access, so retain its file ID and compare each fresh open with the original.
-if (-not ('SumaFile.TestDiskGuard' -as [type])) {
-    Add-Type -Namespace SumaFile -Name TestDiskGuard -MemberDefinition @'
-[DllImport("kernel32.dll", CharSet = CharSet.Unicode, ExactSpelling = true, SetLastError = true)]
-public static extern bool CreateDirectoryW(string path, IntPtr security);
-
-[DllImport("kernel32.dll", CharSet = CharSet.Unicode, ExactSpelling = true, SetLastError = true)]
-private static extern Microsoft.Win32.SafeHandles.SafeFileHandle CreateFileW(
-    string path, uint access, uint share, IntPtr security, uint creation, uint flags, IntPtr template);
-
-[StructLayout(LayoutKind.Sequential, Pack = 4)]
-private struct Info {
-    internal uint Attributes;
-    internal ulong Created, Accessed, Modified;
-    internal uint Volume, SizeHigh, SizeLow, Links;
-    internal ulong Index;
-}
-
-[DllImport("kernel32.dll", SetLastError = true)]
-private static extern bool GetFileInformationByHandle(Microsoft.Win32.SafeHandles.SafeFileHandle handle, out Info info);
-
-[DllImport("kernel32.dll", SetLastError = true)]
-private static extern bool SetFileInformationByHandle(Microsoft.Win32.SafeHandles.SafeFileHandle handle,
-    int kind, ref int value, uint size);
-
-private static Info Inspect(Microsoft.Win32.SafeHandles.SafeFileHandle file, bool directory)
-{
-    Info info;
-    if (!GetFileInformationByHandle(file, out info))
-        throw new System.ComponentModel.Win32Exception(Marshal.GetLastWin32Error());
-    if ((info.Attributes & 0x410) != (directory ? 0x10 : 0) ||
-        (!directory && (info.Links != 1 || info.Index == 0)))
-        throw new System.IO.IOException("Expected a plain, unaliased test path.");
-    return info;
-}
-
-public static Microsoft.Win32.SafeHandles.SafeFileHandle Pin(string path, bool directory, bool delete)
-{
-    const uint listAndReadAttributes = 0x81, deleteAndReadAttributes = 0x10080;
-    const uint openExisting = 3, openReparsePoint = 0x00200000, backupSemantics = 0x02000000;
-    var handle = CreateFileW(path, directory ? listAndReadAttributes : delete ? deleteAndReadAttributes : 0,
-        directory ? 3u : delete ? 0u : 7u, IntPtr.Zero, openExisting,
-        openReparsePoint | backupSemantics, IntPtr.Zero);
-    if (handle.IsInvalid) throw new System.ComponentModel.Win32Exception(Marshal.GetLastWin32Error());
-    try {
-        Inspect(handle, directory);
-        return handle;
-    } catch {
-        handle.Dispose();
-        throw;
-    }
-}
-
-public static void CheckImage(string path, Microsoft.Win32.SafeHandles.SafeFileHandle original, bool remove)
-{
-    var expected = Inspect(original, false);
-    using (var current = Pin(path, false, remove)) {
-        var actual = Inspect(current, false);
-        if (expected.Volume != actual.Volume || expected.Index != actual.Index)
-            throw new System.IO.IOException("The test image changed.");
-        // Mark only the checked file for deletion. Never reopen the name to remove it.
-        const int fileDispositionInfo = 4;
-        int discard = 1;
-        if (remove && !SetFileInformationByHandle(current, fileDispositionInfo, ref discard, sizeof(int)))
-            throw new System.ComponentModel.Win32Exception(Marshal.GetLastWin32Error());
-    }
-}
-'@
-}
 
 function Invoke-DiskPart([string[]]$Lines) {
     $commands = Join-Path $scratch "$([guid]::NewGuid().ToString('N')).txt"
@@ -170,84 +100,43 @@ function Get-TestPartition {
     return $partitions[0]
 }
 
-function Assert-TestVolume {
+function Get-VerifiedTestVolumeId {
     $partition = Get-TestPartition
     $volumes = @(Get-Volume -Partition $partition -ErrorAction Stop)
     $assigned = @(Get-Volume -DriveLetter $Letter -ErrorAction Stop)
     if ($volumes.Count -ne 1 -or $assigned.Count -ne 1 -or
-        [string]::IsNullOrWhiteSpace($volumes[0].UniqueId) -or
+        $volumes[0].UniqueId -notmatch '\A\\\\\?\\Volume\{[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}\}\\\z' -or
         $volumes[0].UniqueId -ne $assigned[0].UniqueId -or
         $assigned[0].DriveLetter -ne $Letter -or $assigned[0].FileSystem -ne $FileSystem -or
         $assigned[0].FileSystemLabel -ne $label) {
         throw "Expected $label ($FileSystem) on $Letter. Found $($assigned[0].FileSystemLabel) ($($assigned[0].FileSystem)), image volume '$($volumes[0].UniqueId)', assigned '$($assigned[0].UniqueId)'."
     }
+    if ($FileSystem -eq 'refs') { Assert-ReFSMode $assigned[0].UniqueId $DevDrive }
+    return $volumes[0].UniqueId
 }
 
-function Get-EmptyDevPartition {
+function Get-EmptyReFSPartition {
     $partition = Get-TestPartition
     $disk = Get-Disk -Number $partition.DiskNumber -ErrorAction Stop
     $raw = @(Get-Volume -Partition $partition -ErrorAction Stop)
     if ($disk.BusType -ne 'File Backed Virtual' -or $disk.IsBoot -ne $false -or $disk.IsSystem -ne $false -or
         $raw.Count -ne 1 -or $raw[0].FileSystemType -notin 'Unknown','RAW' -or
         $partition.Size -lt 50GB -or $partition.Size -gt 64GB) {
-        throw "Expected an unformatted Dev Drive test partition. Bus '$($disk.BusType)', type '$($raw[0].FileSystemType)', bytes $($partition.Size)."
+        throw "Expected an unformatted ReFS test partition. Bus '$($disk.BusType)', type '$($raw[0].FileSystemType)', bytes $($partition.Size)."
     }
     return $partition
 }
 
-function Initialize-TestDevDrive {
+function Initialize-TestReFS {
     # Format only the new, empty partition reached through the pinned image.
     # Never select a format target by drive letter or a supplied disk number.
-    $partition = Get-EmptyDevPartition
+    $partition = Get-EmptyReFSPartition
     Assert-FreeTestLetter
     [SumaFile.TestDiskGuard]::CheckImage($vhd, $imagePin, $false)
-    Format-Volume -Partition $partition -FileSystem ReFS -DevDrive -NewFileSystemLabel $label -Confirm:$false -ErrorAction Stop | Out-Null
+    $options = @{}
+    if ($DevDrive) { $options.DevDrive = $true }
+    Format-Volume -Partition $partition -FileSystem ReFS -NewFileSystemLabel $label -Confirm:$false -ErrorAction Stop @options | Out-Null
     Add-PartitionAccessPath -InputObject $partition -AccessPath "${Letter}:\" -ErrorAction Stop
-}
-
-# Says what happened, in the log and in the run summary.
-function Write-Outcome([string]$Text) {
-    Write-Host $Text
-    if ($env:GITHUB_STEP_SUMMARY) { Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY -Value "$Text`n" }
-}
-
-function Invoke-TestSuite {
-    $originalRoot = $env:SUMAFILE_TEST_ROOT
-    $originalFormat = $env:SUMAFILE_TEST_FILESYSTEM
-    $originalEfs = $env:SUMAFILE_EFS
-    $originalSweeps = $env:SUMAFILE_CRASH_SWEEPS
-    try {
-        $env:SUMAFILE_TEST_ROOT = "${Letter}:\"
-        $env:SUMAFILE_TEST_FILESYSTEM = $FileSystem
-        # An encrypted file goes there encrypted, or fails alone: the EFS tests run, and fail where EFS cannot.
-        $env:SUMAFILE_EFS = 'required'
-        $sweeps = 0
-        if (-not [int]::TryParse($env:SUMAFILE_CRASH_SWEEPS, [ref]$sweeps) -or $sweeps -lt 1) {
-            $sweeps = 1
-        }
-        $env:SUMAFILE_CRASH_SWEEPS = "$sweeps"
-        Write-Outcome "Recovery, crash and metadata suite on $FileSystem with $sweeps crash sweep(s) per scenario."
-        Push-Location -LiteralPath $root
-        try {
-            $filters = @('journal', 'crash', 'interrupted::', 'open_list::', 'on_the_test_drive::')
-            if ($FileSystem -ne 'refs') { $filters += 'drive_without_streams_or_eas' }
-            & cargo test --locked --all-features --no-fail-fast -- @filters
-            $code = $LASTEXITCODE
-        } finally {
-            Pop-Location
-        }
-        if ($code -eq 0) {
-            Write-Outcome "The recovery, crash and metadata tests pass on $FileSystem."
-        } else {
-            throw "The recovery, crash and metadata tests fail on $FileSystem (exit code $code). The step's log names the tests."
-        }
-    } finally {
-        $env:SUMAFILE_CRASH_SWEEPS = $originalSweeps
-        $env:SUMAFILE_TEST_ROOT = $originalRoot
-        $env:SUMAFILE_TEST_FILESYSTEM = $originalFormat
-        if ($null -eq $originalEfs) { Remove-Item Env:SUMAFILE_EFS -ErrorAction SilentlyContinue }
-        else { $env:SUMAFILE_EFS = $originalEfs }
-    }
 }
 
 $failure = $null
@@ -272,7 +161,7 @@ try {
     # Separate creation from attachment. An interrupted attach may leave
     # the image mounted without a letter, while a failed create owns nothing.
     # Allow space for ReFS metadata without preallocating the image.
-    $sizeMiB = if ($DevDrive) { 65536 } elseif ($FileSystem -eq 'refs') { 4096 } else { 512 }
+    $sizeMiB = if ($FileSystem -eq 'refs') { 65536 } else { 512 }
     Invoke-DiskPart @("create vdisk file=`"$vhd`" maximum=$sizeMiB type=expandable")
     $imagePin = [SumaFile.TestDiskGuard]::Pin($vhd, $false, $false)
     Assert-FreeTestLetter
@@ -282,15 +171,15 @@ try {
         'attach vdisk',
         'create partition primary'
     )
-    if (!$DevDrive) {
+    if ($FileSystem -ne 'refs') {
         $layout += "format fs=$FileSystem quick label=$label", "assign letter=$Letter"
     }
     Invoke-DiskPart $layout
     [SumaFile.TestDiskGuard]::CheckImage($vhd, $imagePin, $false)
-    if ($DevDrive) { Initialize-TestDevDrive }
-    Assert-TestVolume
-    Invoke-TestSuite
-    Assert-TestVolume
+    if ($FileSystem -eq 'refs') { Initialize-TestReFS }
+    $volumeId = Get-VerifiedTestVolumeId
+    Invoke-TestSuite -FileSystem $FileSystem -TestRoot $volumeId
+    if ((Get-VerifiedTestVolumeId) -ne $volumeId) { throw 'The test volume changed during qualification.' }
 } catch {
     $failure = "The $FileSystem test run failed. $_"
 } finally {
@@ -320,4 +209,5 @@ if ($failure) {
     Write-Outcome $failure
     throw $failure
 }
-Write-Host "SUMAFILE_FILESYSTEM_VERIFIED $FileSystem"
+$mode = if ($DevDrive) { 'refs-dev-drive' } else { $FileSystem }
+Write-Host "SUMAFILE_FILESYSTEM_VERIFIED $mode"

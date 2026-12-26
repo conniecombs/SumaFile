@@ -11,7 +11,8 @@ import { integrity, operations, regressions } from './integrity.mjs';
 import { faults, concurrency, crash, randomized } from './stress.mjs';
 import { policy } from './policy.mjs';
 import { benchmark, performanceRegression, resources, endurance } from './performance.mjs';
-import { network, filesystem, ui, ipc, rustResults, measureWindows } from './platform.mjs';
+import { network, ui, ipc, measureWindows } from './platform.mjs';
+import { filesystem, rustResults } from './filesystem.mjs';
 
 const checks = {
   integrity,
@@ -91,7 +92,9 @@ async function run({ group, options, driver, keep, out: output, workingTree, not
         encoding: 'utf8',
         env: { ...process.env, ...env },
         maxBuffer: 64 << 20,
-        timeout: 60 * 60_000,
+          // Do not kill only the supervising PowerShell process while a
+          // slow USB sweep still owns files and needs its directory pin.
+          timeout: options.physical ? 0 : 60 * 60_000,
         windowsHide: true,
         stdio: ['ignore', 'pipe', 'pipe'],
       });
@@ -145,7 +148,9 @@ async function run({ group, options, driver, keep, out: output, workingTree, not
   }
   try {
     const has = id => options.modules.includes(id);
-    if (serviceModules.some(has) || has('crash') || has('network') || has('filesystem')) {
+    // External volume fixtures run the workspace test build themselves.
+    const ntfs = has('filesystem') && !options.physical && ['ntfs', 'all'].includes(options.filesystem);
+    if (serviceModules.some(has) || has('crash') || has('network') || ntfs) {
       c.exe = driver ? resolve(driver) : buildEngine();
       assert(existsSync(c.exe), 'missing test binary');
     }

@@ -9,9 +9,10 @@ import { assess, growth, workloads, corpus, metrics } from '../transfer-validati
 import { execFileSync } from 'node:child_process';
 import { dimensions, pairwise } from '../transfer-validation/policy.mjs';
 import { modules, settings, matrix, parse, planComparison } from '../transfer-validation/options.mjs';
+import { checkSettingsPages, checkUi } from '../transfer-validation/platform.mjs';
 import {
-  checkSettingsPages, checkUi, filesystem, filesystemCases, rustResults, virtualDiskResults,
-} from '../transfer-validation/platform.mjs';
+  filesystem, filesystemCases, physicalMediaResults, rustResults, virtualDiskResults,
+} from '../transfer-validation/filesystem.mjs';
 import { combine, failed, failure, writeReport, schema } from '../transfer-validation/report.mjs';
 import { parseWorkflow } from '../lib/workflow-policy.mjs';
 
@@ -344,6 +345,7 @@ test('filesystem qualification requires exact passing cases from every selected 
     for (const filter of ['journal::', '::crash::', 'interrupted::', 'open_list::', 'on_the_test_drive::'])
       assert(disk.some(name => name.includes(filter)), 'missing filesystem filter ' + filter);
     assert(disk.some(name => name.endsWith('replacement_records_use_the_test_volumes_native_layout')));
+    assert(disk.some(name => name.endsWith('verified_moves_round_trip_across_volumes')));
   }
   assert(fat32.includes('file_ops::metadata_preserve::tests::fat_metadata::an_ea_and_a_stream_copied_to_a_drive_without_streams_or_eas'));
   assert(fat32.includes('progress::fidelity::a_download_needs_consent_on_a_drive_without_streams_or_eas'));
@@ -372,6 +374,10 @@ test('virtual disk evidence must identify exactly one matching completed filesys
       assert.throws(() => virtualDiskResults(invalid, fs), /expected completion/);
     assert.throws(() => virtualDiskResults(rustLog(cases.slice(1)) + marker, fs), /no passing Rust test/);
   }
+  const log = rustLog(filesystemCases.refs) + '\nSUMAFILE_FILESYSTEM_VERIFIED refs';
+  assert.equal(virtualDiskResults(log + '-dev-drive', 'refs', true).devDrive, true);
+  assert.throws(() => virtualDiskResults(log + '-dev-drive', 'refs'), /expected completion/);
+  assert.throws(() => virtualDiskResults(log, 'refs', true), /expected completion/);
 });
 
 test('filesystem selection runs only the requested local volumes', { skip: !windows }, async () => {
@@ -398,7 +404,8 @@ test('filesystem selection runs only the requested local volumes', { skip: !wind
         assert.deepEqual(args, ['-FileSystem', fs, '-Letter', 'S', ...extra]);
         assert.equal(env.SUMAFILE_CRASH_SWEEPS, String(options.sweeps));
         ran.push(fs);
-        return rustLog(filesystemCases[fs]) + '\nSUMAFILE_FILESYSTEM_VERIFIED ' + fs;
+        const mode = extra.length ? 'refs-dev-drive' : fs;
+        return rustLog(filesystemCases[fs]) + '\nSUMAFILE_FILESYSTEM_VERIFIED ' + mode;
       },
     });
     assert.deepEqual(ran, selected === 'all' ? ['ntfs', 'fat32', 'exfat', 'refs'] : [selected]);
@@ -411,6 +418,54 @@ test('Dev Drive formatting requires a ReFS target and an explicit boolean', () =
   assert.throws(() => parse([...args, 'exfat'], {}), /requires ReFS/);
   assert.throws(() => parse(['--modules', 'operations', '--refs-dev-drive'], {}), /requires ReFS/);
   assert.throws(() => settings({ modules: 'filesystem', 'refs-dev-drive': 'false' }), /must be boolean/);
+});
+
+test('physical tests require fresh explicit local selection and never replay a saved drive', () => {
+  const args = ['--modules', 'filesystem', '--filesystem', 'ntfs', '--media-drive'];
+  const { options } = parse([...args, 'f'], {});
+  assert.deepEqual(options.physical, { letter: 'F', ordinaryRefs: false });
+  for (const bad of ['', 'F:', 'F:\\', 'FF', '\\\\host\\share']) {
+    assert.throws(() => parse([...args, bad], {}), /single drive letter/);
+  }
+  assert.throws(() => parse([], { SF_VALIDATION_OPTIONS: JSON.stringify(options) }), /fresh command-line/);
+  assert.throws(() => parse([...args, 'F'], { GITHUB_ACTIONS: 'true' }), /explicit targets/);
+  assert.throws(() => parse([...args, 'F', '--refs-volume', 'F'], {}), /select one/);
+  assert.throws(() => parse(['--modules', 'filesystem', '--media-drive', 'F'], {}), /expected local/);
+  assert.throws(() => parse([...args.slice(0, 4), '--refs-volume', 'F'], {}), /requires ReFS/);
+  assert.throws(() => parse([...args, 'F', '--modules', 'filesystem,network'], {}), /only the filesystem/);
+});
+
+test('a VHD, another letter or incomplete transfer evidence cannot qualify physical media', () => {
+  const expected = { letter: 'F', ordinaryRefs: false };
+  const record = { Letter: 'F', FileSystem: 'ntfs', OrdinaryRefs: false, DriveType: 'Removable',
+    BusType: 'USB', DiskNumber: 5, PartitionNumber: 1 };
+  const log = rustLog(filesystemCases.refs);
+  const check = (changes, tests = log) => physicalMediaResults(
+    tests + '\nSUMAFILE_PHYSICAL_VERIFIED ' + JSON.stringify({ ...record, ...changes }), 'ntfs', expected,
+  );
+  assert.deepEqual(check({}).disk, record);
+  for (const fault of [{ Letter: 'G' }, { BusType: 'SATA' }, { FileSystem: 'exfat' }, { DiskNumber: -1 },
+    { PartitionNumber: 0 }, { OrdinaryRefs: true }, { DriveType: 'Network' }]) {
+    assert.throws(() => check(fault));
+  }
+  assert.throws(() => check({}, rustLog(filesystemCases.ntfs)), /no passing Rust test/);
+  assert.throws(() => check({}, log + '\nSUMAFILE_FILESYSTEM_VERIFIED refs'), /expected completion/);
+});
+
+test('physical ReFS runs only the preformatted test path', { skip: !windows }, async () => {
+  const { options } = parse(['--modules', 'filesystem', '--filesystem', 'refs', '--refs-volume', 'G'], {});
+  const disk = { Letter: 'G', FileSystem: 'refs', OrdinaryRefs: true, DriveType: 'Fixed',
+    BusType: 'NVMe', DiskNumber: 2, PartitionNumber: 1 };
+  const result = await filesystem({
+    options, dir: 'fixture',
+    test: (_name, run) => run(),
+    powershell: (script, args) => {
+      assert.equal(script, '../test-on-physical-media.ps1');
+      assert.deepEqual(args, ['-FileSystem', 'refs', '-Letter', 'G', '-OrdinaryRefs']);
+      return rustLog(filesystemCases.refs) + '\nSUMAFILE_PHYSICAL_VERIFIED ' + JSON.stringify(disk);
+    },
+  });
+  assert.deepEqual(result.disk, disk);
 });
 
 const goodSettings = {

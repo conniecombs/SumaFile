@@ -102,14 +102,28 @@ Use an NTFS temporary directory. The EFS checks require encryption support and c
 | --- | --- | --- |
 | `ntfs` | Local temporary directory | Verified copy, replacement and move, permissions, streams, junctions and encryption |
 | `fat32` and `exfat` | Separate 512 MiB images | Recovery when a rename can change identity, interrupted replacement, consent for metadata loss and refusal to expose encrypted data |
-| `refs` | 4 GiB image on hosts supporting ordinary ReFS formatting | Recovery with stable file identities, published revisions, stream handling and encryption policy |
+| `refs` | 64 GiB expandable image on hosts supporting ordinary ReFS formatting | Recovery with stable file identities, published revisions, stream handling and encryption policy |
 | `refs` with `--refs-dev-drive` | 64 GiB expandable ReFS image on Windows clients with Dev Drive formatting enabled | Same ReFS checks using the host's existing Dev Drive configuration |
 
-On a Windows client that rejects ordinary ReFS formatting, explicitly add `--refs-dev-drive` to the `refs` or `all` command. It changes only the ReFS fixture. No host filter or Dev Drive settings are changed. For a direct run use `.\scripts\test-on-filesystem.ps1 -FileSystem refs -DevDrive`. An unavailable format fails the run.
+On a Windows client that rejects ordinary ReFS formatting, explicitly add `--refs-dev-drive` to the `refs` or `all` command to test a Dev Drive separately. This changes only the ReFS fixture. The runner leaves host filter and Dev Drive settings alone. For a direct run use `.\scripts\test-on-filesystem.ps1 -FileSystem refs -DevDrive`. An unavailable format fails the run.
 
-Each virtual disk runs the recovery, crash and transfer suites. The runner checks the image's partition, the assigned volume ID, format and label before and after the tests. Native tests also read the destination filesystem through an open directory handle. The report requires named passing cases and one matching `SUMAFILE_FILESYSTEM_VERIFIED` line after cleanup. If cleanup cannot establish ownership, inspect the reported path and attachment before retrying.
+Each virtual disk runs the recovery, crash and transfer suites. The runner checks the image's partition, the assigned volume ID, format and label before and after the tests. Native tests also read the destination filesystem through an open directory handle. ReFS checks query the format-time Dev Drive flag with `FSCTL_QUERY_PERSISTENT_VOLUME_STATE`. An unknown or mismatched mode fails qualification. The report requires named passing cases and one matching `SUMAFILE_FILESYSTEM_VERIFIED` line after cleanup. The `refs-dev-drive` result cannot satisfy an ordinary `refs` request. If cleanup cannot establish ownership, inspect the reported path and attachment before retrying.
 
-These runs exercise the ordinary transfer engine. They leave the isolated pilot's fixed NTFS requirement in place. Record removable media, hardware interruption, physical power loss, network behavior and ReFS block cloning separately.
+### Test an existing physical drive
+
+Use an already formatted test device with at least 256 MiB free, a local NTFS temporary directory on a different volume, and the filesystem module alone. Check the current letter before every run. The examples assume an NTFS USB stick on F and an ordinary ReFS data disk on G. Change both the letter and expected format to match the device. Append `--plan` to preview without opening the device.
+
+```powershell
+npm run validate:transfers -- --modules filesystem --filesystem ntfs --media-drive F
+npm run validate:transfers -- --modules filesystem --filesystem refs --refs-volume G
+```
+
+- `--media-drive` requires a USB, SD or MMC disk with a matching FAT32, exFAT, NTFS or ordinary ReFS partition. A cloud provider advertising removable storage cannot qualify by drive type alone.
+- `--refs-volume` accepts an existing fixed ordinary ReFS data volume on a local SATA, ATA, SAS, NVMe or USB disk. Use this when Windows can mount an existing ReFS volume but cannot format one. Both commands reject system disks, virtual disks, ambiguous mappings and mismatched filesystems.
+- The runner sets up a unique `SumaFile-MediaTest-…` directory under the selected volume GUID. It checks the disk, partition and volume again before running and before cleanup. It never formats or ejects the existing device. The native tests exercise verified moves in both directions, compare bytes and published identities, and observe verification before source retirement.
+- Keep the device connected until the report is complete. Flash media can be slow during repeated crash recovery. Cleanup requests deletion of the pinned folder only when empty. On failure, inspect the reported path on the original device before retrying. A saved report cannot reselect a physical drive. Run the command again with a freshly checked letter.
+
+These runs exercise the ordinary transfer engine. They leave the isolated pilot's fixed NTFS requirement in place. Record physical disconnects, power loss, network behavior and ReFS block cloning separately.
 
 ### Controls
 

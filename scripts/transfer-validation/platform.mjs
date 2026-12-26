@@ -1,43 +1,9 @@
 import assert from 'node:assert/strict';
-import { cpSync, existsSync, mkdirSync, readFileSync, statSync } from 'node:fs';
+import { cpSync, mkdirSync, readFileSync, statSync } from 'node:fs';
 import { join } from 'node:path';
-import { randomUUID } from 'node:crypto';
 import { checkoutPlugins } from '../lib/plugin-inputs.mjs';
 import { root, windows } from './engine.mjs';
-import { virtualFilesystems } from './options.mjs';
-
-// Keep running the complete groups. A passing sibling cannot stand in for
-// any of these filesystem checks, even if their names share a prefix.
-const verifiedTransfer = 'progress::fidelity::on_the_test_drive::verified_copy_replace_and_move_keep_bytes_and_attributes';
-const fatDownload = 'progress::fidelity::a_download_needs_consent_on_a_drive_without_streams_or_eas';
-const virtualCases = [
-  'journal::tests::renumbered_recovery::replacement_records_use_the_test_volumes_native_layout',
-  'progress::crash::a_replace_without_a_record_leaves_no_backup_name_at_any_point',
-  'interrupted::tests::an_unresolved_replacement_blocks_replay_of_the_crashed_move',
-  'open_list::tests::the_first_line_names_the_task_and_is_on_disk_at_once',
-  'progress::fidelity::on_the_test_drive::a_folder_with_a_stream_goes_whole_to_the_drive',
-  'progress::fidelity::on_the_test_drive::encrypted_files_go_encrypted_or_fail_one_by_one',
-  verifiedTransfer,
-];
-// Only FAT-family destinations must exercise the no-streams/no-EAs paths.
-const fatCases = [
-  ...virtualCases,
-  'file_ops::metadata_preserve::tests::fat_metadata::an_ea_and_a_stream_copied_to_a_drive_without_streams_or_eas',
-  fatDownload,
-];
-export const filesystemCases = {
-  ntfs: [
-    verifiedTransfer,
-    'progress::fidelity::a_copied_or_moved_download_keeps_its_mark_and_its_other_streams',
-    'progress::fidelity::a_new_copy_inherits_destination_permissions_and_a_rename_keeps_explicit_permissions',
-    'progress::fidelity::links::a_copied_folder_keeps_its_junction_as_a_junction',
-    'progress::fidelity::efs::an_encrypted_file_copied_into_a_plain_folder_is_encrypted_there',
-  ],
-  fat32: fatCases,
-  exfat: fatCases,
-  refs: virtualCases,
-};
-const exactCases = new Set(Object.values(filesystemCases).flat());
+import { share } from './filesystem.mjs';
 
 // Hardware runners can substitute a measurement adapter without controlling
 // expected hashes, cleanup, trial order or regression thresholds.
@@ -56,94 +22,6 @@ export function measureWindows(c, { side, source, destination, existing, db }) {
     SUMAFILE_PAIR_CONCURRENCY: undefined,
   };
   return JSON.parse(c.powershell('measure.ps1', ['-Program', c[side]], env));
-}
-
-export function rustResults(text, filters = []) {
-  const runs = [...text.matchAll(/test result: ok\. (\d+) passed; (\d+) failed; (\d+) ignored/g)];
-  const sum = i => runs.reduce((total, r) => total + Number(r[i]), 0);
-  assert(sum(1) > 0 && sum(2) === 0 && !/test result: FAILED/.test(text), 'missing or failed Rust tests');
-  const names = [...text.matchAll(/^test (.+) \.\.\. ok\s*$/gm)].map(m => m[1]);
-  for (const filter of filters)
-    assert(
-      exactCases.has(filter) ? names.includes(filter) : names.some(n => n.includes(filter)),
-      'no passing Rust test matched ' + filter,
-    );
-  if (filters.some(filter => exactCases.has(filter)))
-    assert.equal(names.length, sum(1), 'filesystem test names and Rust pass counts disagree');
-  return { passed: sum(1), ignored: sum(3), ...(filters.length ? { names } : {}) };
-}
-
-function share(c) {
-  return c.test('Windows loopback SMB and server-side copy', () => {
-    assert(windows, 'SMB validation requires Windows');
-    const name = 'sf-' + randomUUID();
-    const log = c.powershell('../test-on-smb-share.ps1', ['-Name', name], { TMP: c.dir, TEMP: c.dir });
-    assert(!existsSync(join(c.dir, name)), 'test share was not cleaned up');
-    assert.doesNotMatch(log, /share could not be taken away/i);
-    assert.match(log, /on_a_real_share|a_real_server/);
-    return rustResults(log);
-  });
-}
-
-// Enumerate the assigned letters without opening other volumes or network mappings.
-function assignedDrives(c) {
-  return c.command('pwsh', ['-NoProfile', '-Command', '[Environment]::GetLogicalDrives()'])
-    .trim().toUpperCase().split(/\r?\n/);
-}
-
-export function virtualDiskResults(log, fs) {
-  assert(virtualFilesystems.includes(fs), 'unknown virtual filesystem');
-  assert.doesNotMatch(log, /test disk could not be detached/i);
-  // The script prints this only after verifying the mounted filesystem, running
-  // the tests and detaching the owned disk. FAT32 and exFAT share test names.
-  const lines = log.trimEnd().split(/\r?\n/);
-  const markers = lines.filter(line => line.startsWith('SUMAFILE_FILESYSTEM_VERIFIED '));
-  assert.deepEqual(markers, ['SUMAFILE_FILESYSTEM_VERIFIED ' + fs], 'expected completion for ' + fs);
-  assert.equal(lines.at(-1), markers[0], 'expected completion after cleanup');
-  return { filesystem: fs, ...rustResults(log, filesystemCases[fs]) };
-}
-
-export async function filesystem(c) {
-  assert(windows, 'filesystem validation requires Windows');
-  const selected = c.options.filesystem;
-  if (selected === 'smb') return share(c);
-  if (selected === 'ntfs' || selected === 'all') {
-    await c.test('confirm NTFS test volume', () => {
-      const fs = c
-        .command('pwsh', [
-          '-NoProfile',
-          '-Command',
-          '[IO.DriveInfo]::new([IO.Path]::GetPathRoot([IO.Path]::GetTempPath())).DriveFormat',
-        ])
-        .trim();
-      assert.equal(fs, 'NTFS');
-      return { filesystem: fs };
-    });
-    await c.service(
-      'NTFS fidelity, junctions, permissions, EFS and streams',
-      ['progress::fidelity::', ...filesystemCases.ntfs],
-      { SUMAFILE_EFS: 'required' },
-      [fatDownload, 'progress::fidelity::links::on_a_real_share_a_junction_fails_its_item_and_the_rest_is_copied'],
-    );
-  }
-  for (const fs of virtualFilesystems)
-    if (selected === 'all' || selected === fs) {
-      await c.test(fs + ' VHD recovery and fidelity', () => {
-        const occupied = assignedDrives(c);
-        const letter = [...'TSRQPONMLKJIHGFED'].find(l => !occupied.includes(l + ':\\'));
-        assert(letter, 'no unused drive letter for the validation VHD');
-        const args = ['-FileSystem', fs, '-Letter', letter];
-        if (fs === 'refs' && c.options['refs-dev-drive']) args.push('-DevDrive');
-        const log = c.powershell('../test-on-filesystem.ps1', args, {
-          SUMAFILE_CRASH_SWEEPS: String(c.options.sweeps),
-          SUMAFILE_SMB_SHARE: undefined,
-          SIMPLEFILE_APP_DATA_DIR: c.dir,
-          SIMPLEFILE_METADATA_DB: join(c.dir, 'backend.db'),
-        });
-        assert(!assignedDrives(c).includes(letter + ':\\'), 'test volume is still attached');
-        return virtualDiskResults(log, fs);
-      });
-    }
 }
 
 export async function network(c) {

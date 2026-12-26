@@ -150,6 +150,7 @@ to the path that ran.
 | Cross-volume or retried move | Verify content and metadata, interrupt between publication and source removal, and try changing the source while preserving length and modification time. |
 | FAT32 and exFAT | Check identity changes on rename and content comparisons before source removal. Include crash recovery. |
 | ReFS | Check stable identity across a same-volume move, the identity in the published revision, stream handling and replacement recovery. Record [ordinary ReFS and Dev Drive](TRANSFER_VALIDATION.md#qualify-local-filesystems) separately. Measure block cloning independently. |
+| Removable media | [Select an existing physical drive](TRANSFER_VALIDATION.md#test-an-existing-physical-drive) and check the USB, SD or MMC bus in the result. Record the filesystem and verify both directions of the move. Test disconnect and remount separately. |
 | Junctions and other links | Check the reparse type and target, including dangling targets. Exclude mounted volumes from traversal. |
 | SMB offload | Separate same-share and cross-share trials. Record transport settings, confirmed server bytes and behavior after a refused request. |
 | Replacement | Test recycling refusal, a competing destination name, recovery of the original and Undo eligibility. |

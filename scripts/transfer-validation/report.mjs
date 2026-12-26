@@ -229,7 +229,10 @@ export function writeReport(dir, r, history = []) {
       schema,
       sha: r.sha,
       options: { ...r.options, baseline: baseline ?? r.options.baseline },
-      command: 'npm run validate:transfers -- --replay FailureReproduction.json' + (r.workingTree ? ' --working-tree' : ''),
+      command: r.options.physical
+        ? null
+        : 'npm run validate:transfers -- --replay FailureReproduction.json' + (r.workingTree ? ' --working-tree' : ''),
+      ...(r.options.physical && { notice: 'Select the physical test device again after verifying its identity.' }),
       workingTree: r.workingTree,
       failures,
     }),

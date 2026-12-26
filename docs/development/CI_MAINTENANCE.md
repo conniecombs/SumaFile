@@ -92,6 +92,8 @@ second time. A disk that cannot be made and a failing test both fail the step; t
 outcome is also in the run summary. The script needs an administrator, which the runners are, and can be run on a
 PC the same way. The separate [transfer validation filesystem module](TRANSFER_VALIDATION.md#qualify-local-filesystems)
 also tests ReFS. Its ReFS selection omits the FAT-specific tests for drives without streams or extended attributes.
+Both runners use `scripts/lib/filesystem-suite.ps1`. Cross-volume tests move a file out and back and
+check the order of verification and source removal. Physical media selection is local and opt-in.
 
 The branch protection baseline in `.github/branch-protection.json` requires
 the `CI required` check on an up-to-date branch.
