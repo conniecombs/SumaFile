@@ -1,5 +1,9 @@
 # Update candidate checklist
 
+Start with the [offline historical upgrade matrix](HISTORICAL_UPGRADES.md)
+for both Setup and MSI. Keep source rehearsals, original package results
+and preparation records separate.
+
 Use one record per source build, candidate, installation type and test environment.
 This checklist records evidence for review. Publishing follows the
 [release process](../../.github/RELEASE.md).

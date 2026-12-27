@@ -1,0 +1,101 @@
+# Historical installer upgrades in Windows Sandbox
+
+Use this [PowerShell 7.2+ runner](../../scripts/test-historical-upgrade.ps1)
+on a local Windows x64 machine. Preparation and verification only read the
+packages. Each installer runs inside a new, offline Windows Sandbox. Keep
+the host installation and the normal user profile out of the test.
+
+## Inputs and provenance
+
+Test 0.8.0 and 0.8.5 directly to 0.8.6. Use one pair of the same format per
+run. Record the source revision or release, file sizes, trusted SHA-256
+digests, Windows build and tools alongside the run. A checksum computed
+from an unverified download cannot establish its origin.
+
+- **Rebuilt** is the default. Use it whenever either file is a source
+  rebuild. A successful rehearsal leaves the published-package row open.
+- **Published** is an operator-supplied label. Use it only for original
+  packages after verifying provenance, signatures and release checksums.
+  The runner checks identities and bytes. It cannot certify a publisher.
+
+To reproduce the source rehearsal, export each revision into its own
+empty local scratch directory with `git archive` and extract it there.
+Use the following local history.
+
+| Version | Source |
+| --- | --- |
+| 0.8.0 | `67258eb6952835a05d06a7dab4300c774bc4fed9` |
+| 0.8.5 | `v0.8.5` at `95d9842566813539c6f9f607a8bd455fdcd8058c` |
+| 0.8.6 | `2de456ea22d28d9271d520b5f3254c2781ae4f57` |
+
+Use a short workspace path. Build offline with installed NSIS and WiX,
+a populated Cargo cache, `CARGO_NET_OFFLINE=true`, `CARGO_TARGET_DIR` set
+to each export's own `target`, local NuGet sources only, auditing disabled
+for the disconnected restore and no signing keys. The older revisions
+build plugins from the source tree. For 0.8.6, put both digest-named
+archives in `target\plugin-archives` and [verify the pins offline](README.md#verify-plugin-archives-offline)
+first. Keep network access disabled during the build. Stop on missing
+dependencies. Run the following in each exported tree.
+
+```powershell
+cargo metadata --locked --offline --format-version 1 --filter-platform x86_64-pc-windows-msvc > $null
+if ($LASTEXITCODE) { throw 'Incomplete local Cargo inputs' }
+& .\scripts\build-winui-release.ps1 -SkipChecks -SkipSmoke -RequireInstaller
+Get-FileHash .\dist\winui\SumaFile_* -Algorithm SHA256
+```
+
+Record fresh hashes for every build. Product and component GUIDs can
+change on rebuild. The skipped checks still apply to release candidates.
+
+## Prepare and run
+
+Use the current repository for these commands. Supply an existing local
+fixed-drive folder and absolute package paths. Keep the preparation
+record outside both mapped directories.
+
+```powershell
+$runner = '.\scripts\test-historical-upgrade.ps1'
+$params = @{
+    WorkRoot = $scratch
+    PreviousInstaller = $oldPath
+    PreviousSha256 = $oldDigest
+    CandidateInstaller = $newPath
+    CandidateSha256 = $newDigest
+    Source = 'Rebuilt'
+}
+$run = & $runner @params
+$run | ConvertTo-Json | Set-Content -LiteralPath "$($run.CheckRun)\prepared.json"
+$check = @{ CheckRun = $run.CheckRun; PlanSha256 = $run.PlanSha256 }
+& $runner @check -VerifyInputsOnly
+Get-ChildItem -LiteralPath $run.CheckRun -Filter '*.wsb'
+```
+
+`Prepared` means that the inputs are ready. Run the preflight again if
+the files have been stored or moved. A changed path, digest, script or
+Sandbox configuration requires a fresh run. Save work on volatile storage
+before restarting Windows. Regenerate missing packages and plans.
+
+1. Confirm Windows Sandbox is available. If the feature requires a restart
+   or client download, leave the run blocked until the environment is ready.
+2. Open one generated `.wsb` at a time. It maps just `inputs` read-only
+   and `results\<case>` writable. Networking, clipboard, printer, camera,
+   microphone and virtual GPU are disabled. The guest checks its identity,
+   network state, inputs and existing installations before proceeding.
+3. Wait for `results\<case>\result.json`, then close and discard the guest.
+   If there is no result within ten minutes, capture any error, discard the
+   guest and investigate. Never run the guest script or installer directly
+   on the host. Use a new run after a failure.
+4. After every case for that pair, run `& $runner @check`. Retain the plan,
+   digests, transcripts, per-case JSON and MSI logs. Review failures and
+   redact paths before sharing. Treat incomplete output as blocked.
+
+| Package | Cases per predecessor | Checks |
+| --- | --- | --- |
+| Setup | Default and custom paths, each with registry selection and explicit `/D=` | Version, installer owner, shortcuts, core files, bundled manifests, optional plugin exclusion, user plugin data, approvals and roaming settings. Verify removal and surviving settings. |
+| MSI | Default path and selection, custom path with a mixed selection | Product and upgrade codes, administrative images, install, missing-file repair, upgrade with no path or feature overrides, downgrade refusal, removal and seven installer logs. Check the sixth feature stays absent. |
+
+The four pairs produce twelve independent cases. These tests exercise
+silent installer commands. Explicit `/D=` covers the argument passed to
+Setup. The signed in-app handoff, running desktop, shared-profile writers,
+collisions, rollback and full [release checklist](UPDATE_CANDIDATE_CHECKLIST.md)
+still require separate evidence.

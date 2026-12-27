@@ -716,6 +716,7 @@ Run these from the repository root.
 | `npm run smoke:winui-msi` | MSI extraction and launch smoke |
 | `npm run smoke:winui-msi-lifecycle` | Install, launch, repair, upgrade, reject a downgrade, uninstall and reinstall a test MSI. Add `-- -InstallerOnly -FeatureProfile Matrix -KeepEvidence` for [four plugin selections without launching the desktop](development/MANAGED_UPDATE_PILOT.md#windows-installer-and-portable-release-checks) |
 | `npm run smoke:winui-installer` | NSIS install, launch and uninstall smoke |
+| `npm run check:historical-upgrade -- …` | [Prepare or verify offline Windows Sandbox upgrade cases](development/HISTORICAL_UPGRADES.md) for local Setup and MSI pairs |
 | `npm run smoke:winui-upgrade` | Previous release to local installer upgrade smoke |
 | `npm run smoke:winui-upgrade-from-ref` | Upgrade smoke from a specific Git ref |
 | `npm run release:prepare -- VERSION` | Preview a coordinated version change. Add `--write` to apply it. |

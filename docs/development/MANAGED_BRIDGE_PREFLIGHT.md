@@ -1,5 +1,9 @@
 # G8 preflight for a per-user NSIS installation
 
+Use the [offline Sandbox procedure](HISTORICAL_UPGRADES.md) for direct
+Setup command lines and MSI ownership. Record source rebuilds separately
+and pair accepted installer results with the in-app checks below.
+
 **Keep the release bridge disabled.** G0 §§7–8 require proof of ownership,
 safe exit and recovery before replacing a legacy installation. The
 [managed fixture](../../tools/SumaFile.PilotTests/ManagedInstallationTests.cs#L10-L49)

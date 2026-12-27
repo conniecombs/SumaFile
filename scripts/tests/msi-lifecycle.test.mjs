@@ -59,6 +59,35 @@ test('MSI maintenance needs one matching product, remembered folder and test roo
   `);
 });
 
+test('MSI inventory accepts five historical features without weakening current feature checks', windows, t => {
+  check(t, String.raw`
+    $legacy = @('SevenZip','Remote','Git','TextInspector','FileMix')
+    $registered = @{
+      MainFeature = 3; SevenZip = 3; Remote = 2; Git = 2
+      TextInspector = 2; FileMix = 2; IntelligentAutoTagger = -1
+    }
+    function Get-MsiFeatureStates($ProductCode, $Features) { $registered }
+    foreach ($root in 'payload','installed') {
+      $plugins = "$work\$root\plugins"
+      New-Item -ItemType Directory -Path "$plugins\.sumafile-setup", "$plugins\com.sumafile.sevenzip" -Force | Out-Null
+      Set-Content -LiteralPath "$plugins\bundled.json", "$plugins\.sumafile-setup\bundled.json" -Value '[]'
+      Set-Content -LiteralPath "$plugins\com.sumafile.sevenzip\plugin.json" -Value '{}'
+    }
+    $case = @{
+      ProductCode = 'old'; InstallDir = "$work\installed"; PayloadDir = "$work\payload"
+      SetupPluginsDir = "$work\payload\plugins\.sumafile-setup"; SelectedFeatures = @('SevenZip')
+    }
+    Assert-MsiFeatureSelection @case -AvailableFeatures $legacy
+    Expect-Rejection { Assert-MsiFeatureSelection @case } 'IntelligentAutoTagger has state -1'
+    Expect-Rejection { Assert-MsiFeatureSelection @case -AvailableFeatures ($legacy + 'Other') } 'Invalid MSI feature inventory'
+    Expect-Rejection { Assert-MsiFeatureSelection @case -AvailableFeatures ($legacy + 'Git') } 'Invalid MSI feature inventory'
+    $case.SelectedFeatures = @('IntelligentAutoTagger')
+    Expect-Rejection { Assert-MsiFeatureSelection @case -AvailableFeatures $legacy } 'Unknown optional MSI feature'
+    $case.SelectedFeatures = @('SevenZip','FileMix')
+    Expect-Rejection { Assert-MsiFeatureSelection @case -AvailableFeatures $legacy } 'FileMix has state 2'
+  `);
+});
+
 test('MSI test harvest isolates both inputs and rejects shared component identities', windows, t => {
   check(t, String.raw`
     New-Item -ItemType Directory -Path "$work\setup-plugins" | Out-Null

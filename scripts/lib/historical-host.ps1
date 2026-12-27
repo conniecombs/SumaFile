@@ -1,0 +1,96 @@
+#requires -Version 7.2
+# Host side only. Read package metadata without registering, extracting or
+# invoking either product. The guest writes exclusively to one case folder.
+function Assert-HistoricalDirectory([string]$Path) {
+    if ($Path -notmatch '^[A-Za-z]:\\[^:]+$' -or [IO.Path]::GetFullPath($Path) -cne $Path -or
+        [IO.DriveInfo]::new($Path.Substring(0,3)).DriveType -ne 'Fixed') {
+        throw "Expected an absolute local fixed-drive path: $Path"
+    }
+    # Walk from the drive root so a junction cannot redirect later probes.
+    $current = $Path.Substring(0,3)
+    foreach ($part in $Path.Substring(3).TrimEnd('\').Split('\')) {
+        $current = [IO.Path]::Combine($current, $part)
+        $dir = [IO.DirectoryInfo]::new($current)
+        if (!$dir.Exists -or $dir.Attributes -band [IO.FileAttributes]::ReparsePoint) {
+            throw "Missing or linked directory: $current"
+        }
+    }
+}
+
+function Get-HistoricalPackage([string]$Path, [string]$Sha256, [string]$Role) {
+    if ($Path -notmatch '^[A-Za-z]:\\[^:]+\.(msi|exe)$' -or [IO.Path]::GetFullPath($Path) -cne $Path) {
+        throw "Expected a local MSI or Setup file: $Path"
+    }
+    Assert-HistoricalDirectory ([IO.Path]::GetDirectoryName($Path))
+    Assert-HistoricalDigest $Path $Sha256
+    $extension = [IO.Path]::GetExtension($Path).ToLowerInvariant()
+    $identity = Get-HistoricalIdentity $Path
+    [pscustomobject]@{
+        File = $Role + $extension; Version = $identity.Version; ProductCode = $identity.ProductCode; Sha256 = $Sha256.ToLowerInvariant()
+    }
+}
+
+function New-HistoricalSandboxXml([string]$Run, [string]$Case, [string]$PlanSha256) {
+    $inputs = [Security.SecurityElement]::Escape((Join-Path $Run inputs))
+    $results = [Security.SecurityElement]::Escape((Join-Path $Run "results\$Case"))
+    $entryHash = Get-HistoricalDigest "$Run\inputs\lib\historical-guest.ps1"
+    $command = '$ErrorActionPreference = ''Stop''; $entry = ''C:\SumaIn\lib\historical-guest.ps1''; ' +
+        'if ((Get-FileHash -LiteralPath $entry).Hash -ne ''' + $entryHash + ''') { throw ''Changed guest script'' }; ' +
+        '& $entry -Case ' + $Case + ' -PlanSha256 ' + $PlanSha256
+    $encoded = [Security.SecurityElement]::Escape($command)
+    @"
+<Configuration>
+  <Networking>Disable</Networking>
+  <ClipboardRedirection>Disable</ClipboardRedirection>
+  <PrinterRedirection>Disable</PrinterRedirection>
+  <AudioInput>Disable</AudioInput>
+  <VideoInput>Disable</VideoInput>
+  <vGPU>Disable</vGPU>
+  <MappedFolders>
+    <MappedFolder><HostFolder>$inputs</HostFolder><SandboxFolder>C:\SumaIn</SandboxFolder><ReadOnly>true</ReadOnly></MappedFolder>
+    <MappedFolder><HostFolder>$results</HostFolder><SandboxFolder>C:\SumaOut</SandboxFolder><ReadOnly>false</ReadOnly></MappedFolder>
+  </MappedFolders>
+  <LogonCommand>
+    <Command>powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command "$encoded"</Command>
+  </LogonCommand>
+</Configuration>
+"@
+}
+
+function Read-HistoricalResult([string]$Folder, $Plan, [string]$Case, [string]$PlanSha256) {
+    Assert-HistoricalDirectory $Folder
+    $expected = @(Get-HistoricalEvidence $Plan.Kind $Case)
+    $proof = Join-Path $Folder 'result.json'
+    if (!(Test-Path -LiteralPath $proof)) { throw "Missing sandbox result for $Case." }
+    $null = Get-HistoricalDigest $proof
+    $result = Get-Content -LiteralPath $proof -Raw | ConvertFrom-Json
+    if ($result.Status -cne 'Passed' -or $result.RunId -cne $Plan.Id -or
+        $result.Case -cne $Case -or $result.PlanSha256 -ne $PlanSha256 -or
+        !$result.Guest -or $result.Guest -eq $Plan.HostName) {
+        throw "Failed or mismatched sandbox result for $Case."
+    }
+    foreach ($name in $expected) {
+        Assert-HistoricalDigest (Join-Path $Folder $name) $result.Evidence.$name
+    }
+    $detail = Get-Content -LiteralPath (Join-Path $Folder $expected[0]) -Raw | ConvertFrom-Json
+    $location, $route = $Case.Split('-')
+    if ($detail.Status -cne 'Passed' -or $detail.Location -cne $location -or
+        $detail.FromVersion -cne $Plan.Previous.Version -or $detail.ToVersion -cne $Plan.Candidate.Version -or
+        $detail.PreviousSha256 -ne $Plan.Previous.Sha256 -or $detail.CandidateSha256 -ne $Plan.Candidate.Sha256 -or
+        $detail.CleanupVerified -isnot [bool] -or !$detail.CleanupVerified -or
+        $detail.Uninstalled -isnot [bool] -or !$detail.Uninstalled) {
+        throw "Incomplete upgrade or cleanup evidence for $Case."
+    }
+    if ($Plan.Kind -ceq 'MSI') {
+        if ($detail.UpgradeCode -ne $script:HistoricalUpgradeCode -or
+            $detail.PreviousProductCode -ne $Plan.Previous.ProductCode -or
+            $detail.CandidateProductCode -ne $Plan.Candidate.ProductCode -or
+            (Compare-Object @(Get-LifecycleFeatures $location) @($detail.SelectedFeatures) -CaseSensitive)) {
+            throw "Incorrect MSI products or features for $Case."
+        }
+    } elseif ($detail.Route -cne $route) { throw "Incorrect Setup route for $Case." }
+    [pscustomobject]@{
+        Source = $Plan.Source; Kind = $Plan.Kind; From = $detail.FromVersion; To = $detail.ToVersion
+        Case = $Case; Result = 'Passed'; Directory = $Folder
+    }
+}

@@ -50,9 +50,17 @@ function Assert-MsiFeatureSelection {
         [Parameter(Mandatory = $true)][string]$InstallDir,
         [Parameter(Mandatory = $true)][string]$PayloadDir,
         [AllowEmptyCollection()][ValidateNotNull()][string[]]$SelectedFeatures = @(Get-LifecycleFeatures 'Default'),
-        [string]$SetupPluginsDir = (Join-Path (Split-Path -Parent $PayloadDir) 'wix\setup-plugins')
+        [string]$SetupPluginsDir = (Join-Path (Split-Path -Parent $PayloadDir) 'wix\setup-plugins'),
+        [ValidateNotNullOrEmpty()][string[]]$AvailableFeatures = @(Get-LifecycleFeatures 'All')
     )
-    $optional = @(Get-LifecycleFeatures 'All')
+    # Query only features authored into this version. Older products have no
+    # IntelligentAutoTagger feature. Unknown or repeated names are not valid.
+    $optional = $AvailableFeatures
+    $known = @(Get-LifecycleFeatures 'All')
+    if (@($optional | Sort-Object -Unique).Count -ne $optional.Count -or
+        @($optional | Where-Object { $_ -cnotin $known }).Count) {
+        throw 'Invalid MSI feature inventory.'
+    }
     foreach ($name in $SelectedFeatures) {
         if ($optional -cnotcontains $name) { throw "Unknown optional MSI feature '$name'." }
     }
