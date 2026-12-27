@@ -11,7 +11,11 @@ namespace SimpleFile.Core;
 
 internal sealed record PilotInventoryEntry(string Component, string Path, long Length, string Sha256);
 internal sealed record PilotInventoryManifest(int Version, string Target, string InstallId, long Sequence,
-    long Expires, bool Held, PilotInventoryEntry[] Files);
+    long Expires, bool Held, PilotInventoryEntry[] Files,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string[]? DirectBases = null)
+{
+    internal bool Lists(PilotRelease prior) => DirectBases?.Contains(prior.ManifestHash()) == true;
+}
 
 // Offline trial fixture only. The trusted caller supplies its pinned public key,
 // durable sequence floor and component selection independently of the candidate.
@@ -107,15 +111,10 @@ internal sealed partial class PilotInventory : IDisposable
         Root = Path.Combine(generations, Digest);
         try
         {
-            // Pin each ancestor before touching its descendants. The trial
-            // must continue to resolve to this exact directory and file set.
-            foreach (var directory in Ancestors(installRoot)) _pins.Add(PinFolder(directory));
-            if (InstallIdentity(installRoot) != InstallId) throw Invalid();
-            if (source is not null) Directory.CreateDirectory(generations);
-            _pins.Add(PinFolder(generations));
+            _pins.Add(new GenerationPins(installRoot, InstallId, create: source is not null));
             if (source is not null)
             {
-                using var prior = OpenPredecessor(predecessor, pinnedKey, previousSequence);
+                using var prior = OpenPredecessor(installRoot, predecessor, pinnedKey, previousSequence, manifest);
                 if (request is not null)
                     StagePackages(request, source, generations, selected, prior, pinnedKey);
                 else
@@ -140,9 +139,35 @@ internal sealed partial class PilotInventory : IDisposable
     private static PilotInventoryManifest Authenticate(
         byte[] bytes, byte[] signature, byte[] pinnedKey, string installId, long floor)
     {
+        var manifest = ReadSignedManifest(bytes, signature, pinnedKey);
+        if (manifest.InstallId != installId || manifest.Sequence <= floor) throw Invalid();
+        return manifest;
+    }
+
+    // A packager verifies the selected bytes before comparing installation
+    // identities. An installer must additionally enforce its own ID and floor.
+    internal static (PilotInventoryManifest Manifest, PilotInventoryEntry[] Files) VerifyReleaseMetadata(
+        PilotRelease release, byte[] publisher)
+    {
+        var manifest = ReadSignedManifest(release.Manifest, release.Signature, publisher);
+        if (release.Sequence != manifest.Sequence ||
+            release.Digest != ComputeDigest(release.IncludeData, release.Manifest)) throw Invalid();
+        return (manifest, SelectFiles(manifest, release.IncludeData));
+    }
+
+    private static PilotInventoryManifest ReadSignedManifest(byte[] bytes, byte[] signature, byte[] pinnedKey)
+    {
         var manifest = Verify<PilotInventoryManifest>(bytes, signature, pinnedKey);
-        if (manifest.Version != 1 || manifest.Target != Target || manifest.InstallId != installId ||
-            manifest.Sequence <= floor || manifest.Expires <= DateTimeOffset.UtcNow.ToUnixTimeSeconds()) throw Invalid();
+        if (manifest.Target != Target || !IsDigest(manifest.InstallId) ||
+            manifest.Sequence < 1 || manifest.Expires <= DateTimeOffset.UtcNow.ToUnixTimeSeconds()) throw Invalid();
+        // V1 has no feed reuse policy. V2 names up to three exact signed
+        // predecessor manifests, independent of local optional components.
+        if (manifest.Version == 2)
+        {
+            if (manifest.DirectBases is not { Length: >= 1 and <= 3 } bases ||
+                !bases.All(IsDigest) || bases.Distinct(StringComparer.Ordinal).Count() != bases.Length) throw Invalid();
+        }
+        else if (manifest.Version != 1 || manifest.DirectBases is not null) throw Invalid();
         CheckEntries(manifest.Files);
         return manifest;
     }
@@ -175,11 +200,19 @@ internal sealed partial class PilotInventory : IDisposable
         }
     }
 
-    private PilotInventory? OpenPredecessor(PilotRelease? prior, byte[] pin, long floor)
+    private static bool IsDigest(string? hash) => hash is { Length: 64 } && hash.All(char.IsAsciiHexDigitLower);
+
+    private static PilotInventory? OpenPredecessor(string install, PilotRelease? prior, byte[] pin, long floor,
+        PilotInventoryManifest? target = null)
     {
         // A rollback can leave the selected generation below the sequence floor.
         if (prior is null || prior.Sequence <= 0 || prior.Sequence > floor) return null;
-        try { return prior.Snapshot().Verify(_install, pin, prior.Sequence - 1); }
+        try
+        {
+            prior = prior.Snapshot();
+            if (target?.DirectBases is not null && !target.Lists(prior)) return null;
+            return prior.Verify(install, pin, prior.Sequence - 1);
+        }
         catch (Exception error) when (error is IOException or InvalidDataException or UnauthorizedAccessException)
         {
             // Only failure to verify the base permits a retry with the full payload.
@@ -192,10 +225,7 @@ internal sealed partial class PilotInventory : IDisposable
     {
         CheckDirectory(source);
         if (SyncPaths.Under(source, generations)) throw Invalid();
-        // Record equality includes the exact path, component, length and hash.
-        // A prior generation can lend only the files it actually installed.
-        var reused = prior?._files.Where(f => selected.Contains(f.Entry))
-            .ToDictionary(f => f.Entry, f => f.File) ?? [];
+        var reused = ReusableFiles(prior, selected);
         var inputs = new Dictionary<PilotInventoryEntry, FileStream>();
         var directories = new Stack<IDisposable>();
         try
@@ -233,16 +263,7 @@ internal sealed partial class PilotInventory : IDisposable
             using var output = pending.Create(entry);
             using var decoded = !reused.ContainsKey(entry) ? reconstruct?.Invoke(entry) : null;
             var input = decoded ?? (reused.TryGetValue(entry, out var existing) ? existing : inputs[entry]);
-            input.Position = 0;
-            for (long remaining = entry.Length; remaining > 0;)
-            {
-                request?.Pace();
-                var count = input.Read(buffer, 0, (int)Math.Min(buffer.Length, remaining));
-                if (count == 0) throw Invalid();
-                output.Write(buffer, 0, count);
-                remaining -= count;
-            }
-            if (input.ReadByte() != -1) throw Invalid();
+            CopyWholeFile(input, output, entry.Length, buffer, request?.Token ?? default, request);
             output.Flush(flushToDisk: true);
         }
         pending.Publish(Root, request?.Token ?? default);
@@ -321,7 +342,7 @@ internal sealed partial class PilotInventory : IDisposable
         catch { file.Dispose(); throw; }
     }
 
-    private static string Fingerprint(FileStream file)
+    internal static string Fingerprint(FileStream file)
     {
         if (file.Length is < 0 or > MaxFile || !FileRevision.IsPlainInventoryFile(file.SafeFileHandle)) throw Invalid();
         file.Position = 0;

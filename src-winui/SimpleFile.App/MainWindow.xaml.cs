@@ -195,8 +195,6 @@ public sealed partial class MainWindow : Window
         _settingsHost.ManageIndex = (root, choose) => FindEverywhereAsync("", root, choose, showLocations: true);
         _settingsHost.UnfinishedTransfers = () => (_transfer?.ActiveCount ?? 0, _transfer?.QueuedCount ?? 0);
         _settingsHost.SaveBeforeUpdate = SaveBeforeUpdateAsync;
-        // As in OnClosed: the service, told nothing, keeps the large files it was copying when the setup ends it.
-        _settingsHost.UpdateInstallStarted = () => _workspace?.FileOps?.StopTransfersOnClose();
 
         if (_engineRoute is null) InstallClassicMenu();
         RootGrid.ActualThemeChanged += OnRootActualThemeChanged;
@@ -1385,7 +1383,7 @@ public sealed partial class MainWindow : Window
     }
 
     /// <summary>
-    /// What a close saves, saved before the in-app update: its setup ends this process without a close.
+    /// Save before launching Setup because it can end this process without a close event.
     /// </summary>
     private async Task SaveBeforeUpdateAsync()
     {

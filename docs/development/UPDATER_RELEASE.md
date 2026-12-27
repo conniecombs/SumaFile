@@ -138,8 +138,13 @@ request has a 60-second deadline and an installer download has 30 minutes.
 The installer limit also bounds the bytes held in memory for signature
 verification. The manifest writer enforces the same size limits.
 
-On failure the service attempts to remove the temporary installer.
+On failure before launch the service attempts to remove the temporary installer.
 Settings shows the error and switches its button to **Open download page**.
+
+After launch the service has no Setup exit result. Settings keeps further
+update actions disabled for that app session. If Setup refuses the upgrade
+and leaves SumaFile open, transfer cancellation and kept-file cleanup remain
+available. Wait for Setup to exit and restart SumaFile before retrying.
 
 Setup and Uninstall check the registered folder before and after closing
 processes. A first install needs an empty or missing local folder. A new

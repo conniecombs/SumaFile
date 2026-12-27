@@ -1,5 +1,3 @@
-using System.Security.Cryptography;
-
 namespace SimpleFile.Core;
 
 // Track the signed manifest independently of local component choice. A hold
@@ -7,7 +5,7 @@ namespace SimpleFile.Core;
 internal sealed record PilotFeedHead(long Sequence, string Digest, bool Held)
 {
     internal static PilotFeedHead From(PilotRelease release, bool held) =>
-        new(release.Sequence, Convert.ToHexStringLower(SHA256.HashData(release.Manifest)), held);
+        new(release.Sequence, release.ManifestHash(), held);
 
     internal void Require(PilotRelease release)
     {
@@ -22,7 +20,10 @@ internal sealed record PilotFeedHead(long Sequence, string Digest, bool Held)
     }
 }
 
-internal sealed record PilotFeedOffer(PilotRelease Release, PilotFeedHead Head);
+internal sealed record PilotFeedOffer(PilotRelease Release, PilotFeedHead Head)
+{
+    internal long MetadataBytes => Release.Manifest.Length + Release.Signature.Length;
+}
 
 internal sealed partial class PilotInstallation
 {
@@ -53,6 +54,10 @@ internal sealed partial class PilotInstallation
     }
 
     internal async Task<PilotRelease> StageFeedAsync(PilotGeneration build, PilotFeedTransport feed,
+        bool includeData, CancellationToken ct) =>
+        (await StageFeedWithReportAsync(build, feed, includeData, ct)).Release;
+
+    internal async Task<PilotFeedStage> StageFeedWithReportAsync(PilotGeneration build, PilotFeedTransport feed,
         bool includeData, CancellationToken ct)
     {
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(ct);
@@ -62,24 +67,27 @@ internal sealed partial class PilotInstallation
         var state = Read();
         if (!state.AllowsLaunch || state.Runtime != build.Digest)
             throw new InvalidOperationException("The managed installation is unavailable.");
-        using var current = state.Selected.Verify(_root, state.Publisher, state.Selected.Sequence - 1);
-        current.RequireReaders(state.Version);
+        using var current = PilotInventory.OpenFeedBase(_root, state);
+        current?.RequireReaders(state.Version);
         var offer = await ObserveAsync(state, feed, includeData, ct);
         state = state with { Feed = offer.Head };
+        var metadataBytes = offer.MetadataBytes;
 
         async Task RefreshAsync()
         {
             var latest = await ObserveAsync(state, feed, includeData, ct);
             latest.Head.Require(offer.Release);
+            metadataBytes += latest.MetadataBytes;
         }
 
-        await current.FetchAsync(state, offer.Release, feed, RefreshAsync, () => RequireUnchanged(state, Read()), ct);
+        var report = await PilotInventory.FetchAsync(_root, state, current, offer.Release, feed,
+            RefreshAsync, () => RequireUnchanged(state, Read()), ct);
         using var candidate = offer.Release.Verify(_root, state.Publisher, state.SequenceFloor);
         candidate.RequireReaders(state.Version);
-        current.Revalidate();
+        current?.Revalidate();
         RequireUnchanged(state, Read());
         ct.ThrowIfCancellationRequested();
-        return offer.Release;
+        return report with { MetadataBytes = metadataBytes };
     }
 
     internal async Task<PilotSelection> ActivateFeedAsync(PilotGeneration build, PilotFeedTransport feed,
@@ -114,36 +122,5 @@ internal sealed partial class PilotInventory
         var manifest = Authenticate(bytes, signature, state.Publisher, state.InstallId, state.SequenceFloor);
         var release = new PilotRelease(bytes, signature, includeData, ComputeDigest(includeData, bytes), manifest.Sequence);
         return new(release, PilotFeedHead.From(release, manifest.Held));
-    }
-
-    // The selected inventory pins the installation and generations directory.
-    internal async Task FetchAsync(PilotSelection state, PilotRelease release, PilotFeedTransport feed,
-        Func<Task> refresh, Action requireCurrent, CancellationToken ct)
-    {
-        release = release.Snapshot();
-        var manifest = Authenticate(release.Manifest, release.Signature, state.Publisher, InstallId, state.SequenceFloor);
-        var files = SelectFiles(manifest, release.IncludeData);
-        if (state.Feed != PilotFeedHead.From(release, false) || release.Sequence != manifest.Sequence ||
-            release.Digest != ComputeDigest(release.IncludeData, release.Manifest)) throw Invalid();
-        var generations = Path.Combine(_install, "generations");
-        var destination = Path.Combine(generations, release.Digest);
-        if (Directory.Exists(destination)) return; // Caller verifies even on cache hits.
-
-        using var pending = new PendingGeneration(generations, files);
-        foreach (var entry in files)
-        {
-            ct.ThrowIfCancellationRequested();
-            using var output = pending.Create(entry);
-            await feed.CopyPayloadAsync(entry, output, ct);
-            output.Flush(flushToDisk: true);
-        }
-        await refresh();
-        Revalidate();
-        using var writer = FileRevision.AcquirePilotTransitionLock(_install, "selection.lock");
-        pending.Publish(destination, ct, () =>
-        {
-            requireCurrent();
-            if (manifest.Expires <= DateTimeOffset.UtcNow.ToUnixTimeSeconds()) throw Invalid();
-        });
     }
 }

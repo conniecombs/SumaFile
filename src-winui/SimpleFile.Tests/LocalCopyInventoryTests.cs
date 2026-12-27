@@ -79,6 +79,22 @@ public sealed class LocalCopyInventoryTests : IDisposable
     }
 
     [Fact]
+    public void SignedDirectBasePolicyAlsoControlsLocalWholeFileReuse()
+    {
+        var prior = Predecessor(includeData: true);
+        var target = Describe() with { Version = 2, DirectBases = [prior.ManifestHash()] };
+        using var direct = Incremental(prior, target, Source);
+        Assert.Equal(target.Files.Sum(f => f.Length), direct.ReusedBytes);
+        Assert.Equal(0, direct.PayloadBytes);
+
+        var unlisted = target with { DirectBases = [new('0', 64)] };
+        using var full = Incremental(prior, unlisted, Source);
+        Assert.True(full.FellBack);
+        Assert.Equal(0, full.ReusedBytes);
+        Assert.Equal(target.Files.Sum(f => f.Length), full.PayloadBytes);
+    }
+
+    [Fact]
     public void FullDirectoryCanSupplyAnIncrementalWithoutReadingUnchangedFiles()
     {
         var prior = Predecessor(includeData: true);

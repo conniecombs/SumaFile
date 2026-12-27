@@ -239,10 +239,13 @@ pwsh -NoProfile -File .\scripts\test-engine-pilot.ps1 -WorkRoot (Join-Path $env:
 The [process tests](../../tools/SumaFile.PilotTests/BridgeTests.cs)
 run the compiled adapter with a final, unquoted `/D=` path containing a
 space. A disposable signature pins the executable through process exit.
-The supervisor verifies a separate signature covering the source tree,
-fixture registration, runtime, setup hash and target. A prior approval
-cannot authorize a copied directory, different plugin choices or new files.
-The coordinator holds exclusive access to the modeled legacy files.
+The adapter waits for normal exit of matching owners and refuses a timeout
+or relaunch. The production installer retains its legacy shutdown behavior.
+The supervisor verifies a separate signature covering the exact files and
+directories, raw registration, runtime, adapter and target. It rechecks
+pinned identities and contents at the switch. A byte-identical copy cannot
+replace an approved file. Version 2 of this test statement invalidates old
+pending approvals. Committed shortcut and registration records are unchanged.
 
 The test models registration and both shortcuts in the same protected
 selection record. They become visible together only after postcommit
@@ -257,12 +260,58 @@ activation rechecks the old installation before rollback. See the
 
 ## G9 whole-file delivery
 
+### Signed feed
+
+[StageFeedWithReportAsync](../../src-winui/SimpleFile.Core/PilotInventory.Feed.cs)
+uses the same protected offer and consent checks as full staging. A version
+1 manifest always downloads the selected files in full on a cache miss.
+Version 2 signs `DirectBases`, a list of one to three distinct lowercase
+SHA-256 digests of the exact prior manifest bytes. Signatures and the
+local component choice are outside this digest. Sequence gaps are allowed.
+An invalid list fails before recording the offer or requesting any object.
+
+The [worker](../../src-winui/SimpleFile.Core/PilotInventory.FeedDelivery.cs)
+uses only the selected, verified generation when its manifest is listed.
+It copies unchanged bytes from pinned handles into independent files and
+requests changed or newly selected objects by hash. An unselected sibling
+cannot supply bytes. Omitting a component leaves the old generation intact.
+Even a zero-payload update needs the final signed offer check.
+
+A missing, damaged or unlisted base uses full delivery. Corrupt or expired
+publisher evidence stops staging. Full delivery can prepare repair files
+without changing the selection. Consent and activation still require a
+verified predecessor. Failed object checks never authorize a second,
+less restrictive download.
+
+The [delivery tests](../../tools/SumaFile.PilotTests/ManagedFeedDeliveryTests.cs)
+compare three disposable signed baselines and optional component choices.
+The report counts verified payload and metadata response bytes during
+successful staging. It excludes HTTP framing and the separate consent-time
+refresh. Cache hits count one metadata read and no reused or downloaded
+payload. These measurements do not qualify historical release artifacts.
+
+With `-Delta`, the [measurement fixture](../../tools/SumaFile.PilotTests/ManagedFeedMeasurements.cs)
+records `feed-measurements.json` beside `pilot.trx`. Each comparison uses
+the same signed target twice, first with its selected baseline and then
+with both that baseline and the staged cache moved aside. The evidence
+runner requires all six combinations of baseline and component choice.
+It checks that the reduction in downloaded bytes equals the verified
+bytes reused. The samples also appear in `pilot-evidence.json` under
+`directFeed`.
+
+### Local staging
+
 `PilotInventory.StageIncremental` accepts a signed target and either a
 directory of changed files or the full payload. Only verified files from
 the selected predecessor with the same path, component, length and SHA-256
 can supply unchanged content. The worker copies bounded bytes from pinned
 handles into independent files, rechecks the result and publishes the
 complete generation via the existing staging path.
+
+Local staging and package creation also enforce a version 2 target's
+signed baseline list. Version 1 local fixtures retain their existing
+incremental mode. The package builder accepts a version 2 release as a
+later update's baseline.
 
 If the predecessor is missing or damaged, the worker requires a complete
 verified fallback. A corrupt changed payload fails staging. A full fallback
@@ -301,7 +350,7 @@ Release selection still requires comparison on verified distribution binaries.
   limit, below-normal process priority and a ten-second deadline. Each
   decoder accepts exactly one frame. A single staging lane in the
   coordinator yields between 64 KiB writes during observed transfer work.
-  The delta worker reads local packages. The full-generation feed does
+  The delta worker reads local packages. The managed feed does
   not deliver deltas or coordinate bandwidth across machines.
 * Invalid trust stops the transaction. A damaged or unsupported payload
   can try the signed whole replacement and then the signed full payload.
@@ -441,10 +490,26 @@ provenance, run the following with their directory paths.
 node scripts/measure-updater-inventories.mjs $baselineDirectory $candidateDirectory
 ```
 
+For G9, extract each verified prior release and the candidate into four
+separate local folders. Record the release versions, artifact hashes and
+selected components alongside the report. Use the same candidate selection
+for all three comparisons. Run again for each supported component selection.
+
+```powershell
+node scripts/measure-updater-inventories.mjs --direct $oldest $middle $newest $candidateDirectory
+```
+
+The format 2 report contains one candidate inventory. Each `direct` row
+uses only its own baseline in argument order. Its `wholeFile` bytes plus
+`identical` bytes must equal the candidate's `full` bytes. No intermediate
+update is assumed. Duplicate baseline inventories, overlapping folders or
+detected changes during the scan invalidate the entire comparison.
+The two-folder command retains the format 1 report.
+
 The [comparison](../../scripts/measure-updater-inventories.mjs) records
 per-file lengths and SHA-256, raw full fallback bytes, changed and added
 bytes, and unchanged bytes at the same exact path. It reports the time,
-CPU and process peak RSS of the scan. It never writes to either tree or
+CPU and process peak RSS of the scan. It never writes to the input trees or
 authorizes reuse. It does not authenticate packages, measure compressed
 downloads or benchmark a delta codec. A missing or unreadable base fails
 the comparison. For a runner smoke check use `trial-baseline` and

@@ -59,8 +59,6 @@ internal sealed partial class PilotInventory
         finally { PackageLane.Release(); }
     }
 
-    private static bool IsDigest(string? hash) => hash is { Length: 64 } && hash.All(char.IsAsciiHexDigitLower);
-
     private PilotBundle[] CheckPlans(BundleRequest request, byte[] key, PilotInventoryEntry[] selected)
     {
         var set = request.Bundles;
@@ -187,8 +185,7 @@ internal sealed partial class PilotInventory
     private void Assemble(PilotBundle plan, BundleRequest request, string directory, string generations,
         PilotInventoryEntry[] selected, PilotInventory? prior)
     {
-        var reused = plan.Base is null ? [] : prior!._files.Where(f => selected.Contains(f.Entry))
-            .ToDictionary(f => f.Entry, f => f.File);
+        var reused = ReusableFiles(plan.Base is null ? null : prior, selected);
         var changed = selected.Where(e => !reused.ContainsKey(e)).OrderBy(e => e.Path, StringComparer.Ordinal).ToArray();
         if (!changed.Select(e => e.Path).SequenceEqual(plan.Entries.Select(e => e.Path))) throw Invalid();
         using var body = OpenBody(directory, plan);

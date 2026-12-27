@@ -25,8 +25,10 @@ internal sealed class PilotBridge : IDisposable
     internal const string Executable = "SumaFile.PilotBridge.exe";
     internal const string Registration = "legacy-registration.json";
     internal const string Request = "bridge-request.json";
+    private sealed record SourceFile(string Path, string Revision, string Sha256);
     private readonly Stack<IDisposable> _pins = [];
-    private readonly Dictionary<string, string[]> _directories = new(StringComparer.Ordinal);
+    private readonly List<(string Path, string Revision, string[] Names)> _directories = [];
+    private readonly List<(FileStream File, SourceFile Evidence)> _files = [];
     internal byte[] Statement { get; }
     internal PilotManagedRegistration Projection { get; }
 
@@ -75,10 +77,8 @@ internal sealed class PilotBridge : IDisposable
         try
         {
             PinDirectory(parent);
-            PinDirectory(legacy);
-            var revision = FileRevision.Read(legacy).Split('.');
-            if (revision.Length != 6) throw Invalid();
             var registry = PinFile(Path.Combine(parent, Registration), 8192);
+            registry.Position = 0;
             var source = JsonSerializer.Deserialize<PilotLegacyRegistration>(registry, PilotInstallation.Strict);
             if (source is null || source.InstallLocation != legacy || source.MsiInstallDir is not null ||
                 source.DisplayVersion is not ("0.8.0" or "0.8.5") ||
@@ -88,15 +88,18 @@ internal sealed class PilotBridge : IDisposable
 
             var shortcut = Shortcut(build, install);
             Projection = new(source, shortcut, shortcut);
-            var setup = PinFile(Path.Combine(build.Root, Executable), 16 << 20, exclusive: false);
-            var entries = new List<PilotInventoryEntry>();
-            Visit(legacy, "", Files(source).ToArray(), entries);
+            PinFile(Path.Combine(build.Root, Executable), 16 << 20, exclusive: false);
+            Visit(legacy, Files(source).ToArray());
             Revalidate();
+            // A byte-identical replacement is still a different owner. Bind
+            // approval and crash recovery to the exact tree, registration and
+            // adapter that were pinned when the user approved the bridge.
             Statement = JsonSerializer.SerializeToUtf8Bytes(new
             {
-                Scope = "sumafile/test-nsis/v1", Install = identity, Target = target,
-                Runtime = build.Digest, Setup = Hash(setup), Folder = revision[0] + "." + revision[1],
-                Projection, Files = entries,
+                Scope = "sumafile/test-nsis/v2", Install = identity, Target = target,
+                Runtime = build.Digest, Projection,
+                Folders = _directories.Select(d => new { d.Path, d.Revision }),
+                Files = _files.Select(f => f.Evidence),
             }, PilotInstallation.Strict);
         }
         catch { Dispose(); throw; }
@@ -104,41 +107,40 @@ internal sealed class PilotBridge : IDisposable
 
     // Only constant, reviewed paths are ever opened. Even a valid signature
     // cannot opt an unknown plugin, foreign file or nested junction into scope.
-    private void Visit(string path, string prefix, string[] expected, List<PilotInventoryEntry> entries)
+    private void Visit(string path, string[] expected)
     {
+        var revision = PinDirectory(path);
         var groups = expected.GroupBy(s => s.Split('/')[0], StringComparer.Ordinal).OrderBy(g => g.Key,
             StringComparer.Ordinal).ToArray();
-        _directories.Add(path, groups.Select(g => g.Key).ToArray());
-        CheckNames(path, _directories[path]);
+        var names = groups.Select(g => g.Key).ToArray();
+        _directories.Add((path, revision, names));
+        CheckNames(path, names);
         foreach (var group in groups)
         {
             var child = Path.Combine(path, group.Key);
             if (group.First() == group.Key)
-            {
-                var file = PinFile(child, 64 << 20);
-                entries.Add(new("legacy", prefix + group.Key, file.Length, Hash(file)));
-            }
+                PinFile(child, PilotInventory.MaxFile);
             else
-            {
-                PinDirectory(child);
-                Visit(child, prefix + group.Key + "/", group.Select(s => s[(group.Key.Length + 1)..]).ToArray(), entries);
-            }
+                Visit(child, group.Select(s => s[(group.Key.Length + 1)..]).ToArray());
         }
     }
 
-    private void PinDirectory(string path) =>
-        _pins.Push(FileRevision.HoldFolder(path, FileRevision.Read(path)) ?? throw Invalid());
+    private string PinDirectory(string path)
+    {
+        var handle = FileRevision.HoldFolder(path, FileRevision.Read(path)) ?? throw Invalid();
+        _pins.Push(handle);
+        return FileRevision.RequireHeldName(handle, path);
+    }
 
     private FileStream PinFile(string path, long max, bool exclusive = true)
     {
         var file = exclusive ? FileRevision.OpenExclusivePilotFile(path) : FileRevision.OpenOrdinaryFile(path);
         _pins.Push(file);
-        if (!FileRevision.IsPlainInventoryFile(file.SafeFileHandle) || file.Length <= 0 || file.Length > max)
-            throw Invalid();
+        if (file.Length <= 0 || file.Length > max) throw Invalid();
+        var revision = FileRevision.RequireHeldName(file.SafeFileHandle, path);
+        _files.Add((file, new(path, revision, PilotInventory.Fingerprint(file))));
         return file;
     }
-
-    private static string Hash(FileStream file) => Convert.ToHexStringLower(SHA256.HashData(file));
 
     internal static PilotShortcut Shortcut(PilotGeneration build, string install) =>
         new(Path.Combine(build.Root, PilotGeneration.Launcher), "--resolve-bridge", install);
@@ -170,7 +172,17 @@ internal sealed class PilotBridge : IDisposable
 
     internal void Revalidate()
     {
-        foreach (var (path, names) in _directories) CheckNames(path, names);
+        ObjectDisposedException.ThrowIf(_pins.Count == 0, this);
+        foreach (var (file, evidence) in _files)
+        {
+            FileRevision.RequireHeldName(file.SafeFileHandle, evidence.Path, evidence.Revision);
+            if (PilotInventory.Fingerprint(file) != evidence.Sha256) throw Invalid();
+        }
+        foreach (var (path, revision, names) in _directories)
+        {
+            FileRevision.Require(path, revision);
+            CheckNames(path, names);
+        }
     }
 
     internal static PilotBridge? Verify(PilotGeneration build, string install, PilotConsent consent, byte[] key)

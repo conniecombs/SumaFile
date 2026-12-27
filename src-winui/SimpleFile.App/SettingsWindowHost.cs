@@ -83,7 +83,6 @@ internal sealed class SettingsWindowHost(
         settingsWindow.ManageIndex = ManageIndex;
         settingsWindow.PluginContextMenus = PluginContextMenus?.Invoke() ?? [];
         settingsWindow.SaveBeforeUpdateAction = SaveBeforeUpdate;
-        settingsWindow.UpdateInstallStartedAction = UpdateInstallStarted;
         settingsWindow.CurrentSettings = () => workspaceNow()?.Settings;
         settingsWindow.ExportSettingsAction = async () =>
         {
@@ -176,11 +175,8 @@ internal sealed class SettingsWindowHost(
     /// <summary>The plugins' right-click menu groups, for the Context menus page of Settings.</summary>
     public Func<IReadOnlyList<PluginContextMenuGroup>>? PluginContextMenus { get; set; }
 
-    /// <summary>Saves the layout, the settings and the window placement before the update's setup ends the app.</summary>
+    /// <summary>Saves the layout, settings and window placement before launching Setup.</summary>
     public Func<Task>? SaveBeforeUpdate { get; set; }
-
-    /// <summary>The update's setup is running: transfers are to be stopped as on close, not cancelled.</summary>
-    public Action? UpdateInstallStarted { get; set; }
 
     /// <summary>What follows every change of the settings the app runs with: a Save in Settings, an import, an undo.</summary>
     /// <param name="current">The workspace whose settings changed.</param>

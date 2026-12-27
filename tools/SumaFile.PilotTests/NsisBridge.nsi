@@ -6,6 +6,28 @@ RequestExecutionLevel user
 SilentInstall silent
 AutoCloseWindow true
 !include "FileFunc.nsh"
+!include "..\..\packaging\winui\InstalledProcesses.nsh"
+
+; Signal only the test that supplied this nonce, after matching the exact
+; image and before waiting on its handle. The scan owns all its registers.
+!macro OnBridgeOwnerWaiting
+  Push $R0
+  Push $R1
+  ReadEnvStr $R0 "SUMAFILE_BRIDGE_WAIT_PROBE"
+  StrLen $R1 $R0
+  StrCmp $R1 32 0 noProbe
+  System::Call 'shlwapi::StrSpnW(w R0, w "0123456789abcdef") i.R1'
+  StrCmp $R1 32 0 noProbe
+  System::Call 'kernel32::OpenEventW(i 2, i 0, w "Local\SumaFile.Bridge.Waiting.$R0") p.R1'
+  StrCmp $R1 0 noProbe
+  System::Call 'kernel32::SetEvent(p R1)'
+  System::Call 'kernel32::CloseHandle(p R1)'
+  noProbe:
+  Pop $R1
+  Pop $R0
+!macroend
+
+!insertmacro DefineProcessScan "WaitForInstalledProcesses" "wait"
 
 Section
   ; The process token must agree with the supervisor and trial.
@@ -71,6 +93,9 @@ Section
   System::Call 'kernel32::GetFileAttributesW(w r2) i.r4'
   IntOp $4 $4 & 0x410
   IntCmp $4 0 0 refuse refuse
+  ; Only after validating the fixture path. The supervisor independently
+  ; pins the signed inventory and checks all managed owners under its gate.
+  Call WaitForInstalledProcesses
   ClearErrors
   ExecWait '"$EXEDIR\SumaFile.PilotSupervisor.exe" --bridge-trial "$INSTDIR"' $0
   IfErrors refuse

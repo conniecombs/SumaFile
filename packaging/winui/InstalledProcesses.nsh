@@ -10,8 +10,20 @@
 !endif
 
 !macro DefineStopInstalledProcesses PREFIX
-Function ${PREFIX}StopInstalledProcesses
-  StrCpy $WasRunning 0
+  !insertmacro DefineProcessScan "${PREFIX}StopInstalledProcesses" "stop"
+!macroend
+
+; Select the policy at compile time. A bridge never requests termination
+; rights and cannot fall through to legacy Setup's forced shutdown.
+!macro DefineProcessScan NAME MODE
+Function ${NAME}
+  !if "${MODE}" == "stop"
+    StrCpy $WasRunning 0
+  !else if "${MODE}" == "wait"
+    System::Call 'kernel32::GetTickCount() i.R6'
+  !else
+    !error "Unknown process scan policy"
+  !endif
   ; An incomplete inventory must not authorize a partial shutdown. Check
   ; every candidate first, then stop through freshly verified handles, then
   ; refuse a relaunch before allowing extraction or removal.
@@ -43,9 +55,14 @@ Function ${PREFIX}StopInstalledProcesses
     StrCmp $4 "sumafile-git-backend.exe" inspect advance
   inspect:
     System::Call '*$1(i, i, i .r6)'
-    ; SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_TERMINATE
-    StrCpy $R9 "stop"
-    System::Call 'kernel32::OpenProcess(i 0x101001, i 0, i r6) p.r7 ?e'
+    ; SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION
+    StrCpy $R9 "${MODE}"
+    !if "${MODE}" == "wait"
+      System::Call 'kernel32::OpenProcess(i 0x101000, i 0, i r6) p.r7 ?e'
+    !else
+      ; Only legacy Setup requests PROCESS_TERMINATE.
+      System::Call 'kernel32::OpenProcess(i 0x101001, i 0, i r6) p.r7 ?e'
+    !endif
     Pop $2
     StrCmp $7 0 0 query
     ; ERROR_INVALID_PARAMETER for a vanished PID. On access denied a
@@ -60,15 +77,27 @@ Function ${PREFIX}StopInstalledProcesses
     System::Call 'kernel32::QueryFullProcessImageNameW(p r7, i 0, w .r8, *i ${NSIS_MAX_STRLEN}) i.r9'
     StrCmp $9 0 requireGone
     StrCmp $8 $5 0 closeHandle
-    StrCmp $R9 "stop" 0 requireGone
+    StrCmp $R9 "query" requireGone
     StrCmp $R8 "inspect" closeHandle
     StrCmp $R8 "confirm" requireGone
-    System::Call 'kernel32::TerminateProcess(p r7, i 0) i.r9'
-    StrCmp $9 0 waitForExit
-    StrCmp $4 "SumaFile.exe" 0 waitForExit
-    StrCpy $WasRunning 1
-  waitForExit:
-    System::Call 'kernel32::WaitForSingleObject(p r7, i 5000) i.r9'
+    !if "${MODE}" == "wait"
+      ; One five-second wait budget shared by every legacy owner.
+      System::Call 'kernel32::GetTickCount() i.R7'
+      IntOp $R7 $R7 - $R6
+      IntCmpU $R7 5000 requireGone 0 requireGone
+      IntOp $R7 5000 - $R7
+      !ifmacrodef OnBridgeOwnerWaiting
+        !insertmacro OnBridgeOwnerWaiting
+      !endif
+      System::Call 'kernel32::WaitForSingleObject(p r7, i R7) i.r9'
+    !else
+      System::Call 'kernel32::TerminateProcess(p r7, i 0) i.r9'
+      StrCmp $9 0 waitForExit
+      StrCmp $4 "SumaFile.exe" 0 waitForExit
+      StrCpy $WasRunning 1
+    waitForExit:
+      System::Call 'kernel32::WaitForSingleObject(p r7, i 5000) i.r9'
+    !endif
     StrCmp $9 0 closeHandle stillOpen
   requireGone:
     ; A failed image query is harmless only after a verified process exit.
@@ -88,9 +117,9 @@ Function ${PREFIX}StopInstalledProcesses
     System::Free $1
     System::Call 'kernel32::CloseHandle(p r0)'
     StrCmp $R8 "inspect" 0 +3
-    StrCpy $R8 "stop"
+    StrCpy $R8 "${MODE}"
     Goto scan
-    StrCmp $R8 "stop" 0 +3
+    StrCmp $R8 "${MODE}" 0 +3
     StrCpy $R8 "confirm"
     Goto scan
     Return
@@ -100,7 +129,9 @@ Function ${PREFIX}StopInstalledProcesses
   freeSnapshot:
     System::Call 'kernel32::CloseHandle(p r0)'
   failed:
-    MessageBox MB_OK|MB_ICONSTOP "Close the copy of SumaFile in $INSTDIR and run setup again." /SD IDOK
+    !if "${MODE}" == "stop"
+      MessageBox MB_OK|MB_ICONSTOP "Close the copy of SumaFile in $INSTDIR and run setup again." /SD IDOK
+    !endif
     SetErrorLevel 3
     Abort "Could not close SumaFile in $INSTDIR."
 FunctionEnd

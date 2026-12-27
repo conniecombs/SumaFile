@@ -92,6 +92,39 @@ test('pilot evidence separates reports and detects a same-size build change', { 
   assert.equal(record.comparisons.length, 2);
 });
 
+test('pilot feed evidence requires all direct pairs and consistent totals', { skip: missing }, t => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'pilot-feed-evidence-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const result = pwsh(['-Command', `
+    $ErrorActionPreference = 'Stop'
+    . ./scripts/lib/pilot-evidence.ps1
+    $file = Join-Path $env:TEST_ROOT 'feed-measurements.json'
+    $samples = foreach ($base in 1..3) {
+        foreach ($component in $true,$false) {
+            @{baseline=$base; includeData=$component; target=('a'*64); selected=100; metadata=20;
+              fullBytes=120; directBytes=30; reused=90}
+        }
+    }
+    $report = @{version=1; unit='fixture response body bytes'; samples=$samples}
+    $refused = 0
+    foreach ($fault in 'none','bytes','missing') {
+        if ($fault -eq 'bytes') { $samples[0].directBytes++ }
+        if ($fault -eq 'missing') { $report.samples=$samples[1..5] }
+        $report | ConvertTo-Json -Depth 4 | Set-Content $file
+        try {
+            $null = Read-PilotFeedComparison $env:TEST_ROOT
+            if ($fault -ne 'none') { throw 'Invalid comparison accepted' }
+        } catch {
+            if ($fault -eq 'none' -or $_.Exception.Message -notmatch '^In(complete|consistent) direct feed') { throw }
+            $refused++
+        }
+    }
+    if ($refused -ne 2) { throw 'Missing feed comparison refusals' }
+    exit 0
+  `], { env: { ...process.env, TEST_ROOT: dir } });
+  assert.equal(result.status, 0, result.stderr);
+});
+
 test('every PowerShell script parses', { skip: missing }, () => {
   // Git still lists a removed script until its deletion is staged.
   const files = [...identityInputs(root)].filter(file => file.toLowerCase().endsWith('.ps1') && existsSync(path.join(root, file)));

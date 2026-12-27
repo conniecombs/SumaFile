@@ -65,8 +65,16 @@ public sealed partial class LocalCopyPilotTests
         Assert.Equal(setup.Candidate.Digest, await setup.ResolveAsync(registration.DesktopShortcut));
         Assert.Equal(setup.Candidate.Digest, await setup.ResolveAsync(registration.StartMenuShortcut));
 
-        using var feed = setup.OfferUpdate().Open();
-        var release = await setup.Install.StageFeedAsync(setup.Build, feed, true, setup.Ct);
+        var handler = setup.OfferUpdate();
+        handler.Offer = handler.Offer with
+        {
+            Version = 2, DirectBases = [setup.Candidate.ManifestHash()],
+        };
+        using var feed = handler.Open();
+        var report = await setup.Install.StageFeedWithReportAsync(setup.Build, feed, true, setup.Ct);
+        Assert.Equal("whole", report.Kind);
+        Assert.Empty(handler.Requested);
+        var release = report.Release;
         var consent = setup.Install.Consent(release, DateTimeOffset.UtcNow.AddMinutes(2));
         var result = await setup.Install.ActivateFeedAsync(setup.Build, feed, release, consent, setup.Ct,
             startupMode: rollback ? "fail" : "normal");

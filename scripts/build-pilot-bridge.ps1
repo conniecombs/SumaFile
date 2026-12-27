@@ -1,5 +1,5 @@
 #requires -Version 7.2
-# Compile the test-only handoff adapter into a fresh engine pilot stage.
+# Compile the test-only handoff adapter and inert owner into a fresh pilot stage.
 [CmdletBinding()]
 param(
     [Parameter(Mandatory)][string] $WorkRoot,
@@ -41,15 +41,20 @@ for ($dir = $stage; $dir; $dir = $dir.Parent) {
     }
 }
 
-$source = Join-Path $PSScriptRoot '..\tools\SumaFile.PilotTests\NsisBridge.nsi'
+$owner = Join-Path $stage.FullName 'SumaFile.PilotLegacyOwner.exe'
+if (Test-Path -LiteralPath $owner) { throw 'The bridge test owner already exists.' }
+$fixtures = [ordered]@{ 'NsisBridge.nsi' = $OutputFile; 'NsisLegacyOwner.nsi' = $owner }
 $oldTemp = $env:TEMP
 $oldTmp = $env:TMP
 try {
     $env:TEMP = $env:TMP = Join-Path $WorkRoot 'tmp'
     New-Item -ItemType Directory -Force -Path $env:TEMP | Out-Null
-    & $MakeNsis '/V2' '/WX' '/NOCONFIG' "/DOUTFILE=$OutputFile" $source
-    if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $OutputFile -PathType Leaf)) {
-        throw "NSIS bridge fixture compilation failed ($LASTEXITCODE)."
+    foreach ($fixture in $fixtures.GetEnumerator()) {
+        $source = Join-Path $PSScriptRoot '..\tools\SumaFile.PilotTests' $fixture.Key
+        & $MakeNsis '/V2' '/WX' '/NOCONFIG' "/DOUTFILE=$($fixture.Value)" $source
+        if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $fixture.Value -PathType Leaf)) {
+            throw "Could not compile $($fixture.Key) ($LASTEXITCODE)."
+        }
     }
 } finally {
     $env:TEMP = $oldTemp

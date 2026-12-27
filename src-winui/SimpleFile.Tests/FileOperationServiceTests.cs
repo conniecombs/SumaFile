@@ -564,8 +564,10 @@ public class FileOperationServiceTests
         Assert.Equal([@"S:\Movies"], stub.CancelFolderMetricsPaths);
     }
 
-    [Fact]
-    public async Task CopyAsync_TokenCancel_CallsBackendCancelAndWaitsForWorkerCleanup()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task CopyAsync_TokenCancel_CallsBackendCancelAndWaitsForWorkerCleanup(bool launchSetup)
     {
         var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var cancelRequested = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -574,6 +576,7 @@ public class FileOperationServiceTests
         var cancelCalls = 0;
         var stub = new ConfigurableIpc
         {
+            InstallUpdateHandler = (_, _) => Task.CompletedTask,
             CopyWithProgressHandler = async (sources, destination, operationId, conflictAction, ct) =>
             {
                 copyOperationId = operationId;
@@ -598,6 +601,8 @@ public class FileOperationServiceTests
             "skip",
             ct: cts.Token);
         await started.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        // The launch reply can be followed by a refusal while the UI remains open.
+        if (launchSetup) await service.InstallUpdateAsync(CheckedUpdate);
         cts.Cancel();
 
         var cancelled = await cancelRequested.Task.WaitAsync(TimeSpan.FromSeconds(5));

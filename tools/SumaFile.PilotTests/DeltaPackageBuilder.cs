@@ -24,13 +24,15 @@ internal static class DeltaPackageBuilder
             throw new InvalidDataException("Keep fixture packages outside their release inputs.");
 
         var pin = signer.ExportSubjectPublicKeyInfo();
-        var files = ReadSource(target, targetRoot, pin, out var install);
+        var files = ReadSource(target, targetRoot, pin, out var manifestTarget);
         var full = files.Select(Compress).ToArray();
         var plans = new List<Plan> { BuildPlan("full", null, full) };
         foreach (var (release, root) in baselines)
         {
-            var inputs = ReadSource(release, root, pin, out var sourceInstall);
-            if (sourceInstall != install) throw new InvalidDataException("Different installation.");
+            var inputs = ReadSource(release, root, pin, out var source);
+            if (source.InstallId != manifestTarget.InstallId) throw new InvalidDataException("Different installation.");
+            if (manifestTarget.DirectBases is not null && !manifestTarget.Lists(release))
+                throw new InvalidDataException("Unlisted signed baseline.");
             var prior = inputs.ToDictionary(f => f.Entry.Path, StringComparer.Ordinal);
             var changed = new List<Block>();
             var patches = new List<Block>();
@@ -77,19 +79,10 @@ internal static class DeltaPackageBuilder
         return new(bytes, signer.SignData(bytes, HashAlgorithmName.SHA256));
     }
 
-    private static Input[] ReadSource(PilotRelease release, string root, byte[] pin, out string install)
+    private static Input[] ReadSource(PilotRelease release, string root, byte[] pin, out PilotInventoryManifest manifest)
     {
         release = release.Snapshot();
-        var manifest = PilotInventory.Verify<PilotInventoryManifest>(release.Manifest, release.Signature, pin);
-        PilotInventory.CheckEntries(manifest.Files);
-        if (manifest.Version != 1 || manifest.Target != "sumafile/pilot-trial/windows-x64" || manifest.Held ||
-            manifest.Expires <= DateTimeOffset.UtcNow.ToUnixTimeSeconds() || manifest.InstallId is not { Length: 64 } ||
-            manifest.Sequence <= 0 || manifest.Sequence != release.Sequence ||
-            PilotInventory.ComputeDigest(release.IncludeData, release.Manifest) != release.Digest ||
-            release.IncludeData && !manifest.Files.Any(f => f.Path == PilotInventory.DataFile))
-            throw new InvalidDataException("Invalid signed release selection.");
-
-        install = manifest.InstallId;
+        (manifest, var selected) = PilotInventory.VerifyReleaseMetadata(release, pin);
         PilotInventory.CheckDirectory(root);
         using var folder = FileRevision.HoldFolder(root, FileRevision.Read(root));
         var entries = manifest.Files.OrderBy(f => f.Path, StringComparer.Ordinal).ToArray();
@@ -103,7 +96,7 @@ internal static class DeltaPackageBuilder
             if (entry.Length > PilotDeltaWorker.MaxBytes)
                 throw new InvalidDataException("Use ordinary full staging for files outside the bundle budget.");
             using var file = PilotInventory.OpenChecked(root, entry);
-            if (!release.IncludeData && entry.Component != "app") continue;
+            if (!selected.Contains(entry)) continue;
             var bytes = new byte[checked((int)entry.Length)];
             file.ReadExactly(bytes);
             result.Add(new(entry, bytes));

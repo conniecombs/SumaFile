@@ -58,6 +58,14 @@ test('a row of the Transfers window has Retry, and the main window answers it', 
   assert.match(window, /_transfer\?\.Remove\(operation, out var kept\) == true/u);
 });
 
+test('starting Setup preserves user cancellation and prevents a duplicate launch', () => {
+  const main = read('src-winui/SimpleFile.App/MainWindow.xaml.cs');
+  const settings = read('src-winui/SimpleFile.App/SettingsWindow.Tools.cs');
+  const host = read('src-winui/SimpleFile.App/SettingsWindowHost.cs');
+  assert.doesNotMatch(main.slice(0, main.indexOf('private async void OnClosed(')) + settings + host, /StopTransfersOnClose/u);
+  assert.match(settings, /await fileOps\.InstallUpdateAsync\([\s\S]*?installerStarted = true;[\s\S]*?if \(!installerStarted\) EndUpdateAction\(\);/u);
+});
+
 test('closing stops transfers, and only a cancel by the user deletes what a task kept', () => {
   const main = read('src-winui/SimpleFile.App/MainWindow.xaml.cs');
   const closed = main.slice(main.indexOf('private async void OnClosed('));

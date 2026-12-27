@@ -167,7 +167,7 @@ and verifies both the current workspace and the stored value. These tests
 replace assertions about private fields and cleanup call counts.
 
 The [architecture gate](../../tools/WindowArchitecture/limits.json) now
-allows 14,867 handwritten Release lines in `MainWindow` across 67 declarations,
+allows 14,865 handwritten Release lines in `MainWindow` across 67 declarations,
 down 423 lines from baseline. The [window responsibilities](ARCHITECTURE.md)
 now identify separate owners for list presentation, Open with and transfer
 dialogs. The allowance for unguarded handlers fell from

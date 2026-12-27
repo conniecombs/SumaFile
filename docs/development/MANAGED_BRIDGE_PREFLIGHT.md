@@ -12,16 +12,26 @@ uses synthetic 0.8.0 and 0.8.5 labels, inert legacy files and a file-backed
 registration. It checks a custom path with spaces, six setup choices, both
 bundle manifests and a known user plugin, its data, approvals and log.
 Unexpected files cause refusal. The labels do not establish compatibility
-with historical binaries. Only the disposable NSIS adapter, supervisor,
-copy engines and trial programs actually run.
+with historical binaries. A disposable helper also runs as `SumaFile.exe`
+inside the synthetic legacy folder for the process exit checks.
+
+The adapter compiles a wait-only version of the
+[process scan](../../packaging/winui/InstalledProcesses.nsh). It shares a
+five-second wait budget among matching owners, checks for relaunch and
+refuses uncertain results. It cannot forcibly terminate an owner. The
+[process tests](../../tools/SumaFile.PilotTests/BridgeProcessTests.cs)
+release a helper normally or hold it past the deadline, check the original
+selection and retry after exit. This covers a known executable at one
+verified path. A scan alone cannot fence legacy clients on a shared profile.
 
 ## What closes today
 
 * [Settings](../../src-winui/SimpleFile.App/SettingsWindow.Tools.cs#L185-L269)
   asks about this window's active and queued counts. Zero skips the warning.
-  Placement, layout and settings saves are best effort. After installer launch,
-  [the callback](../../src-winui/SimpleFile.App/MainWindow.xaml.cs#L189-L192)
-  [suppresses transfer cancellation messages](../../src-winui/SimpleFile.Core/FileOperationService.cs#L475-L480).
+  Placement, layout and settings saves are best effort. Starting Setup
+  blocks duplicate launches for this session. Users can still cancel a
+  transfer if Setup refuses the upgrade. Only actual window closure
+  [suppresses cancellation during cleanup](../../src-winui/SimpleFile.Core/FileOperationService.cs#L475-L480).
   A normal [window close](../../src-winui/SimpleFile.App/MainWindow.TransferQueue.cs#L34-L53)
   waits up to five seconds for pending queue writes. Forced termination can bypass
   that wait and [window cleanup](../../src-winui/SimpleFile.App/MainWindow.xaml.cs#L1368-L1424).

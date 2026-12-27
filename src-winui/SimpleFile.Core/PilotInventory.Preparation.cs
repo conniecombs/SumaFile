@@ -4,6 +4,53 @@ namespace SimpleFile.Core;
 
 internal sealed partial class PilotInventory
 {
+    // Pin from the root down before opening any descendants. Full feed
+    // repair needs the same protection when no predecessor can be opened.
+    private sealed class GenerationPins : IDisposable
+    {
+        private readonly Stack<IDisposable> _held = [];
+
+        internal GenerationPins(string install, string identity, bool create)
+        {
+            try
+            {
+                foreach (var ancestor in Ancestors(install)) _held.Push(PinFolder(ancestor));
+                if (InstallIdentity(install) != identity) throw Invalid();
+                var generations = Path.Combine(install, "generations");
+                if (create) Directory.CreateDirectory(generations);
+                _held.Push(PinFolder(generations));
+            }
+            catch { Dispose(); throw; }
+        }
+
+        public void Dispose()
+        {
+            while (_held.TryPop(out var pin)) pin.Dispose();
+        }
+    }
+
+    // Record equality includes path, component, length and SHA-256. Only
+    // files actually installed and still pinned can supply unchanged bytes.
+    private static Dictionary<PilotInventoryEntry, FileStream> ReusableFiles(
+        PilotInventory? prior, PilotInventoryEntry[] selected) =>
+        prior?._files.Where(f => selected.Contains(f.Entry)).ToDictionary(f => f.Entry, f => f.File) ?? [];
+
+    private static void CopyWholeFile(Stream input, Stream output, long length, byte[] buffer,
+        CancellationToken ct, BundleRequest? request = null)
+    {
+        input.Position = 0;
+        for (long remaining = length; remaining > 0;)
+        {
+            ct.ThrowIfCancellationRequested();
+            request?.Pace();
+            var count = input.Read(buffer, 0, (int)Math.Min(buffer.Length, remaining));
+            if (count == 0) throw Invalid();
+            output.Write(buffer, 0, count);
+            remaining -= count;
+        }
+        if (input.ReadByte() != -1) throw Invalid();
+    }
+
     // All delivery modes write to a private sibling and publish only a complete
     // generation. A crash can leave an unselected sibling, never a selection.
     private sealed class PendingGeneration : IDisposable

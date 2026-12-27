@@ -51,11 +51,8 @@ public sealed partial class SettingsWindow
     /// <summary>The transfers that are running and waiting, for the question "Download and install" asks.</summary>
     public Func<(int Active, int Queued)>? UnfinishedTransfers { get; set; }
 
-    /// <summary>Saves what closing the window saves (layout, settings, window placement); the setup ends the app.</summary>
+    /// <summary>Saves the layout, settings and window placement before launching Setup.</summary>
     public Func<Task>? SaveBeforeUpdateAction { get; set; }
-
-    /// <summary>The setup is running and will end the app: transfers are stopped as on close, not cancelled.</summary>
-    public Action? UpdateInstallStartedAction { get; set; }
 
     // No settings field stores this yet, so it lasts for the session (across Settings reopenings).
     private static DateTimeOffset? s_lastUpdateCheck;
@@ -142,7 +139,7 @@ public sealed partial class SettingsWindow
         if (IsClosed) return false;
         if (Interlocked.CompareExchange(ref s_updateInProgress, 1, 0) != 0)
         {
-            UpdateStatusText.Text = "An update check or installation is already in progress.";
+            UpdateStatusText.Text = "An update check or installer has already started.";
             return false;
         }
         CheckUpdatesButton.IsEnabled = false;
@@ -237,7 +234,7 @@ public sealed partial class SettingsWindow
                             : $"Downloading update: {downloaded:N0} bytes";
                     }
                 });
-                // The setup ends this process without asking it: what a close would save is saved now.
+                // Legacy Setup can terminate the app without a close event.
                 if (SaveBeforeUpdateAction is { } save)
                 {
                     try
@@ -253,10 +250,11 @@ public sealed partial class SettingsWindow
                 if (IsClosed) return;
                 downloading = true;
                 await fileOps.InstallUpdateAsync(offer, progress).ConfigureAwait(true);
+                // Setup may refuse the folder or find another writer after launch.
+                // Keep transfer cancellation available until the window actually closes.
                 installerStarted = true;
-                UpdateInstallStartedAction?.Invoke();
                 if (!IsClosed)
-                    UpdateStatusText.Text = "The installer is running. SumaFile closes and opens again when the update has finished.";
+                    UpdateStatusText.Text = "Setup started. If SumaFile stays open, restart it before checking for updates again.";
             }
             else
             {
@@ -280,7 +278,8 @@ public sealed partial class SettingsWindow
         finally
         {
             downloading = false;
-            // The installer closes this process. Prevent a second launch until then.
+            // The service reports launch only. Without an exit result a second
+            // installer could race the first, even if Settings was reopened.
             if (!installerStarted) EndUpdateAction();
         }
     }

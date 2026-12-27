@@ -30,7 +30,7 @@ public sealed partial class LocalCopyPilotTests
 
         // Real trial assemblies plus a deterministic, incompressible optional
         // component with a small edit. These are disposable, signed fixtures.
-        private PilotRelease DescribeRelease(int n, bool unchanged, bool includeData)
+        private PilotRelease DescribeRelease(int n, bool unchanged, bool includeData, string[]? directBases = null)
         {
             var input = Path.Combine(Build.Root, n <= 2 ? "trial-baseline" : "trial-source");
             var source = Directory.CreateDirectory(Source(n)).FullName;
@@ -42,6 +42,7 @@ public sealed partial class LocalCopyPilotTests
             data[300000] = unchanged ? (byte)5 : (byte)n;
             File.WriteAllBytes(Path.Combine(source, PilotInventory.DataFile), data);
             var manifest = PilotInventory.Describe(Root, source, n, DateTimeOffset.UtcNow.AddHours(1).ToUnixTimeSeconds());
+            if (directBases is not null) manifest = manifest with { Version = 2, DirectBases = directBases };
             var bytes = JsonSerializer.SerializeToUtf8Bytes(manifest);
             return new(bytes, _key.SignData(bytes, HashAlgorithmName.SHA256), includeData,
                 PilotInventory.ComputeDigest(includeData, bytes), n);
@@ -50,9 +51,15 @@ public sealed partial class LocalCopyPilotTests
         internal void PreparePackages(int from = 4, bool unchanged = false, bool includeData = true,
             bool directWindow = false)
         {
-            Candidate = DescribeRelease(5, false, includeData);
             int[] bases = directWindow ? [4, 3, 2] : [from];
-            foreach (var n in bases.Append(from).Distinct()) _releases[n] = DescribeRelease(n, unchanged, true);
+            foreach (var n in bases.Append(from).Distinct().Order())
+            {
+                // Exercise a v2 release as a subsequent direct baseline too.
+                string[]? earlier = directWindow && n == 4 ? [_releases[3].ManifestHash()] : null;
+                _releases[n] = DescribeRelease(n, unchanged, true, earlier);
+            }
+            Candidate = DescribeRelease(5, false, includeData, directWindow
+                ? bases.Select(n => _releases[n].ManifestHash()).ToArray() : null);
             Baseline = _releases[from];
             using var staged = PilotInventory.Stage(Root, Source(from), Baseline.Manifest, Baseline.Signature,
                 Publisher, from - 1, true);
@@ -230,6 +237,7 @@ public sealed partial class LocalCopyPilotTests
     [InlineData("too-large")]
     [InlineData("wrong-key")]
     [InlineData("four-bases")]
+    [InlineData("unlisted")]
     public void ManagedTransactionDeltaPackagerRejectsUnpublishableInput(string cause)
     {
         using var setup = new ManagedSetup();
@@ -240,7 +248,7 @@ public sealed partial class LocalCopyPilotTests
     {
         internal void CheckPackagingRefusal(string cause)
         {
-            var target = DescribeRelease(5, false, true);
+            var target = DescribeRelease(5, false, true, cause == "unlisted" ? [new('0', 64)] : null);
             var earlier = Enumerable.Range(1, cause == "four-bases" ? 4 : 1)
                 .Select(n => (DescribeRelease(n, false, true), Source(n))).ToArray();
             if (cause == "too-large")

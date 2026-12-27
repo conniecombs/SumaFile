@@ -45,6 +45,11 @@ public sealed partial class LocalCopyPilotTests
                 Baseline = Stage(1);
                 Candidate = incremental ? StageChangedFiles() : Stage(2);
             }
+            await EnrollProfilesAsync(count);
+        }
+
+        private async Task EnrollProfilesAsync(int count)
+        {
             for (int i = 0; i < count; i++)
                 Profiles.Add(await FrozenAdapterAsync(Ct, Path.Combine(Root, "profiles"), managed: true));
             Install.Initialize(Build, Baseline, _key.ExportSubjectPublicKeyInfo());
@@ -55,11 +60,16 @@ public sealed partial class LocalCopyPilotTests
             var source = Path.Combine(Build.Root, sequence == 1 ? "trial-baseline" : "trial-source");
             if (MissingReader is { } missing && sequence == missing.Sequence)
                 source = LegacyReaderSource(source, missing.Reader);
+            return StageSource(source, sequence, includeData: sequence != 1);
+        }
+
+        private PilotRelease StageSource(string source, long sequence, bool includeData)
+        {
             var manifest = PilotInventory.Describe(Root, source, sequence, DateTimeOffset.UtcNow.AddHours(1).ToUnixTimeSeconds());
             var bytes = JsonSerializer.SerializeToUtf8Bytes(manifest);
             var signature = _key.SignData(bytes, HashAlgorithmName.SHA256);
             using var staged = PilotInventory.Stage(Root, source, bytes, signature,
-                _key.ExportSubjectPublicKeyInfo(), sequence - 1, includeData: sequence != 1);
+                _key.ExportSubjectPublicKeyInfo(), sequence - 1, includeData);
             return new(bytes, signature, staged.IncludeData, staged.Digest, staged.Sequence);
         }
 

@@ -13,6 +13,8 @@ internal enum PilotPhase { Stable, Quiescing, Draining, Ready, Trial, Committed,
 
 internal sealed record PilotRelease(byte[] Manifest, byte[] Signature, bool IncludeData, string Digest, long Sequence)
 {
+    internal string ManifestHash() => Convert.ToHexStringLower(SHA256.HashData(Manifest));
+
     // The arrays belong to the caller. Only persist the bytes we verified,
     // even if control returns to that caller while participants drain.
     internal PilotRelease Snapshot()
@@ -282,6 +284,9 @@ internal sealed partial class PilotInstallation
         var state = Read();
         if (!state.AllowsLaunch || target.Sequence <= state.SequenceFloor) throw new InvalidOperationException("Ineligible update.");
         state.Feed?.Require(target);
+        // Full staging can prepare repair bytes for a damaged base. A
+        // verified rollback path is still required before requesting consent.
+        if (state.Feed is not null) VerifySelection(state);
         using var verified = target.Verify(_root, state.Publisher, state.SequenceFloor);
         var request = new PilotConsent(Guid.NewGuid().ToString("N"), _identity, state.Runtime, state.Selected.Digest, target.Digest,
             Fingerprint(target), Fingerprint(Owners(state)), state.Revision, deadline.ToUnixTimeSeconds(),

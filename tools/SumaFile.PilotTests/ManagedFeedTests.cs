@@ -26,6 +26,8 @@ public sealed partial class LocalCopyPilotTests
         internal PilotInventoryManifest Offer { get; set; } = initial;
         internal bool BadSignature { get; set; }
         internal List<string> Requested { get; } = [];
+        internal long ResponseBytes { get; private set; }
+        internal Action? OnManifest { get; set; }
         internal Func<Task>? BeforeSignature { get; set; }
         internal Func<byte[], Task<byte[]>>? OnSecondObject { get; set; }
         internal PilotFeedTransport Open() => new(new Uri("https://updates.invalid/"), this);
@@ -37,6 +39,7 @@ public sealed partial class LocalCopyPilotTests
             switch (path)
             {
                 case "/v1/manifest.json":
+                    OnManifest?.Invoke();
                     bytes = JsonSerializer.SerializeToUtf8Bytes(Offer);
                     break;
                 case "/v1/manifest.sig":
@@ -51,6 +54,7 @@ public sealed partial class LocalCopyPilotTests
                     if (Requested.Count == 2 && OnSecondObject is not null) bytes = await OnSecondObject(bytes);
                     break;
             }
+            ResponseBytes += bytes.Length;
             return new(HttpStatusCode.OK) { Content = new ByteArrayContent(bytes) };
         }
     }
@@ -66,7 +70,11 @@ public sealed partial class LocalCopyPilotTests
         var handler = setup.OfferUpdate();
         using var feed = handler.Open();
         var before = setup.SelectionWithoutFeed();
-        var release = await setup.Install.StageFeedAsync(setup.Build, feed, includeData, setup.Ct);
+        var report = await setup.Install.StageFeedWithReportAsync(setup.Build, feed, includeData, setup.Ct);
+        var release = report.Release;
+        Assert.Equal("full", report.Kind);
+        Assert.Equal(handler.ResponseBytes, report.DownloadedBytes);
+        Assert.Equal(0, report.ReusedBytes);
         Assert.Equal(3, release.Sequence);
         Assert.Equal(includeData, release.IncludeData);
         var expected = handler.Offer.Files.Where(f => includeData || f.Component == "app").Select(f => f.Path);

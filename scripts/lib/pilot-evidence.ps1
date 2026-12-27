@@ -28,6 +28,24 @@ function Get-PilotBinaries([string] $Stage) {
     }
 }
 
+function Read-PilotFeedComparison([string] $Results) {
+    $report = Get-Content -LiteralPath (Join-Path $Results 'feed-measurements.json') -Raw | ConvertFrom-Json
+    $cases = @($report.samples | ForEach-Object { "$($_.baseline)-$($_.includeData)" } | Sort-Object)
+    if ($report.version -ne 1 -or $report.unit -cne 'fixture response body bytes' -or
+        ($cases -join ',') -cne '1-False,1-True,2-False,2-True,3-False,3-True') {
+        throw 'Incomplete direct feed comparison.'
+    }
+    foreach ($sample in $report.samples) {
+        if ($sample.target -cnotmatch '^[0-9a-f]{64}$' -or $sample.includeData -isnot [bool] -or
+            $sample.metadata -le 0 -or $sample.reused -le 0 -or $sample.reused -gt $sample.selected -or
+            $sample.fullBytes -ne ($sample.selected + $sample.metadata) -or
+            $sample.directBytes -ne ($sample.fullBytes - $sample.reused)) {
+            throw 'Inconsistent direct feed measurements.'
+        }
+    }
+    return $report
+}
+
 function Write-PilotEvidence([string] $Stage, [string] $Results, $Inputs, $Binaries, $Modes) {
     $current = Get-PilotInputs
     if (($current | ConvertTo-Json -Depth 6 -Compress) -cne ($Inputs | ConvertTo-Json -Depth 6 -Compress)) {
@@ -35,6 +53,7 @@ function Write-PilotEvidence([string] $Stage, [string] $Results, $Inputs, $Binar
     }
     # Keep reports with the test log and compare every other staged file.
     $names = @('delta-measurements.json','delta-apphost.json')
+    if ($Modes.delta) { $names += 'feed-measurements.json' }
     if ($Modes.soak) { $names += 'combined-load.json' }
     if ($Modes.desktopSmoke) {
         $menu = @(Get-ChildItem -LiteralPath $Stage -File | Where-Object Name -Match '^menu-[0-9a-f]{32}\.json$')
@@ -74,6 +93,7 @@ function Write-PilotEvidence([string] $Stage, [string] $Results, $Inputs, $Binar
         }
         $report
     })
+    $feed = if ($Modes.delta) { Read-PilotFeedComparison $Results }
     $load = $null
     if ($Modes.soak) {
         $load = Get-Content -LiteralPath (Join-Path $Results 'combined-load.json') -Raw | ConvertFrom-Json
@@ -96,7 +116,7 @@ function Write-PilotEvidence([string] $Stage, [string] $Results, $Inputs, $Binar
         storage=[IO.DriveInfo]::new([IO.Path]::GetPathRoot($Stage)).DriveFormat
         sdk=(dotnet --version); rust=(rustc --version)
         pilotTests=[ordered]@{total=[int]$counts.total; passed=[int]$counts.passed; failed=[int]$counts.failed; skipped=[int]$counts.notExecuted}
-        scenarios=$suites; comparisons=$reports; combinedLoad=$load
+        scenarios=$suites; comparisons=$reports; combinedLoad=$load; directFeed=$feed
     }
     $path = Join-Path $Results 'pilot-evidence.json'
     $record | ConvertTo-Json -Depth 12 | Out-File -LiteralPath $path -Encoding utf8 -NoClobber

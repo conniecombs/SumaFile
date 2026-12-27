@@ -67,7 +67,8 @@ public sealed partial class LocalCopyPilotTests
             return Install.Consent(Candidate, DateTimeOffset.UtcNow.AddMinutes(2), signature);
         }
 
-        internal async Task<int> LaunchBridgeAsync(PilotConsent approval, string? interrupt = null, string? args = null)
+        internal async Task<int> LaunchBridgeAsync(PilotConsent approval, string? interrupt = null, string? args = null,
+            string? waitProbe = null)
         {
             using var pin = PilotBridge.PinAdapter(Build, AdapterSignature, Install.Read().Publisher);
             File.WriteAllBytes(BridgeRequest, JsonSerializer.SerializeToUtf8Bytes(new
@@ -80,6 +81,7 @@ public sealed partial class LocalCopyPilotTests
                 Arguments = args ?? "/S /D=" + Legacy,
             };
             start.Environment["SUMAFILE_BRIDGE_TEST_ROOT"] = Legacy;
+            start.Environment["SUMAFILE_BRIDGE_WAIT_PROBE"] = waitProbe;
             using var process = Process.Start(start)!;
             Job.Assign(process);
             await process.WaitForExitAsync(Ct);
@@ -145,6 +147,8 @@ public sealed partial class LocalCopyPilotTests
     [InlineData("other-root")]
     [InlineData("other-version")]
     [InlineData("choice")]
+    [InlineData("missing-choices")]
+    [InlineData("invalid-flag")]
     [InlineData("bundle")]
     [InlineData("foreign")]
     [InlineData("occupied")]
@@ -156,7 +160,8 @@ public sealed partial class LocalCopyPilotTests
     {
         using var setup = new ManagedSetup();
         await setup.StartAsync();
-        var registration = setup.PrepareLegacy();
+        var originalRegistration = setup.PrepareLegacy();
+        var registration = originalRegistration;
         var approval = setup.ApproveBridge();
         var app = Path.Combine(setup.Legacy, "SumaFile.exe");
         var original = Hash(app);
@@ -168,6 +173,8 @@ public sealed partial class LocalCopyPilotTests
             case "other-root": registration = registration with { InstallLocation = setup.Root }; break;
             case "other-version": registration = registration with { DisplayVersion = "1.0.0" }; break;
             case "choice": registration = registration with { Choices = registration.Choices with { PluginGit = 1 } }; break;
+            case "missing-choices": registration = registration with { Choices = null! }; break;
+            case "invalid-flag": registration = registration with { Choices = registration.Choices with { PluginGit = 2 } }; break;
             case "bundle": File.WriteAllText(Directory.EnumerateFiles(setup.Legacy, "plugin.json",
                 SearchOption.AllDirectories).First(), "substituted"); break;
             case "foreign": File.WriteAllText(Path.Combine(setup.Legacy, "notes.txt"), "keep"); break;
@@ -179,7 +186,10 @@ public sealed partial class LocalCopyPilotTests
                 setup.PrepareLegacy();
                 break;
         }
-        if (fault != "portable") File.WriteAllBytes(setup.Registry, JsonSerializer.SerializeToUtf8Bytes(registration));
+        // Rewriting an unchanged registration would invalidate its signed
+        // revision and mask failures in the other ownership checks.
+        if (registration != originalRegistration)
+            File.WriteAllBytes(setup.Registry, JsonSerializer.SerializeToUtf8Bytes(registration));
         if (fault == "signature")
         {
             await Assert.ThrowsAsync<InvalidDataException>(() => setup.LaunchBridgeAsync(approval));
