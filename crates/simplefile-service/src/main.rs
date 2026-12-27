@@ -15,9 +15,13 @@ async fn run() -> Result<(), String> {
     // Both restricted roles still have to pass their independent profile
     // checks below. Neither marker permits ordinary dispatch in engine mode.
     #[cfg(windows)]
-    simplefile_service::writer_mode::protect_process(
-        args.explorer_browser || std::env::var_os("SUMAFILE_COPY_PILOT_ID").is_some(),
-    )?;
+    if args.explorer_browser && std::env::var_os("SUMAFILE_BACKGROUND_BROWSER").is_some() {
+        simplefile_service::writer_mode::protect_background()?;
+    } else {
+        simplefile_service::writer_mode::protect_process(
+            args.explorer_browser || std::env::var_os("SUMAFILE_COPY_PILOT_ID").is_some(),
+        )?;
+    }
     let _browser_pins = check_browser_profile(args.explorer_browser)?;
     let pilot = configure_profile()?;
     simplefile_service::logging::install();
@@ -125,7 +129,8 @@ async fn run() -> Result<(), String> {
 fn check_browser_profile(enabled: bool) -> Result<Vec<std::fs::File>, String> {
     let marker = std::env::var_os("SUMAFILE_ENGINE_EXPLORER_SESSION");
     let binding = std::env::var_os("SUMAFILE_ENGINE_EXPLORER_BINDING");
-    if !enabled && marker.is_none() && binding.is_none() {
+    let background = std::env::var_os("SUMAFILE_BACKGROUND_BROWSER");
+    if !enabled && marker.is_none() && binding.is_none() && background.is_none() {
         return Ok(Vec::new());
     }
     let invalid = "The Explorer browser requires a matching isolated profile";
@@ -141,6 +146,10 @@ fn check_browser_profile(enabled: bool) -> Result<Vec<std::fs::File>, String> {
             .all(|b| b.is_ascii_digit() || matches!(b, b'a'..=b'f'))
         || !root.is_absolute()
         || root.file_name() != Some(format!("explorer-{id}").as_ref())
+        || background.is_some() && background != marker
+        || background.is_some()
+            != (root.parent().and_then(std::path::Path::file_name)
+                == Some("background-v1".as_ref()))
         || std::env::var_os("SIMPLEFILE_METADATA_DB").as_deref()
             != Some(root.join("metadata.db").as_os_str())
     {

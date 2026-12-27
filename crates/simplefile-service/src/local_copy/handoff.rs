@@ -1,5 +1,6 @@
 //! One-way transfer of the existing profile. No second queue, no fallback
 //! to the adapter after the engine has changed the durable owner binding.
+pub(crate) use super::BACKGROUND;
 use super::{
     catalog::Shared, directory, open_profile, register, shared_session, store::Job, FIXTURE,
 };
@@ -7,9 +8,9 @@ use std::io::{Read, Seek, Write};
 use sumafile_transfer::staging;
 
 pub(crate) fn active() -> bool {
-    FIXTURE
-        .get()
-        .is_some_and(|f| f.binding.starts_with("engine-v1:"))
+    FIXTURE.get().is_some_and(|f| {
+        f.binding.starts_with("engine-v1:") || f.binding.starts_with("background-v1:")
+    })
 }
 
 pub(crate) fn seal_exit() -> Result<(), String> {
@@ -24,22 +25,30 @@ pub(crate) fn configure(
     let (profile, pins, mut owner) = open_profile()?;
     let id =
         staging::file_id_from_handle(&directory(&profile)?).ok_or("Unknown profile identity")?;
-    if identity != format!("{:x}.{:x}", id.0, id.1)
-        || profile
+    if identity != format!("{:x}.{:x}", id.0, id.1) {
+        return Err("Engine profile identity changed".into());
+    }
+    // A product queue belongs to its directory identity across upgrades.
+    // The supervisor authenticates the particular live generation separately.
+    let binding = if BACKGROUND {
+        format!("background-v1:{identity}")
+    } else {
+        if profile
             .join("local-copy.new")
             .try_exists()
             .map_err(|e| e.to_string())?
-    {
-        return Err("Engine handoff requires an existing checked profile".into());
-    }
-    let binding = format!("engine-v1:{generation}");
+        {
+            return Err("Engine handoff requires an existing checked profile".into());
+        }
+        format!("engine-v1:{generation}")
+    };
     let mut previous = Vec::new();
     (&mut owner)
         .take(75)
         .read_to_end(&mut previous)
         .map_err(|e| e.to_string())?;
     let already_bound = previous == binding.as_bytes();
-    if !already_bound && !interrupted(&previous, binding.as_bytes()) {
+    if !already_bound && (BACKGROUND || !interrupted(&previous, binding.as_bytes())) {
         return Err("Wrong profile or generation".into());
     }
     let shared = Shared::open_for_owner(&profile, already_bound)?;

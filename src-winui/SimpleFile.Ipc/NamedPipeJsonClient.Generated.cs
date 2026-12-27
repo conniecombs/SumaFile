@@ -266,6 +266,12 @@ public sealed partial class NamedPipeJsonClient
     public Task<LocalCopyReceipt> ResolveLocalCopyConflictAsync(string epoch, string operationId, string commandId, string conflictId, string version, string decision, CancellationToken ct = default)
         => InvokeAsync<LocalCopyReceipt>(Protocol.ResolveLocalCopyConflictMethod, new { epoch, operationId, commandId, conflictId, version, decision }, ct);
 
+    public Task<string[]> GetLocalCopyReviewsAsync(string epoch, CancellationToken ct = default)
+        => InvokeAsync<string[]>(Protocol.GetLocalCopyReviewsMethod, new { epoch }, ct);
+
+    public Task<bool> PreserveLocalCopyReviewAsync(string epoch, string operationId, string commandId, string receiptId, string intentDigest, long historyVersion, CancellationToken ct = default)
+        => InvokeAsync<bool>(Protocol.PreserveLocalCopyReviewMethod, new { epoch, operationId, commandId, receiptId, intentDigest, historyVersion }, ct);
+
     public Task<LocalCopyAdmission> GetLocalCopyAdmissionAsync(CancellationToken ct = default)
         => InvokeAsync<LocalCopyAdmission>(Protocol.GetLocalCopyAdmissionMethod, null, ct);
 

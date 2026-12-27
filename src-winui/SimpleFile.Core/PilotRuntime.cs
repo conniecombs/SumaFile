@@ -10,8 +10,8 @@ using SimpleFile.Ipc;
 
 namespace SimpleFile.Core;
 
-// The local harness supplies an explicit, staged build. These files are pinned
-// from measurement through launch/adoption. No installed app selects a build here.
+// Pin the launch chain from measurement through launch/adoption. The product
+// always uses adjacent files. Only an isolated fixture can select a test root.
 internal sealed class PilotGeneration : IDisposable
 {
     internal const string Launcher = "SumaFile.PilotSupervisor.exe";
@@ -22,7 +22,10 @@ internal sealed class PilotGeneration : IDisposable
     internal bool HasDelta { get; private set; }
     internal string? NextWorkerDigest { get; private set; }
 
-    internal PilotGeneration(string root)
+    internal static PilotGeneration ForProfile(string root, string profile) =>
+        new(root, BackgroundTransfers.IsProfile(profile));
+
+    internal PilotGeneration(string root, bool background = false)
     {
         // Both launchers inherit the caller's token. Check it again inside
         // the supervisor before opening a profile or starting an engine.
@@ -30,27 +33,32 @@ internal sealed class PilotGeneration : IDisposable
         const int tokenElevation = 20;
         if (!GetTokenInformation(identity.AccessToken, tokenElevation, out var elevated, sizeof(uint),
                 out var size) || size != sizeof(uint))
-            throw new UnauthorizedAccessException("Windows could not verify the pilot process token.");
+            throw new UnauthorizedAccessException("Windows could not verify the transfer process token.");
         if (elevated != 0)
-            throw new UnauthorizedAccessException("The pilot requires a non-administrator window. Open PowerShell from Win+R and rerun the test.");
+            throw new UnauthorizedAccessException("Open SumaFile without administrator privileges for background transfers.");
         Root = Path.TrimEndingDirectorySeparator(Path.GetFullPath(root));
-        if (!string.Equals(Root, Environment.GetEnvironmentVariable("SUMAFILE_ENGINE_TEST_ROOT"),
+        var expected = background ? BackgroundTransfers.Install : Environment.GetEnvironmentVariable("SUMAFILE_ENGINE_TEST_ROOT");
+        if (!string.Equals(Root, expected,
             StringComparison.OrdinalIgnoreCase) || Root.StartsWith(@"\\", StringComparison.Ordinal)
             || new System.IO.DriveInfo(Path.GetPathRoot(Root)!).DriveType != DriveType.Fixed)
-            throw new InvalidOperationException("Select an explicit local pilot build.");
+            throw new InvalidOperationException("The transfer runtime requires its original local installation.");
         SyncPaths.VerifyRoot(Root);
         try
         {
             using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
             hash.AppendData(Encoding.UTF8.GetBytes(Root.ToUpperInvariant() + "\0"));
-            var files = new List<string> { Launcher, "SumaFile.PilotSupervisor.dll", "SumaFile.PilotSupervisor.deps.json",
+            var files = background ? new List<string> { BackgroundTransfers.Supervisor,
+                "SumaFile.Supervisor.dll", "SumaFile.Supervisor.deps.json", "SumaFile.Supervisor.runtimeconfig.json",
+                "SumaFile.exe", "SumaFile.dll", "SumaFile.deps.json", "SumaFile.runtimeconfig.json",
+                "SimpleFile.Core.dll", "SimpleFile.Ipc.dll", Engine, "simplefile-service.exe" }
+                : new List<string> { Launcher, "SumaFile.PilotSupervisor.dll", "SumaFile.PilotSupervisor.deps.json",
                 "SumaFile.PilotSupervisor.runtimeconfig.json", "SumaFile.PilotClient.exe", "SumaFile.PilotClient.dll",
                 "SumaFile.PilotClient.deps.json", "SumaFile.PilotClient.runtimeconfig.json",
                 "SimpleFile.Core.dll", "SimpleFile.Ipc.dll",
                 Engine, "simplefile-service.exe" };
-            if (File.Exists(Path.Combine(Root, PilotDeltaWorker.Executable)))
+            if (!background && File.Exists(Path.Combine(Root, PilotDeltaWorker.Executable)))
                 files.Add(PilotDeltaWorker.Executable);
-            if (Directory.Exists(Path.Combine(Root, "desktop")))
+            if (!background && Directory.Exists(Path.Combine(Root, "desktop")))
             {
                 SyncPaths.VerifyRoot(Path.Combine(Root, "desktop"));
                 foreach (var name in new[] { "SumaFile.exe", "SumaFile.dll", "SimpleFile.Core.dll", "SimpleFile.Ipc.dll",
@@ -61,8 +69,8 @@ internal sealed class PilotGeneration : IDisposable
             {
                 var file = FileRevision.OpenOrdinaryFile(Path.Combine(Root, name));
                 _pins.Add(file);
-                if (name == PilotDeltaWorker.Executable && !FileRevision.IsPlainInventoryFile(file.SafeFileHandle))
-                    throw new InvalidDataException("The delta helper is not an ordinary staged file.");
+                if ((background || name == PilotDeltaWorker.Executable) && !FileRevision.IsPlainInventoryFile(file.SafeFileHandle))
+                    throw new InvalidDataException("A runtime component is not an ordinary file.");
                 hash.AppendData(Encoding.UTF8.GetBytes(name + "\0"));
                 hash.AppendData(SHA256.HashData(file));
             }
@@ -129,7 +137,8 @@ internal static partial class FileRevision
 
     internal static SafeFileHandle AcquirePilotTransitionLock(string profile, string name)
     {
-        if (name is not ("desktop-supervisor.lock" or "engine-supervisor.lock" or "selection.lock" or "launch.lock" or "drain.lock"))
+        if (name is not ("desktop-supervisor.lock" or "engine-supervisor.lock" or "selection.lock" or "launch.lock"
+            or "drain.lock" or "background-initialize.lock" or "background-start.lock"))
             throw new InvalidDataException("Unknown pilot lock.");
         var path = NativePath.Win32Path(Path.Combine(profile, name))
             ?? throw new InvalidDataException("Invalid supervisor lock path.");
@@ -179,7 +188,9 @@ internal sealed class PilotEndpoint
     }
 
     private static byte[] Entropy(string profile, string generation) =>
-        Encoding.UTF8.GetBytes($"SumaFile.engine.v1\0{generation}\0{profile}\0{Identity(profile)}");
+        Encoding.UTF8.GetBytes(BackgroundTransfers.IsProfile(profile)
+            ? $"SumaFile.background.v1\0{profile}\0{Identity(profile)}"
+            : $"SumaFile.engine.v1\0{generation}\0{profile}\0{Identity(profile)}");
 
     internal void Save(string profile)
     {
@@ -205,7 +216,9 @@ internal sealed class PilotEndpoint
         using var current = Process.GetCurrentProcess();
         if (registration is not { Token.Length: 64, Pipe.Length: 32, Epoch.Length: <= 128, Failures.Length: <= CrashLimit }
             || registration.Failures.Any(t => t <= 0)
-            || registration.Generation != generation || registration.ProfileId != Identity(profile)
+            || registration.Generation is not { Length: 64 } || !registration.Generation.All(char.IsAsciiHexDigit)
+            || registration.Generation != generation && !(registration.Retired && BackgroundTransfers.IsProfile(profile))
+            || registration.ProfileId != Identity(profile)
             || registration.Session < 0 || (!registration.Retired && registration.Session != current.SessionId)
             || registration.Pid <= 0 || registration.Created <= 0
             || !Guid.TryParseExact(registration.Pipe, "N", out _)
@@ -299,14 +312,20 @@ internal static class PilotRuntime
         JobObject? job = null, string? hold = null)
     {
         ct.ThrowIfCancellationRequested();
-        using var build = new PilotGeneration(root);
+        var background = BackgroundTransfers.IsProfile(profile);
+        if (background)
+        {
+            if (hold is not null) throw new InvalidDataException("Test barriers are disabled.");
+            BackgroundTransfers.RequireProfile(profile);
+        }
+        using var build = PilotGeneration.ForProfile(root, profile);
         var launch = new PilotLaunch(profile, build.Digest, PilotEndpoint.Identity(profile), hold);
-        var start = new ProcessStartInfo(Path.Combine(build.Root, PilotGeneration.Launcher))
+        var start = new ProcessStartInfo(Path.Combine(build.Root, background ? BackgroundTransfers.Supervisor : PilotGeneration.Launcher))
         {
             UseShellExecute = false, CreateNoWindow = true, RedirectStandardInput = true,
             WorkingDirectory = build.Root,
         };
-        var process = Process.Start(start) ?? throw new IOException("Cannot launch pilot supervisor.");
+        var process = Process.Start(start) ?? throw new IOException("Cannot launch the transfer supervisor.");
         try
         {
             // A test may enclose the whole graph in a cleanup job. The client
@@ -321,7 +340,7 @@ internal static class PilotRuntime
 
     internal static async Task WaitForSupervisorAsync(string root, string profile, Process supervisor, CancellationToken ct)
     {
-        using var build = new PilotGeneration(root);
+        using var build = PilotGeneration.ForProfile(root, profile);
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
         timeout.CancelAfter(TimeSpan.FromSeconds(20));
         var created = supervisor.StartTime.ToFileTimeUtc();
@@ -342,7 +361,7 @@ internal static class PilotRuntime
 
     internal static async Task<PilotSession> ConnectAsync(string root, string profile, CancellationToken ct)
     {
-        using var build = new PilotGeneration(root);
+        using var build = PilotGeneration.ForProfile(root, profile);
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
         timeout.CancelAfter(TimeSpan.FromSeconds(15));
         while (true)

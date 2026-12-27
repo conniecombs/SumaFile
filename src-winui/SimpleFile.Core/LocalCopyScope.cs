@@ -26,7 +26,7 @@ internal sealed class LocalCopyScope : IDisposable
         return parts.Length <= MaxDepth && parts.All(ValidPart);
     }
 
-    private static bool ValidPart(string name) => name.Length <= 255 && SyncPaths.ValidPart(name)
+    internal static bool ValidPart(string name) => name.Length <= 255 && SyncPaths.ValidPart(name)
         && !name.Any(char.IsControl) && !SyncPaths.Leftover(name);
 
     // A pending engine claim follows its leaf even if a parent was renamed
@@ -88,6 +88,11 @@ internal sealed class LocalCopyScope : IDisposable
     // disappears. This check is lexical only, even for a missing drive.
     private static string VerifiedRoot(string profile, string source, string destination)
     {
+        if (BackgroundTransfers.IsProfile(profile))
+        {
+            BackgroundTransfers.CheckPair(Path.GetDirectoryName(profile)!, source, destination);
+            return Path.GetDirectoryName(destination)!;
+        }
         static bool DrivePath(string path) => path.Length >= 3 && char.IsAsciiLetter(path[0])
             && path[1] == ':' && path[2] == '\\';
         if (!DrivePath(profile) || !DrivePath(destination) || !char.IsAsciiLetterUpper(destination[0]) ||
@@ -107,7 +112,8 @@ internal sealed class LocalCopyScope : IDisposable
     {
         var output = VerifiedRoot(profile, source, destination);
         RequireSelectable(source, destination);
-        if (output[0] != char.ToUpperInvariant(profile[0]) && authorizedDrive != output[0].ToString())
+        if (!BackgroundTransfers.IsProfile(profile) && output[0] != char.ToUpperInvariant(profile[0]) &&
+            authorizedDrive != output[0].ToString())
             throw new InvalidDataException("The selected drive is not enabled for verified moves.");
         return output;
     }
@@ -135,6 +141,13 @@ internal sealed class LocalCopyScope : IDisposable
     internal static bool Nested(string profile, string source, string destination,
         bool alternate = false, bool replace = false, bool verifiedMove = false)
     {
+        if (BackgroundTransfers.IsProfile(profile))
+        {
+            if (alternate && replace || verifiedMove && (alternate || replace))
+                throw new InvalidDataException("Incompatible transfer choices.");
+            BackgroundTransfers.CheckPair(Path.GetDirectoryName(profile)!, source, destination, alternate);
+            return true;
+        }
         if (verifiedMove)
         {
             if (alternate || replace) throw new InvalidDataException("A verified move cannot resolve a copy conflict.");
@@ -215,12 +228,18 @@ internal sealed class LocalCopyScope : IDisposable
     // bounded walk. Keep every parent stable until preflight completes.
     internal void Pin(string path)
     {
-        if (!IsFolder(Path.Combine(_root, "input"), path) && !IsFolder(_output, path))
+        var background = BackgroundTransfers.IsWorkspace(_root);
+        if (background)
+        {
+            BackgroundTransfers.CheckPath(_root, path, folder: true);
+            BackgroundTransfers.RequireVolume(path);
+        }
+        else if (!IsFolder(Path.Combine(_root, "input"), path) && !IsFolder(_output, path))
             throw new InvalidDataException("The folder is outside the copy workspace.");
         foreach (var folder in PilotInventory.Ancestors(path))
         {
             if (_held.Contains(folder)) continue;
-            _pins.Push(folder.Length > _root.Length
+            _pins.Push(background || folder.Length > _root.Length
                 ? FileRevision.HoldCopyFolder(folder) : PilotInventory.PinFolder(folder));
             _held.Add(folder);
         }

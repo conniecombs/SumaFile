@@ -1,11 +1,11 @@
 //! A scoped service session for staged copies, replacements and file moves.
-//! Only the pilot build understands the launch options. An ordinary session
-//! cannot enter this mode through IPC.
+//! The engine and the isolated service adapter share one implementation.
+//! An ordinary service session cannot enter this mode through IPC.
 mod admission;
 mod catalog;
 mod conflict;
 mod folder;
-#[cfg(feature = "engine-pilot")]
+#[cfg(feature = "engine")]
 pub(crate) mod handoff;
 mod history;
 mod live;
@@ -14,6 +14,7 @@ mod migration;
 mod move_file;
 mod replacement;
 mod retention;
+mod review;
 mod scope;
 mod store;
 mod verified_move;
@@ -26,6 +27,7 @@ pub(crate) use live::{
 };
 pub(crate) use move_file::{submit_move, SubmitMove};
 pub(crate) use replacement::{submit_replace, SubmitReplace};
+pub(crate) use review::{preserve, reviews, ReviewCommand, ReviewRequest};
 use scope::validate_scope;
 
 use serde::{Deserialize, Serialize};
@@ -177,6 +179,11 @@ struct Execution {
 
 static FIXTURE: OnceLock<Fixture> = OnceLock::new();
 
+// A fixture-enabled binary can only be used by the isolated pilot, even
+// when Cargo features have been unified by an all-features workspace build.
+pub(crate) const BACKGROUND: bool =
+    cfg!(all(feature = "engine", not(feature = "local-copy-pilot")));
+
 pub fn active() -> bool {
     FIXTURE.get().is_some()
 }
@@ -199,31 +206,30 @@ fn open_profile() -> Result<(PathBuf, Vec<File>, File), String> {
     let profile = PathBuf::from(
         std::env::var_os("SIMPLEFILE_APP_DATA_DIR").ok_or("Missing isolated profile")?,
     );
-    let root = profile.parent().ok_or("Missing fixture root")?;
-    let drive = profile.ancestors().last().ok_or("Missing fixture drive")?;
+    let root = profile.parent().ok_or("Missing transfer root")?;
+    let drive = profile.ancestors().last().ok_or("Missing transfer drive")?;
     let wide: Vec<_> = drive.to_string_lossy().encode_utf16().chain([0]).collect();
     if !profile.is_absolute()
         || !matches!(profile.components().next(), Some(std::path::Component::Prefix(p))
             if matches!(p.kind(), std::path::Prefix::Disk(_)))
         || profile.file_name() != Some("profile".as_ref())
+        || BACKGROUND != scope::background(root)
         || !volume::is_local_fixed_volume(&profile)
         || volume::windows_volume_file_system(&wide).as_deref() != Some("NTFS")
         || std::env::var_os("SIMPLEFILE_METADATA_DB").as_deref()
             != Some(profile.join("metadata.db").as_os_str())
     {
-        return Err("The pilot requires an isolated fixed NTFS profile".into());
+        return Err("The transfer engine requires a dedicated fixed NTFS profile".into());
     }
     let mut directories = Vec::new();
     for path in root.ancestors().filter(|p| *p != drive) {
         directories.push(directory(path)?);
     }
-    for path in [
-        &profile,
-        &profile.join("transfer-queue"),
-        &root.join("input"),
-        &root.join("output"),
-    ] {
-        directories.push(directory(path)?);
+    directories.push(directory(&profile)?);
+    directories.push(directory(&profile.join("transfer-queue"))?);
+    if !BACKGROUND {
+        directories.push(directory(&root.join("input"))?);
+        directories.push(directory(&root.join("output"))?);
     }
     // The client created this binding before it wrote the proposal. Never
     // initialize or repair it on launch, including after an interrupted copy.
@@ -239,6 +245,9 @@ fn open_profile() -> Result<(PathBuf, Vec<File>, File), String> {
 }
 
 pub fn configure() -> Result<(), String> {
+    if !cfg!(feature = "local-copy-pilot") {
+        return Err("The service fixture is disabled".into());
+    }
     let operation_id = std::env::var_os("SUMAFILE_COPY_PILOT_ID").ok_or("Missing copy ID")?;
     let operation_id = operation_id.into_string().map_err(|_| "Invalid copy ID")?;
     let (profile, directories, mut owner) = open_profile()?;
@@ -301,6 +310,9 @@ fn register(
 // The parent observes successful promotions over redirected stdout even if
 // this process exits before the queue can record a receipt.
 fn boundary(fixture: &Fixture, id: &str, point: &str) {
+    if !cfg!(feature = "local-copy-pilot") {
+        return;
+    }
     if std::env::var_os("SUMAFILE_COPY_TEST_TRACE").is_some() {
         let mut output = std::io::stdout().lock();
         let _ = writeln!(output, "{id} {point}");
@@ -399,7 +411,8 @@ fn hold_for_test(
     point: &str,
     name: &str,
 ) -> Result<(), String> {
-    if fixture.stop.as_deref() == Some(point)
+    if cfg!(feature = "local-copy-pilot")
+        && fixture.stop.as_deref() == Some(point)
         && fixture
             .stop_id
             .as_deref()

@@ -32,7 +32,7 @@ public sealed class LocalCopyRouteTests
     public void EveryReviewedEntryHasAnOwnerAndAStopCondition()
     {
         Assert.Equal(112, Protocol.DomainMethodCount);
-        Assert.Equal(19, Protocol.PilotDomainMethodCount);
+        Assert.Equal(21, Protocol.PilotDomainMethodCount);
         Assert.True(PilotRoutes.MatchesProtocol(Protocol.DomainMethods, Protocol.PilotDomainMethods));
         var names = new HashSet<string>(StringComparer.Ordinal);
         foreach (var route in PilotRoutes.Inventory)
@@ -102,6 +102,7 @@ public sealed class LocalCopyRouteTests
         [
             "get_local_copy_admission", "get_local_copy_snapshot", "get_local_copy_page",
             "wait_local_copy_change", "get_local_copy_progress", "get_local_copy_pause", "get_local_copy_history",
+            "get_local_copy_reviews",
         ];
         string[] settlement =
         [

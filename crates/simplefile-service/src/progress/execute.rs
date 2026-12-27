@@ -1234,11 +1234,11 @@ fn copy_file_attempt_versioned(
 
     let mut stage = match first_open {
         Ok(file) => {
-            #[cfg(all(windows, feature = "local-copy-pilot"))]
+            #[cfg(all(windows, feature = "durable-transfers"))]
             let compressed = crate::local_copy::active()
                 && !moving
                 && prepare_engine_compression(&file, &source.initial, dst)?;
-            #[cfg(not(all(windows, feature = "local-copy-pilot")))]
+            #[cfg(not(all(windows, feature = "durable-transfers")))]
             let compressed = false;
             if native.is_none() && !compressed && !engine_sparse(&source.initial) {
                 attempt.preallocate(&file);
@@ -1997,7 +1997,7 @@ impl CopyAttempt<'_> {
         }
         #[cfg(not(all(test, windows)))]
         let _ = native;
-        #[cfg(all(windows, feature = "local-copy-pilot"))]
+        #[cfg(all(windows, feature = "durable-transfers"))]
         if engine_sparse(&source.initial) {
             // Keep the sequential reader, including its checksum, cancellation,
             // checkpoint and progress accounting over the full logical file.
@@ -2333,7 +2333,7 @@ mod attempt_tests {
     use super::test_faults;
     use sumafile_transfer::ops::{Counter, Op};
 
-    #[cfg(all(windows, feature = "local-copy-pilot"))]
+    #[cfg(all(windows, feature = "durable-transfers"))]
     #[test]
     fn isolated_copy_does_not_reopen_or_reschedule_a_failed_writer() {
         let job = Copying::new("isolated_retry");
@@ -2355,7 +2355,7 @@ mod attempt_tests {
         assert_same(source, &bytes_of(4097));
     }
 
-    #[cfg(all(windows, feature = "local-copy-pilot"))]
+    #[cfg(all(windows, feature = "durable-transfers"))]
     #[test]
     fn isolated_copy_never_publishes_by_name_after_a_handle_refusal() {
         use crate::transfer_journal::StagingLease;
@@ -2540,7 +2540,7 @@ pub(super) fn keep_encrypted(
     if attributes.file_attributes() & FILE_ATTRIBUTE_ENCRYPTED != 0 {
         return Ok(first_open);
     }
-    #[cfg(feature = "local-copy-pilot")]
+    #[cfg(feature = "durable-transfers")]
     if crate::local_copy::active() {
         // EncryptFileW requires closing the guarded handle and operates by
         // name. Only an already encrypted stage can receive these bytes.
@@ -3919,7 +3919,7 @@ fn discard_stripes(dst_file: &fs::File, dst: &Path, failure: Failure) -> Failure
 // A new NTFS stage inherits its parent's compression. Match the selected
 // source before allocating or writing bytes, including clearing inheritance
 // before the sparse writer runs. Never alter a directory or the source.
-#[cfg(all(windows, feature = "local-copy-pilot"))]
+#[cfg(all(windows, feature = "durable-transfers"))]
 fn prepare_engine_compression(
     file: &fs::File,
     source: &fs::Metadata,
@@ -3984,27 +3984,27 @@ fn prepare_engine_compression(
 }
 
 fn engine_sparse(_source: &fs::Metadata) -> bool {
-    #[cfg(all(windows, feature = "local-copy-pilot"))]
+    #[cfg(all(windows, feature = "durable-transfers"))]
     {
         use std::os::windows::fs::MetadataExt;
         use windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_SPARSE_FILE;
         crate::local_copy::active() && _source.file_attributes() & FILE_ATTRIBUTE_SPARSE_FILE != 0
     }
-    #[cfg(not(all(windows, feature = "local-copy-pilot")))]
+    #[cfg(not(all(windows, feature = "durable-transfers")))]
     false
 }
 
 // NTFS releases sparse regions at 64 KiB granularity. The last run can
 // be shorter. Grow EOF even for an all-zero tail, before any checkpoint
 // may claim those bytes. Never skip reading or hashing the source.
-#[cfg(all(windows, feature = "local-copy-pilot"))]
+#[cfg(all(windows, feature = "durable-transfers"))]
 struct SparseWriter<'a> {
     file: &'a mut fs::File,
     destination: &'a Path,
     pass: &'a str,
 }
 
-#[cfg(all(windows, feature = "local-copy-pilot"))]
+#[cfg(all(windows, feature = "durable-transfers"))]
 impl Write for SparseWriter<'_> {
     fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
         const BLOCK: usize = 64 * 1024;
@@ -4561,9 +4561,9 @@ fn copy_file_once(
     let deny_writers = {
         use std::os::windows::fs::MetadataExt;
         use windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_ENCRYPTED;
-        #[cfg(feature = "local-copy-pilot")]
+        #[cfg(feature = "durable-transfers")]
         let isolated_copy = crate::local_copy::active();
-        #[cfg(not(feature = "local-copy-pilot"))]
+        #[cfg(not(feature = "durable-transfers"))]
         let isolated_copy = false;
         isolated_copy
             || (moving
@@ -4700,7 +4700,7 @@ fn plan_copy_destination(
         return Err(Failure::conflict(conflict_for_existing_destination(dst)));
     }
     let fresh_copy = !replace_existing && !exists && ctx.progress.operation_type == "copy";
-    #[cfg(all(windows, feature = "local-copy-pilot"))]
+    #[cfg(all(windows, feature = "durable-transfers"))]
     if crate::local_copy::active() && (!fresh_copy || use_inplace || mounted || cloud_destination) {
         return Err(Failure::new("Expected a new, staged local copy", false));
     }
@@ -4751,7 +4751,7 @@ enum PromotionReceipt {
 // The general service can retry by name when a filesystem refuses a handle
 // rename. An isolated NTFS operation needs continuous ownership of the very
 // handle that passed verification, including while publication was paused.
-#[cfg(all(windows, feature = "local-copy-pilot"))]
+#[cfg(all(windows, feature = "durable-transfers"))]
 fn publish_engine_copy(
     owner: &mut crate::transfer_journal::StagingLease,
     handle: Option<fs::File>,
@@ -4963,7 +4963,7 @@ impl FileCopy<'_> {
             .in_list(ctx.records.list())
         } else {
             let begin = || {
-                #[cfg(all(windows, feature = "local-copy-pilot"))]
+                #[cfg(all(windows, feature = "durable-transfers"))]
                 if crate::local_copy::active() && !moving {
                     return ctx.records.begin_compression_capable_copy(
                         &src.to_string_lossy(),
@@ -5221,7 +5221,7 @@ impl FileCopy<'_> {
             fresh_copy,
             fresh_cloud_copy,
         } = promotion;
-        #[cfg(all(windows, feature = "local-copy-pilot"))]
+        #[cfg(all(windows, feature = "durable-transfers"))]
         if crate::local_copy::active() {
             if let Some(error) = refused {
                 return Err(error);
@@ -5385,14 +5385,14 @@ impl FileCopy<'_> {
         let mut reconciled = false;
         let use_inplace = promotion.is_none();
         if let Some(promotion) = promotion {
-            #[cfg(all(windows, feature = "local-copy-pilot"))]
+            #[cfg(all(windows, feature = "durable-transfers"))]
             crate::local_copy::before_promotion(
                 ctx.operation_id,
                 &stage.staged_path,
                 written_file.as_ref(),
             )?;
             let receipt = self.publish(ctx, &mut stage, promotion, &mut written_file, &version)?;
-            #[cfg(all(windows, feature = "local-copy-pilot"))]
+            #[cfg(all(windows, feature = "durable-transfers"))]
             if let PromotionReceipt::Owned(handle) = &receipt {
                 crate::local_copy::after_promotion(ctx.operation_id, handle.as_ref());
             }
@@ -5615,7 +5615,7 @@ fn resume_header(
     source: RetrySource,
 ) -> Option<sumafile_transfer::resume::Header> {
     // A new pilot ticket must never claim an unrelated legacy checkpoint.
-    #[cfg(all(windows, feature = "local-copy-pilot"))]
+    #[cfg(all(windows, feature = "durable-transfers"))]
     if crate::local_copy::active() {
         return None;
     }

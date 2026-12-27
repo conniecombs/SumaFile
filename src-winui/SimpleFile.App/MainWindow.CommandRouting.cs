@@ -38,6 +38,7 @@ public sealed partial class MainWindow
             ["clipboard-history"] = ShowClipboardHistoryAsync,
             ["operation-history"] = ShowOperationHistoryAsync,
             ["transfers"] = () => RunSyncCommand(() => ShowTransferProgressWindow()),
+            ["background-transfers"] = () => BackgroundActivation.SwitchAsync(this, _workspace, _transfer),
             ["clear-recent-history"] = () => ClearRecentHistoryAsync(),
             ["undo"] = UndoLastAsync,
             ["redo"] = RedoLastAsync,

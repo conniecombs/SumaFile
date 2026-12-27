@@ -64,7 +64,8 @@ pub(super) fn authorize(profile: &Path, destination: &str) -> Result<Option<File
         .to_str()
         .and_then(|s| s.get(..1))
         .ok_or("Missing profile drive")?;
-    if !drive.eq_ignore_ascii_case(local)
+    if !super::BACKGROUND
+        && !drive.eq_ignore_ascii_case(local)
         && std::env::var("SUMAFILE_PILOT_MOVE_DRIVE").as_deref() != Ok(drive)
     {
         return Err("The output drive was not selected for this session".into());

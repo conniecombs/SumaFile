@@ -387,7 +387,7 @@ pub(crate) fn transfer_items_with_tuning_blocking(
     )
 }
 
-#[cfg(all(windows, feature = "local-copy-pilot"))]
+#[cfg(all(windows, feature = "durable-transfers"))]
 fn engine_copy_policy() -> tuning::Policy {
     // Both limits include the initial attempt. Never reopen an existing
     // partial by name or schedule another pass for an accepted ticket.
@@ -401,7 +401,7 @@ fn engine_copy_policy() -> tuning::Policy {
     }
 }
 
-#[cfg(all(windows, feature = "local-copy-pilot"))]
+#[cfg(all(windows, feature = "durable-transfers"))]
 pub(crate) fn copy_staged_file(
     source: String,
     folder: String,
@@ -423,7 +423,7 @@ pub(crate) fn copy_staged_file(
 
 // Keep both already has a reviewed, reserved name. Do not ask the normal
 // conflict planner to choose a fresh suffix if that name becomes occupied.
-#[cfg(all(windows, feature = "local-copy-pilot"))]
+#[cfg(all(windows, feature = "durable-transfers"))]
 pub(crate) fn copy_staged_alternate(
     source: String,
     destination: String,
@@ -446,7 +446,7 @@ pub(crate) fn copy_staged_alternate(
     )
 }
 
-#[cfg(all(windows, feature = "local-copy-pilot"))]
+#[cfg(all(windows, feature = "durable-transfers"))]
 fn run_staged_copy(
     request: Request,
     folder: String,
@@ -475,7 +475,7 @@ pub(crate) fn review_transfer_hold(_destination: &str, _expected: &str) -> Resul
 // here could also roll back an unrelated move or remove another job's
 // partials. The isolated engine never inherits those directory-wide rights.
 fn recover_transfer_folder(folder: &std::path::Path) -> Result<(), String> {
-    #[cfg(all(windows, feature = "local-copy-pilot"))]
+    #[cfg(all(windows, feature = "durable-transfers"))]
     if crate::local_copy::active() {
         return Ok(());
     }

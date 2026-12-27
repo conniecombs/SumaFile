@@ -1,0 +1,300 @@
+using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Controls;
+using SimpleFile.Core;
+using Windows.Storage.Pickers;
+
+namespace SimpleFile.App;
+
+public sealed partial class BackgroundTransferWindow : Window
+{
+    private readonly CancellationTokenSource _lifetime = new();
+    private readonly DispatcherTimer _timer = new() { Interval = TimeSpan.FromSeconds(1) };
+    private readonly UiActionRunner _actions;
+    private Task _poll = Task.CompletedTask;
+    private PilotDesktopController? _controller;
+    private PilotDesktopState? _state;
+    private MainWindow? _explorer;
+    private bool _closed, _busy, _rendering;
+    private string? _warning;
+    private PilotCopy? Selected => Copies.SelectedItem is PilotCopy item
+        ? _state?.Copies.FirstOrDefault(copy => copy.Id == item.Id) : null;
+
+    public BackgroundTransferWindow()
+    {
+        InitializeComponent();
+        _actions = new((_, message) => Notice.Text = _warning = message);
+        SecondaryWindowChrome.Apply(this, Title, 900, 720);
+        SecondaryWindowChrome.ApplyMinimum(this, 620, 580);
+        FromFolder.Text = TakeFolder("SUMAFILE_BACKGROUND_INPUT");
+        ToFolder.Text = TakeFolder("SUMAFILE_BACKGROUND_OUTPUT");
+        _timer.Tick += (_, _) =>
+        {
+            if (!_busy) _poll = _actions.RunAsync("Check transfers", () => UpdateAsync(manual: false));
+        };
+        Body.Loaded += (_, _) =>
+        {
+            if (_controller is null) Run("Connect to transfers", () => UpdateAsync());
+        };
+        Closed += (_, _) =>
+        {
+            _closed = true;
+            _actions.Close();
+            _timer.Stop();
+            _lifetime.Cancel();
+            _windowSession?.Dispose();
+            if (!_busy) _ = _actions.RunAsync("Disconnect", DetachAsync);
+        };
+    }
+
+    private void Run(string title, Func<Task> action) => _ = _actions.RunAsync(title, async () =>
+    {
+        // A background poll should never swallow an explicit click.
+        await _poll;
+        if (!_closed && !_busy) await action();
+    });
+
+    private static string TakeFolder(string key)
+    {
+        var folder = Environment.GetEnvironmentVariable(key);
+        Environment.SetEnvironmentVariable(key, null);
+        return folder is { Length: > 3 } && char.IsAsciiLetter(folder[0]) && folder[1..3] == @":\"
+            ? folder : "";
+    }
+
+    private async Task DetachAsync()
+    {
+        var old = _controller;
+        _controller = null;
+        if (old is not null) await old.DisposeAsync();
+    }
+
+    // Only one refresh or explicit command may use the monitor at a time.
+    // A failed command is never replayed by Refresh or by a timer tick.
+    private async Task UpdateAsync(bool manual = true, Func<PilotDesktopController, CancellationToken, Task>? action = null)
+    {
+        if (_closed || _busy) return;
+        _busy = true;
+        if (manual)
+        {
+            _warning = null;
+            SetControls(false);
+        }
+        try
+        {
+            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(_lifetime.Token);
+            timeout.CancelAfter(TimeSpan.FromSeconds(45));
+            var ct = timeout.Token;
+            if (_controller is null)
+            {
+                await RegisterWindowAsync(ct);
+                if (_closed) return;
+                var session = await Task.Run(() => BackgroundRuntime.OpenAsync(ct), ct);
+                _controller = new(BackgroundTransfers.Install, BackgroundTransfers.Profile, _safeMode, attached: session);
+            }
+            if (action is not null) await Task.Run(() => action(_controller, ct), ct);
+            var next = await Task.Run(() => _controller.RefreshAsync(manual, ct), ct);
+            if (_closed) return;
+            Render(next);
+            _windowSession?.Ready();
+            _timer.Start();
+        }
+        catch (Exception error)
+        {
+            _timer.Stop();
+            if (!_closed)
+            {
+                Notice.Text = error is PilotRestartLimitException
+                    ? "Automatic restart is paused after repeated failures. Refresh later to reconnect."
+                    : $"{error.Message} Refresh to check the recorded outcome before trying again.";
+                _state = null;
+            }
+            await DetachAsync();
+        }
+        finally
+        {
+            _busy = false;
+            if (_closed) await DetachAsync();
+            else SetControls(_state is not null);
+        }
+    }
+
+    private void Render(PilotDesktopState next)
+    {
+        var previous = _state;
+        _state = next;
+        if (previous is null || !previous.Copies.Select(c => (c.Id, c.Name, c.Status))
+                .SequenceEqual(next.Copies.Select(c => (c.Id, c.Name, c.Status))))
+        {
+            var id = (Copies.SelectedItem as PilotCopy)?.Id;
+            _rendering = true;
+            try
+            {
+                Copies.ItemsSource = next.Copies;
+                Copies.SelectedItem = next.Copies.FirstOrDefault(copy => copy.Id == id) ?? next.Copies.FirstOrDefault();
+            }
+            finally { _rendering = false; }
+        }
+        Empty.Visibility = next.Copies.Length == 0 ? Visibility.Visible : Visibility.Collapsed;
+        Notice.Text = _warning ?? next.CapacityBlock ?? (next.Frozen ? "New transfers are paused." :
+            next.Copies.Any(c => c.Active) ? "Transfers are running." : "Connected. Ready for transfers.");
+    }
+
+    private void SetControls(bool ready)
+    {
+        var copy = Selected;
+        var writable = ready && _state is { Frozen: false, SafeMode: false };
+        Recover.Visibility = _safeMode || _state is { Frozen: true } ? Visibility.Visible : Visibility.Collapsed;
+        Recover.Content = _safeMode ? "Enable transfer controls" : "Resume accepting transfers";
+        Recover.IsEnabled = ready;
+        Open.IsEnabled = ready && _explorer is not null || writable && _state!.CapacityBlock is null;
+        Refresh.IsEnabled = !_busy;
+        Stop.IsEnabled = ready && !_safeMode && _explorer is null && !_state!.Copies.Any(c => c.Active);
+        Pause.IsEnabled = writable && copy?.CanPauseOrResume == true;
+        Pause.Content = copy?.Pause?.Requested == true ? "Resume" : "Pause";
+        CancelJob.IsEnabled = writable && copy?.CanControl == true;
+        History.IsEnabled = writable && copy is { UndoEligible: true } or { RedoEligible: true };
+        History.Content = copy?.RedoEligible == true ? "Redo" : "Undo";
+        Review.Visibility = copy?.RequiresReview == true ? Visibility.Visible : Visibility.Collapsed;
+        Review.IsEnabled = writable && copy is { Active: false, RequiresReview: true };
+        Progress.Visibility = copy?.Active == true ? Visibility.Visible : Visibility.Collapsed;
+        Progress.IsIndeterminate = copy is { Active: true, Progress: null };
+        Detail.Text = copy is null ? "" : $"{copy.Status}   ·   {copy.Name}";
+        if (copy?.Progress is { } sample)
+        {
+            Progress.Value = sample.TotalBytes <= 0 ? 0 : Math.Clamp(100d * sample.BytesTransferred / sample.TotalBytes, 0, 100);
+            Detail.Text = $"{copy.Status}   ·   {TransferProgressFormatter.FormatBytes((ulong)sample.BytesTransferred)} of " +
+                $"{TransferProgressFormatter.FormatBytes((ulong)sample.TotalBytes)}   ·   {copy.Name}";
+        }
+    }
+
+    private void SelectionChanged(object sender, SelectionChangedEventArgs args)
+    {
+        if (!_closed && !_rendering) SetControls(!_busy && _state is not null);
+    }
+
+    private void RefreshClick(object sender, RoutedEventArgs args) => Run("Refresh", () => UpdateAsync());
+    private void PauseClick(object sender, RoutedEventArgs args)
+    {
+        if (Selected is { Pause: { } pause } copy)
+            Run("Pause or resume", () => UpdateAsync(action: (monitor, ct) => monitor.ControlAsync(copy, !pause.Requested, ct)));
+    }
+
+    private void CancelClick(object sender, RoutedEventArgs args)
+    {
+        if (Selected is { } copy) Run("Cancel transfer", () => UpdateAsync(action: (monitor, ct) => monitor.ControlAsync(copy, null, ct)));
+    }
+
+    private void HistoryClick(object sender, RoutedEventArgs args)
+    {
+        if (Selected is { } copy) Run("Change history", () => UpdateAsync(action: (monitor, ct) => monitor.ChangeHistoryAsync(copy, ct)));
+    }
+
+    private void ReviewClick(object sender, RoutedEventArgs args) => Run("Review transfer", ReviewAsync);
+
+    private async Task ReviewAsync()
+    {
+        if (Selected is not { RequiresReview: true } copy) return;
+        var dialog = new ContentDialog
+        {
+            XamlRoot = Content.XamlRoot,
+            Title = "Have you checked both locations?",
+            Content = new TextBlock
+            {
+                Text = $"{copy.Name}\n\nSumaFile could not confirm the outcome. Check both folders and keep any " +
+                    "recovery files you need. Marking this reviewed leaves every file as it is and releases the " +
+                    "reservation for future transfers. The interrupted action cannot be retried or undone here.",
+                TextWrapping = TextWrapping.Wrap,
+                IsTextSelectionEnabled = true,
+            },
+            PrimaryButtonText = "Keep files and mark reviewed",
+            CloseButtonText = "Leave for review",
+            DefaultButton = ContentDialogButton.Close,
+        };
+        if (await DialogHost.ShowAsync(dialog) == ContentDialogResult.Primary)
+            Run("Keep files", () => UpdateAsync(action: (monitor, ct) => monitor.PreserveAsync(copy, ct)));
+    }
+
+    private void ChooseSource(object sender, RoutedEventArgs args) => Run("Choose source", () => ChooseAsync(FromFolder));
+    private void ChooseDestination(object sender, RoutedEventArgs args) => Run("Choose destination", () => ChooseAsync(ToFolder));
+    private async Task ChooseAsync(TextBox box)
+    {
+        try
+        {
+            var picker = new FolderPicker();
+            picker.FileTypeFilter.Add("*");
+            WinRT.Interop.InitializeWithWindow.Initialize(picker, WinRT.Interop.WindowNative.GetWindowHandle(this));
+            if (await picker.PickSingleFolderAsync() is { } folder && !_closed) box.Text = folder.Path;
+        }
+        catch (Exception error) { if (!_closed) Notice.Text = _warning = error.Message; }
+    }
+
+    private void OpenExplorer(object sender, RoutedEventArgs args) => Run("Open Explorer", OpenExplorerAsync);
+
+    private async Task OpenExplorerAsync()
+    {
+        if (_explorer is not null) { _explorer.Activate(); return; }
+        if (_busy || _closed || _safeMode) return;
+        _busy = true;
+        _warning = null;
+        SetControls(false);
+        ExplorerEngineRoute? route = null;
+        try
+        {
+            var from = FromFolder.Text;
+            var to = ToFolder.Text;
+            route = await Task.Run(() => new ExplorerEngineRoute(BackgroundTransfers.Install, BackgroundTransfers.Profile, from, to));
+            if (_closed) return;
+            await Task.Run(() => BackgroundWindowSession.Save(from, to));
+            if (_closed) return;
+            _explorer = MainWindow.OpenTransferExplorer(route);
+            route = null;
+            _explorer.Closed += (_, _) =>
+            {
+                _explorer = null;
+                if (!_closed) UpdateFolders();
+            };
+            _explorer.Activate();
+            UpdateFolders();
+        }
+        catch (Exception error) { if (!_closed) Notice.Text = _warning = error.Message; }
+        finally
+        {
+            route?.Dispose();
+            _busy = false;
+            if (_closed) await DetachAsync();
+            else SetControls(_state is not null);
+        }
+    }
+
+    private void UpdateFolders()
+    {
+        FromFolder.IsEnabled = ToFolder.IsEnabled = _explorer is null;
+        Open.Content = _explorer is null ? "Open Explorer" : "Show Explorer";
+    }
+
+    private void StopClick(object sender, RoutedEventArgs args) => Run("Stop background transfers", StopAsync);
+
+    private async Task StopAsync()
+    {
+        if (_busy || _closed || _explorer is not null) return;
+        _timer.Stop();
+        _busy = true;
+        SetControls(false);
+        try
+        {
+            if (await Task.Run(() => BackgroundRuntime.StopAsync(_lifetime.Token)))
+            {
+                if (!_closed) Close();
+                return;
+            }
+            _warning = "Close all transfer Explorer windows and resolve pending transfers before stopping.";
+        }
+        catch (Exception error) { _warning = error.Message; }
+        finally
+        {
+            _busy = false;
+            if (_closed) await DetachAsync();
+            else { Notice.Text = _warning ?? "Refresh to check the engine."; _timer.Start(); }
+        }
+    }
+}

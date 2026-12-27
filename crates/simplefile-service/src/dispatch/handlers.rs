@@ -75,7 +75,7 @@ pub(crate) fn dispatch(state: &mut SessionState, request: &JsonRpcRequest) -> Di
 
     // This process owns a disposable single-ticket or shared copy profile.
     // Never give it a second, legacy path to mutate the same destination.
-    #[cfg(all(windows, feature = "local-copy-pilot"))]
+    #[cfg(all(windows, feature = "durable-transfers"))]
     if crate::local_copy::active() && !is_control_method(&request.method) {
         use crate::local_copy::{
             Acknowledge, Lookup, PageRequest, SetAdmission, Submit, WaitRequest,
@@ -131,6 +131,22 @@ pub(crate) fn dispatch(state: &mut SessionState, request: &JsonRpcRequest) -> Di
                 match parse_params::<crate::local_copy::HistoryCommand>(request) {
                     Ok(params) => reply_blocking(request, BlockingLane::InOrder, move || {
                         crate::local_copy::apply_history(params)
+                    }),
+                    Err(response) => Dispatch::Reply(response),
+                }
+            }
+            METHOD_GET_LOCAL_COPY_REVIEWS => {
+                match parse_params::<crate::local_copy::ReviewRequest>(request) {
+                    Ok(params) => reply_blocking(request, BlockingLane::General, move || {
+                        crate::local_copy::reviews(params)
+                    }),
+                    Err(response) => Dispatch::Reply(response),
+                }
+            }
+            METHOD_PRESERVE_LOCAL_COPY_REVIEW => {
+                match parse_params::<crate::local_copy::ReviewCommand>(request) {
+                    Ok(params) => reply_blocking(request, BlockingLane::InOrder, move || {
+                        crate::local_copy::preserve(params)
                     }),
                     Err(response) => Dispatch::Reply(response),
                 }
@@ -1218,9 +1234,9 @@ fn handshake(state: &mut SessionState, request: &JsonRpcRequest) -> JsonRpcRespo
     state
         .binary_hot_frames
         .store(params.binary_hot_frames, Ordering::Relaxed);
-    #[cfg(all(windows, feature = "local-copy-pilot"))]
+    #[cfg(all(windows, feature = "durable-transfers"))]
     let pilot = crate::local_copy::active();
-    #[cfg(not(all(windows, feature = "local-copy-pilot")))]
+    #[cfg(not(all(windows, feature = "durable-transfers")))]
     let pilot = false;
     let mut result = json!({
         "protocolVersion": PROTOCOL_VERSION,

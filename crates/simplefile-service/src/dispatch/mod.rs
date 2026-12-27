@@ -145,7 +145,7 @@ pub(crate) enum DuplicateAction {
 #[derive(Debug)]
 pub(crate) enum Dispatch {
     Reply(JsonRpcResponse),
-    #[cfg(all(windows, feature = "local-copy-pilot"))]
+    #[cfg(all(windows, feature = "durable-transfers"))]
     WaitLocalCopy {
         id: Option<Value>,
         waiter: crate::local_copy::Waiter,

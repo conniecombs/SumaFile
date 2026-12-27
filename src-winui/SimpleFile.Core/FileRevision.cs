@@ -65,6 +65,8 @@ internal static partial class FileRevision
     internal static FileStream OpenForViewing(string path) =>
         OpenOrdinaryFile(path, FileShare.ReadWrite | FileShare.Delete);
 
+    internal static FileStream PinBrowserDatabase(string path) => OpenOrdinaryFile(path, FileShare.ReadWrite);
+
     internal static string ViewerVersion(FileStream file) =>
         OperatingSystem.IsWindows() && GetFileInformationByHandle(file.SafeFileHandle, out var info)
             ? Read(file.SafeFileHandle, info) : OperatingSystem.IsWindows() ? "" : Read(file.Name);

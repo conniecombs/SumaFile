@@ -142,7 +142,7 @@ internal static class ClassicMenuCatalog
                 Group("Toolbar", "customize-toolbar", "toggle-toolbar-labels")),
             Menu("Transfer",
                 Group("Destination", "transfer-to", "copy-to-pane", "move-to-pane", "compare-to-pane", "sync-folders"),
-                Group("Status", "transfers", "unfinished-transfers", "operation-history")),
+                Group("Status", "transfers", "background-transfers", "unfinished-transfers", "operation-history")),
             Menu("Organize",
                 Group("Files", "rename", "advanced-rename", "edit-metadata"),
                 Group("Labels", "rate-files", "color-label", "find-annotations", "manage-labels", "clear-tag-filter"),

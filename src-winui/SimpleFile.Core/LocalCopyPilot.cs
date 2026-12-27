@@ -54,10 +54,12 @@ internal static partial class LocalCopyPilot
         internal bool Verified => Kind == ActionKind.VerifiedMove;
     }
 
-    internal static void CreateSharedProfile(string profile)
+    internal static void CreateSharedProfile(string profile) => CreateInitialProfile(profile, SharedMarker);
+
+    internal static void CreateInitialProfile(string profile, string marker)
     {
         RequireProfile(profile);
-        using var owner = CreateOwner(profile, SharedMarker);
+        using var owner = CreateOwner(profile, marker);
         // Only the service initializing this new profile may consume the marker.
         using var initial = new FileStream(Path.Combine(profile, "local-copy.new"), FileMode.CreateNew,
             FileAccess.Write, FileShare.None);
@@ -97,6 +99,15 @@ internal static partial class LocalCopyPilot
         var owner = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
         try
         {
+            if (BackgroundTransfers.IsProfile(profile))
+            {
+                var expected = Encoding.ASCII.GetBytes(BackgroundTransfers.Marker(profile));
+                if (owner.Length != expected.Length) throw new InvalidDataException("Wrong background profile.");
+                Span<byte> binding = stackalloc byte[expected.Length];
+                owner.ReadExactly(binding);
+                if (!binding.SequenceEqual(expected)) throw new InvalidDataException("The background profile changed.");
+                return owner;
+            }
             if (owner.Length is not (9 or 74))
                 throw new InvalidDataException("Expected a shared local copy profile.");
             Span<byte> marker = stackalloc byte[(int)owner.Length];

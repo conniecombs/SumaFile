@@ -21,6 +21,8 @@ internal sealed class PilotMaintenance : IDisposable
         deadline.CancelAfter(TimeSpan.FromSeconds(15));
         ct = deadline.Token;
         ct.ThrowIfCancellationRequested();
+        var background = BackgroundTransfers.IsProfile(profile);
+        if (background && expected is not null) return null;
         if (!PilotRoutes.CoversEngineScope(Protocol.PilotDomainMethods)) return null;
         using var participant = expected is null ? PilotInstallation.Enter(profile, build.Digest) : null;
         var directory = FileRevision.HoldCopyFolder(profile);
@@ -30,7 +32,7 @@ internal sealed class PilotMaintenance : IDisposable
         {
             var record = PilotEndpoint.Read(profile, build.Digest);
             if (record is not { Retired: false, Epoch.Length: > 0 }) return null;
-            if (PilotUiLifetime.Status(profile).Running) return null;
+            if (!background && PilotUiLifetime.Status(profile).Running) return null;
             if (expected is not null && (expected.ProfileId != record.ProfileId || expected.Epoch != record.Epoch ||
                 expected.Pid != record.Pid || expected.Created != record.Created ||
                 expected.Supervisor != record.Supervisor || expected.SupervisorCreated != record.SupervisorCreated)) return null;
@@ -85,10 +87,11 @@ internal sealed class PilotMaintenance : IDisposable
             var locked = PilotEndpoint.Read(profile, build.Digest);
             if (locked is not { Retired: true, LastExitCode: 0 } || !SameOwner(record, locked)) return null;
             using var marker = FileRevision.OpenOrdinaryFile(Path.Combine(profile, "local-copy.owner"));
-            if (marker.Length != 74) return null;
-            var data = new byte[74];
+            var binding = background ? BackgroundTransfers.Marker(profile) : "engine-v1:" + build.Digest;
+            if (marker.Length != binding.Length) return null;
+            var data = new byte[binding.Length];
             marker.ReadExactly(data);
-            if (System.Text.Encoding.ASCII.GetString(data) != "engine-v1:" + build.Digest) return null;
+            if (System.Text.Encoding.ASCII.GetString(data) != binding) return null;
             ct.ThrowIfCancellationRequested();
             var result = new PilotMaintenance(lease, directory, explorers);
             lease = null;

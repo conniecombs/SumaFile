@@ -14,7 +14,7 @@ internal sealed record PilotMoveReview(PilotVerifiedMove Selection, VerifiedMove
 internal sealed record PilotCopy(Guid Id, string Epoch, string Name, string Status, LocalCopyProgress? Progress,
     LocalCopyPause? Pause, bool Active, bool CanControl, bool UndoEligible,
     LocalCopyHistory? History = null, bool RedoEligible = false, bool Move = false, bool Replace = false,
-    bool VerifiedMove = false)
+    bool VerifiedMove = false, bool RequiresReview = false)
 {
     // Mirrors MAX_PAUSE_TRANSITIONS in the engine catalog. Cancellation has its own command.
     private const long MaxPauseTransitions = 64;
@@ -25,7 +25,7 @@ internal sealed record PilotCopy(Guid Id, string Epoch, string Name, string Stat
 
 internal sealed record PilotDesktopState(PilotFolder Input, PilotFolder Output, PilotCopy[] Copies,
     bool SafeMode, bool FromBackup, bool Frozen, bool Submitting, bool LostReply, int EngineId,
-    string? CapacityBlock = null, string? VerifiedMoveDrive = null, string? Epoch = null)
+    string? CapacityBlock = null, string? VerifiedMoveDrive = null, string? Epoch = null, long AdmissionVersion = 0)
 {
     private bool CanQueue(PilotFile item) => !SafeMode && !Frozen && !Submitting && CapacityBlock is null
         && Input.Available && Input.Files.Contains(item) && !LocalCopyScope.IsPrivateFile(item.Name)
@@ -49,13 +49,15 @@ internal sealed record PilotDesktopState(PilotFolder Input, PilotFolder Output, 
 
 // The window serializes these calls on a worker thread. A submit can remain in
 // flight while independent status and control requests use the same client.
-internal sealed class PilotDesktopController(string root, string profile, bool safeMode, bool offline = false) : IAsyncDisposable
+internal sealed partial class PilotDesktopController(string root, string profile, bool safeMode, bool offline = false,
+    PilotSession? attached = null) : IAsyncDisposable
 {
+    private readonly bool _background = BackgroundTransfers.IsProfile(profile);
     private readonly List<Guid> _recent = [];
     private readonly Dictionary<Guid, LocalCopyMonitor> _monitors = [];
     private readonly Dictionary<Guid, string> _names = [];
     private PilotWorkspaceCheckpoint? _workspace;
-    private PilotSession? _session;
+    private PilotSession? _session = attached;
     private PilotDesktopState? _state;
     private Task<bool>? _submission;
     private long _water = -1;
@@ -101,7 +103,7 @@ internal sealed class PilotDesktopController(string root, string profile, bool s
         }
         if (_workspace is null)
         {
-            _workspace = PilotWorkspaceCheckpoint.Load(profile);
+            _workspace = _background ? new(null, [], false) : PilotWorkspaceCheckpoint.Load(profile);
             _recent.AddRange(_workspace.OperationIds);
         }
         if (_session is null || !_session.Client.IsConnected)
@@ -127,6 +129,7 @@ internal sealed class PilotDesktopController(string root, string profile, bool s
             foreach (var id in recent) Remember(id);
         }
 
+        var reviews = _background ? await ReadReviewsAsync(client, page.Epoch, ct).ConfigureAwait(false) : [];
         var lostReply = false;
         if (_submission is { IsCompleted: true } completed)
         {
@@ -145,7 +148,7 @@ internal sealed class PilotDesktopController(string root, string profile, bool s
             if (!_monitors.TryGetValue(id, out var monitor)) _monitors.Add(id, monitor = new(id));
             var previous = _state?.Copies.FirstOrDefault(c => c.Id == id);
             if (monitor.Snapshot is { Receipt: not null, Acknowledged: true } && !changed && !refreshFolders
-                && id != probe && previous is { Active: false })
+                && id != probe && previous is { Active: false } && previous.RequiresReview == reviews.Contains(id))
             {
                 copies.Add(previous);
                 continue;
@@ -160,7 +163,7 @@ internal sealed class PilotDesktopController(string root, string profile, bool s
             LocalCopyPause? pause = null;
             if (snapshot.State == "accepted" && !transfer.Folder && (!move || transfer.VerifiedMove))
                 pause = await client.GetLocalCopyPauseAsync(snapshot.Epoch, snapshot.OperationId, ct).ConfigureAwait(false);
-            var name = (move || replace || transfer.Folder) && snapshot.Receipt is null
+            var name = (_background || move || replace || transfer.Folder) && snapshot.Receipt is null
                 ? Path.GetFileName(transfer.Source)
                 : _names.GetValueOrDefault(id);
             var copy = transfer.Folder
@@ -171,7 +174,8 @@ internal sealed class PilotDesktopController(string root, string profile, bool s
                 var workspace = Path.GetDirectoryName(profile)!;
                 copy = copy with
                 {
-                    Name = $"{Path.GetRelativePath(workspace, result.Source)} → {Path.GetRelativePath(workspace, result.Destination)}",
+                    Name = _background ? $"{result.Source} → {result.Destination}" :
+                        $"{Path.GetRelativePath(workspace, result.Source)} → {Path.GetRelativePath(workspace, result.Destination)}",
                 };
             }
             if (snapshot is { Acknowledged: true, Receipt: { UndoEligible: true } receipt })
@@ -199,18 +203,22 @@ internal sealed class PilotDesktopController(string root, string profile, bool s
                     RedoEligible = eligible && history.State == "undone",
                 };
             }
-            copies.Add(copy);
+            var pending = reviews.Contains(id);
+            if (_background && !pending && reviews.Count < HistoryLimit &&
+                (snapshot.State == "needsReview" || copy.History?.State == "needsReview"))
+                copy = copy with { Status = "Interrupted · review recorded" };
+            copies.Add(copy with { RequiresReview = pending });
         }
         _water = page.HighWater;
         if (_state is null || refreshFolders || changed || historyChanged || lostReply)
         {
-            var input = ListFolder(profile, true, ct);
-            var output = ListFolder(profile, false, ct);
+            var input = _background ? new("", [], false, false) : ListFolder(profile, true, ct);
+            var output = _background ? input : ListFolder(profile, false, ct);
             _state = new(input, output, [], safeMode, _workspace.FromBackup, false, false, false, _session.EngineId);
         }
         return _state = _state with { Copies = [.. copies], Frozen = admission.Frozen, CapacityBlock = admission.CapacityBlock,
-            VerifiedMoveDrive = safeMode ? null : LocalCopyPilot.EnabledVerifiedDrive(profile), Epoch = _session.Epoch,
-            Submitting = _submission is not null, LostReply = lostReply };
+            VerifiedMoveDrive = safeMode || _background ? null : LocalCopyPilot.EnabledVerifiedDrive(profile), Epoch = _session.Epoch,
+            Submitting = _submission is not null, LostReply = lostReply, AdmissionVersion = admission.Version };
     }
 
     private const int HistoryLimit = 64;

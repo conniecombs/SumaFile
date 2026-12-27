@@ -3,11 +3,11 @@
 mod binary;
 mod directory_readers;
 pub mod dispatch;
-#[cfg(all(windows, feature = "engine-pilot"))]
+#[cfg(all(windows, feature = "engine"))]
 pub mod engine;
 pub mod interrupted_transfers;
 pub mod listing_views;
-#[cfg(all(windows, feature = "local-copy-pilot"))]
+#[cfg(all(windows, feature = "durable-transfers"))]
 pub mod local_copy;
 pub mod logging;
 pub mod media_provider;

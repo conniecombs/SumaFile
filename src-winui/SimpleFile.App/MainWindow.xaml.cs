@@ -1387,7 +1387,7 @@ public sealed partial class MainWindow : Window
     /// </summary>
     private async Task SaveBeforeUpdateAsync()
     {
-        SaveWindowPlacement();
+        if (_engineRoute is null) SaveWindowPlacement();
         if (_workspace is { IsIndependentWindow: false } workspace)
         {
             await workspace.SaveWorkspaceLayoutAsync();
@@ -1437,7 +1437,7 @@ public sealed partial class MainWindow : Window
         _watchedPath = null;
 
         await RunUiActionAsync("Close SumaFile", async () =>
-            await CleanupSessionAsync(saveWorkspace: true, unwatchDirectory: true));
+            await CleanupSessionAsync(saveWorkspace: _engineRoute is null, unwatchDirectory: _engineRoute is null));
     }
 
     private async Task CleanupSessionAsync(bool saveWorkspace, bool unwatchDirectory)

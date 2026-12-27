@@ -104,15 +104,19 @@ pub(super) fn version(db: &Connection, schema: &str) -> Result<i64, String> {
         .query_one(&format!("PRAGMA {schema}.user_version"), [], |r| r.get(0))
         .map_err(error)?;
     match version {
-        1..=4 => Ok(version),
+        1..=8 => Ok(version),
         _ => Err("Unsupported copy history catalog".into()),
     }
 }
 
-// v1 and v3 have no history ledger. v2 and v4 do. Only v3/v4 have
-// tombstones. The format fence is part of the first compaction transaction.
+// The first preservation decision adds 4 to the format. The lower two
+// feature bits (history and tombstones) remain independent of that fence.
+fn compacted(format: i64) -> bool {
+    (format - 1) & 2 != 0
+}
+
 pub(super) fn counts(db: &Connection, schema: &str) -> Result<(i64, i64), String> {
-    let column = if version(db, schema)? >= 3 {
+    let column = if compacted(version(db, schema)?) {
         "compacted"
     } else {
         "0"
@@ -152,7 +156,7 @@ pub(super) fn validate(db: &Connection, schema: &str) -> Result<(), String> {
     ),[],|r|r.get(0)).map_err(error)?;
     if invalid != 0
         || total != jobs - detailed
-        || has_column != (format >= 3)
+        || has_column != compacted(format)
         || has_column != (total != 0)
         || detailed > super::catalog::MAX_JOBS
     {
@@ -175,7 +179,8 @@ fn projected(db: &Connection, r: &LocalCopyReceipt) -> Result<bool, String> {
 // validated, at startup or a drained thaw. Never modify a trial or a frozen
 // profile. A missing projection cannot authorize shrinking the index.
 pub(super) fn on_open(db: &mut Connection, profile: &Path, jobs: i64) -> Result<(), String> {
-    let testing = std::env::var("SUMAFILE_COPY_TEST_TRACE").as_deref() == Ok("1")
+    let testing = cfg!(feature = "local-copy-pilot")
+        && std::env::var("SUMAFILE_COPY_TEST_TRACE").as_deref() == Ok("1")
         && std::env::var("SUMAFILE_COPY_TEST_COMPACT").as_deref() == Ok("1");
     if jobs < START_AT && !testing {
         return Ok(());
@@ -283,7 +288,7 @@ pub(super) fn compact(
             }
         }
         if !batch.is_empty() {
-            if format < 3 {
+            if !compacted(format) {
                 tx.execute_batch(
                     "ALTER TABLE profile ADD COLUMN compacted INTEGER NOT NULL DEFAULT 0;",
                 )

@@ -11,22 +11,31 @@ namespace SimpleFile.Core;
 internal static class WriterModeGate
 {
     private const uint Synchronize = 0x00100000;
+    private enum Mode { Ordinary, Fixture, Background }
     private static SafeWaitHandle? _process;
 
     // The last window can close before background work ends. Keep the
     // process handle rooted until Windows closes it on normal exit or crash.
-    internal static void ProtectProcess(bool engine)
+    internal static void ProtectProcess(bool engine) => Protect(engine ? EnterEngine() : EnterOrdinary());
+    internal static void ProtectBackground() => Protect(EnterBackground());
+
+    private static void Protect(SafeWaitHandle lease)
     {
-        var lease = Enter(engine);
         if (Interlocked.CompareExchange(ref _process, lease, null) is null) return;
         lease.Dispose();
         throw new InvalidOperationException("SumaFile writer mode was already selected.");
     }
 
-    internal static SafeWaitHandle EnterOrdinary() => Enter(engine: false);
-    internal static SafeWaitHandle EnterEngine() => Enter(engine: true);
+    internal static SafeWaitHandle EnterOrdinary()
+    {
+        var lease = Enter(Mode.Ordinary);
+        try { BackgroundRelease.RequireOrdinary(); return lease; }
+        catch { lease.Dispose(); throw; }
+    }
+    internal static SafeWaitHandle EnterEngine() => Enter(Mode.Fixture);
+    internal static SafeWaitHandle EnterBackground() => Enter(Mode.Background);
 
-    private static SafeWaitHandle Enter(bool engine)
+    private static SafeWaitHandle Enter(Mode mode)
     {
         using var user = WindowsIdentity.GetCurrent(TokenAccessLevels.Query);
         var sid = user.User?.Value ?? throw new IOException("Cannot identify the SumaFile account.");
@@ -34,19 +43,25 @@ internal static class WriterModeGate
         // Windows atomically creates or joins an object of the same type.
         // The opposite type cannot open that name. No waiting, signalling,
         // thread ownership, process enumeration or stale lock cleanup.
-        var lease = engine
-            ? CreateSemaphoreExW(IntPtr.Zero, 0, 1, name, 0, Synchronize)
-            : CreateEventExW(IntPtr.Zero, name, 0, Synchronize);
+        var lease = mode switch
+        {
+            Mode.Ordinary => CreateEventExW(IntPtr.Zero, name, 0, Synchronize),
+            Mode.Fixture => CreateSemaphoreExW(IntPtr.Zero, 0, 1, name, 0, Synchronize),
+            _ => CreateMutexExW(IntPtr.Zero, name, 0, Synchronize),
+        };
         if (!lease.IsInvalid) return lease;
         var error = new Win32Exception(Marshal.GetLastPInvokeError());
         lease.Dispose();
-        var advice = engine ? "Close ordinary SumaFile windows and their running tasks."
-            : "Close the SumaFile engine session and its running tasks.";
+        var advice = mode != Mode.Ordinary ? "Close other SumaFile modes and their running tasks."
+            : "Stop background transfers from SumaFile --background-transfers and close the session.";
         throw new IOException($"Cannot join SumaFile writer mode. {advice} {error.Message}", error);
     }
 
     [DllImport("kernel32.dll", ExactSpelling = true, CharSet = CharSet.Unicode, SetLastError = true)]
     private static extern SafeWaitHandle CreateEventExW(IntPtr attributes, string name, uint flags, uint access);
+
+    [DllImport("kernel32.dll", ExactSpelling = true, CharSet = CharSet.Unicode, SetLastError = true)]
+    private static extern SafeWaitHandle CreateMutexExW(IntPtr attributes, string name, uint flags, uint access);
 
     [DllImport("kernel32.dll", ExactSpelling = true, CharSet = CharSet.Unicode, SetLastError = true)]
     private static extern SafeWaitHandle CreateSemaphoreExW(IntPtr attributes, int initial, int maximum, string name,

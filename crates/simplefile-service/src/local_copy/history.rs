@@ -57,9 +57,10 @@ fn has_history(db: &Connection, schema: &str) -> Result<bool, String> {
 
 // Only an explicitly admitted history action upgrades the catalog. A v1
 // writer will reject this profile, even after an interrupted first rename.
-fn enable(db: &Connection) -> Result<(), String> {
+pub(super) fn enable(db: &Connection) -> Result<(), String> {
     let version = super::retention::version(db, "main")?;
     if version % 2 == 1 {
+        let reviews = super::review::command_union(version);
         db.execute_batch(&format!(
             "CREATE TABLE history_actions(
                 id TEXT PRIMARY KEY, operation TEXT NOT NULL,
@@ -72,7 +73,7 @@ fn enable(db: &Connection) -> Result<(), String> {
              DROP VIEW used_commands;
              CREATE VIEW used_commands AS SELECT id FROM commands UNION ALL
                SELECT id FROM cancellations UNION ALL SELECT id FROM skips UNION ALL
-               SELECT id FROM pauses UNION ALL SELECT id FROM history_actions;
+               SELECT id FROM pauses UNION ALL SELECT id FROM history_actions{reviews};
              PRAGMA user_version={};",
             version + 1
         ))
@@ -154,8 +155,9 @@ pub(super) fn unsettled(db: &Connection) -> Result<bool, String> {
         return Ok(false);
     }
     check_heads(db, "main")?;
+    let filter = super::review::outstanding(db, "main", "h")?;
     db.query_one(
-        "SELECT EXISTS(SELECT 1 FROM history_heads WHERE pending=1)",
+        &format!("SELECT EXISTS(SELECT 1 FROM history_heads h WHERE pending=1 AND {filter})"),
         [],
         |r| r.get(0),
     )
@@ -174,13 +176,14 @@ pub(super) fn check_destination(
         return Ok(());
     }
     check_heads(db, schema)?;
+    let filter = super::review::outstanding(db, schema, "h")?;
     let mut stmt = db
         .prepare(&format!(
             "SELECT c.body,c.checksum,c.seq,h.operation,c.digest,h.checksum,h.version,a.id
          FROM {schema}.history_heads h
          JOIN {schema}.history_actions a ON a.operation=h.operation AND a.version=h.version
          LEFT JOIN {schema}.changes c ON c.operation=h.operation AND c.phase=2
-         WHERE h.pending=1"
+         WHERE h.pending=1 AND {filter}"
         ))
         .map_err(error)?;
     let mut rows = stmt.query([]).map_err(error)?;
@@ -256,7 +259,7 @@ fn stamp(
 
 // The receipt already identifies the source and the new file. Protect the
 // original as well, even if it is renamed after a crash during Undo or Redo.
-fn pending_stamp(
+pub(super) fn pending_stamp(
     receipt: &LocalCopyReceipt,
     command: &str,
     version: i64,
@@ -319,6 +322,16 @@ fn read(
     receipt: &LocalCopyReceipt,
     retry: Option<&str>,
 ) -> Result<LocalCopyHistory, String> {
+    read_in(db, "main", epoch, receipt, retry)
+}
+
+fn read_in(
+    db: &Connection,
+    schema: &str,
+    epoch: &str,
+    receipt: &LocalCopyReceipt,
+    retry: Option<&str>,
+) -> Result<LocalCopyHistory, String> {
     let mut state = LocalCopyHistory {
         epoch: epoch.into(),
         operation_id: receipt.operation_id.clone(),
@@ -332,14 +345,14 @@ fn read(
         command_id: None,
         revision: receipt.revision.clone(),
     };
-    if !has_history(db, "main")? {
+    if !has_history(db, schema)? {
         return Ok(state);
     }
     let mut stmt = db
-        .prepare(
-            "SELECT id,version,digest,revision,checksum FROM history_actions
-        WHERE operation=?1 ORDER BY version",
-        )
+        .prepare(&format!(
+            "SELECT id,version,digest,revision,checksum FROM {schema}.history_actions
+        WHERE operation=?1 ORDER BY version"
+        ))
         .map_err(error)?;
     let mut rows = stmt.query([&receipt.operation_id]).map_err(error)?;
     let mut replay = None;
@@ -387,8 +400,8 @@ fn read(
         }
     }
     let head_valid:bool=db.query_one(
-        "SELECT CASE WHEN ?2=0 THEN NOT EXISTS(SELECT 1 FROM history_heads WHERE operation=?1)
-         ELSE EXISTS(SELECT 1 FROM history_heads WHERE operation=?1 AND version=?2 AND checksum=?3 AND pending=?4) END",
+        &format!("SELECT CASE WHEN ?2=0 THEN NOT EXISTS(SELECT 1 FROM {schema}.history_heads WHERE operation=?1)
+         ELSE EXISTS(SELECT 1 FROM {schema}.history_heads WHERE operation=?1 AND version=?2 AND checksum=?3 AND pending=?4) END"),
         params![receipt.operation_id,state.version,last_checksum,state.revision.is_none()],|r|r.get(0)).map_err(error)?;
     if !head_valid {
         return Err("History action head is missing or damaged".into());
@@ -401,6 +414,19 @@ pub(crate) fn history_status(request: HistoryRequest) -> Result<LocalCopyHistory
     let mut db = shared_session()?.0.history_connection()?;
     let tx = db.transaction().map_err(error)?;
     read(&tx, &request.epoch, &receipt, None)
+}
+
+pub(super) fn confirmed_interruption(
+    db: &Connection,
+    schema: &str,
+    receipt: &LocalCopyReceipt,
+    version: i64,
+) -> Result<(), String> {
+    let head = read_in(db, schema, "", receipt, None)?;
+    if head.state != "needsReview" || head.version != version || head.revision.is_some() {
+        return Err("History no longer matches the reviewed action".into());
+    }
+    Ok(())
 }
 
 pub(super) fn hold_owned(path: &Path, revision: &str) -> Result<File, String> {

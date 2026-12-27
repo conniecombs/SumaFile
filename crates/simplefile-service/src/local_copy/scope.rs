@@ -1,7 +1,60 @@
 use super::{admission, directory, staging, Submit};
 use std::fs::{self, File};
 use std::os::windows::fs::MetadataExt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
+
+pub(super) fn background(root: &Path) -> bool {
+    root.file_name()
+        .is_some_and(|name| name.eq_ignore_ascii_case("background-v1"))
+}
+
+fn overlaps(a: &Path, b: &Path) -> Result<bool, String> {
+    for (left, right) in a.components().zip(b.components()) {
+        let name = |part: std::path::Component<'_>| {
+            part.as_os_str()
+                .to_str()
+                .map(str::to_owned)
+                .ok_or("Invalid transfer path")
+        };
+        if !admission::same_name(&name(left)?, &name(right)?)? {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+// Ticket decoding must be possible when a volume is absent. No stat, path
+// resolution or drive probe here. Admission pins and checks every component
+// before use, including both selected parents even for a flat product copy.
+pub(super) fn base(root: &Path, side: &str, raw: &str) -> Result<PathBuf, String> {
+    if !background(root) {
+        return Ok(root.join(side));
+    }
+    if !matches!(raw.as_bytes(), [drive, b':', b'\\', ..] if drive.is_ascii_uppercase())
+        || raw.contains('/')
+        || !raw[3..].contains('\\')
+        || raw[3..].split('\\').any(private_leaf)
+    {
+        return Err("Expected an ordinary file or folder below a local drive".into());
+    }
+    let path = Path::new(raw);
+    let state = root.parent().ok_or("Missing application state directory")?;
+    let image = std::env::current_exe().map_err(|e| e.to_string())?;
+    if overlaps(state, path)?
+        || overlaps(
+            image.parent().ok_or("Missing installation directory")?,
+            path,
+        )?
+    {
+        return Err("Transfers cannot include application files or state".into());
+    }
+    Ok(PathBuf::from(&raw[..3]))
+}
+
+fn selected<'a>(root: &Path, side: &str, raw: &'a str) -> Result<(&'a str, bool), String> {
+    let (name, nested) = relative(&base(root, side, raw)?, raw)?;
+    Ok((name, nested || background(root)))
+}
 
 // Do not adopt another operation's ready copy or parked output as a new
 // input or conflicting target. Existing receipts still have to be readable.
@@ -19,7 +72,11 @@ pub(super) fn private_leaf(path: &str) -> bool {
 // normalize repeated separators and "." before the policy can reject them.
 fn relative<'a>(base: &Path, raw: &'a str) -> Result<(&'a str, bool), String> {
     let suffix = raw
-        .strip_prefix(base.to_str().ok_or("Invalid copy root")?)
+        .strip_prefix(
+            base.to_str()
+                .ok_or("Invalid copy root")?
+                .trim_end_matches('\\'),
+        )
         .and_then(|s| s.strip_prefix('\\'))
         .ok_or("Copy path is outside the workspace")?;
     let parts = suffix.split('\\').enumerate();
@@ -50,7 +107,8 @@ pub(super) fn validate_scope(root: &Path, request: &Submit) -> Result<bool, Stri
         .file_name()
         .and_then(|part| part.to_str())
     {
-        if !name.contains(':')
+        if !background(root)
+            && !name.contains(':')
             && !name.ends_with(['.', ' '])
             && root.join("input").join(name).to_str() == Some(request.source.as_str())
             && root.join("output").join(name).to_str() == Some(request.destination.as_str())
@@ -58,9 +116,9 @@ pub(super) fn validate_scope(root: &Path, request: &Submit) -> Result<bool, Stri
             return Ok(false);
         }
     }
-    let (source, from_child) = relative(&root.join("input"), &request.source)?;
-    let (destination, to_child) = relative(&root.join("output"), &request.destination)?;
-    if source != destination {
+    let (source, from_child) = selected(root, "input", &request.source)?;
+    let (destination, to_child) = selected(root, "output", &request.destination)?;
+    if source != destination || admission::same_name(&request.source, &request.destination)? {
         return Err("The copy must keep its original file name".into());
     }
     Ok(from_child || to_child)
@@ -73,6 +131,9 @@ pub(super) fn validate_verified_move(
     source: &str,
     destination: &str,
 ) -> Result<(), String> {
+    if background(root) {
+        return validate_replacement(root, source, destination);
+    }
     let root = root.to_str().ok_or("Invalid verified move workspace")?;
     if !matches!(destination.as_bytes(), [letter, b':', b'\\', ..] if letter.is_ascii_uppercase())
         || !matches!(root.as_bytes(), [letter, b':', b'\\', ..] if letter.is_ascii_alphabetic())
@@ -88,9 +149,13 @@ pub(super) fn validate_replacement(
     source: &str,
     destination: &str,
 ) -> Result<(), String> {
-    let (original, _) = relative(&root.join("input"), source)?;
-    let (target, _) = relative(&root.join("output"), destination)?;
-    if original != target || source.trim_end() != source || destination.trim_end() != destination {
+    let (original, _) = selected(root, "input", source)?;
+    let (target, _) = selected(root, "output", destination)?;
+    if original != target
+        || source.trim_end() != source
+        || destination.trim_end() != destination
+        || admission::same_name(source, destination)?
+    {
         return Err("Replacement requires the exact original file name".into());
     }
     Ok(())
@@ -103,8 +168,8 @@ pub(super) fn validate_keep_both(
     source: &str,
     destination: &str,
 ) -> Result<(), String> {
-    let (original, _) = relative(&root.join("input"), source)?;
-    let (alternate, _) = relative(&root.join("output"), destination)?;
+    let (original, _) = selected(root, "input", source)?;
+    let (alternate, _) = selected(root, "output", destination)?;
     if admission::same_name(original, alternate)?
         || source.trim_end() != source
         || destination.trim_end() != destination

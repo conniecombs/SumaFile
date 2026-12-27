@@ -9,13 +9,14 @@ const root = fileURLToPath(new URL('../', import.meta.url));
 if (process.argv.length !== 3) throw new Error('Supply the staged WinUI payload folder');
 const payload = resolve(process.argv[2]);
 const metadata = JSON.parse(execFileSync('cargo', [
-  'metadata', '--format-version', '1', '--locked', '--filter-platform', 'x86_64-pc-windows-msvc',
+  'metadata', '--format-version', '1', '--locked', '--features', 'simplefile-service/engine',
+  '--filter-platform', 'x86_64-pc-windows-msvc',
 ], { cwd: root, encoding: 'utf8', maxBuffer: 32 * 1024 * 1024, windowsHide: true }));
 const crates = rustComponents(metadata, [
   'simplefile-service', 'sumafile-media', 'sumafile-video',
 ]);
 
-const manifests = [join(payload, 'SumaFile.deps.json')];
+const manifests = ['SumaFile.deps.json', 'SumaFile.Supervisor.deps.json'].map(name => join(payload, name));
 const { inventory, notices } = verifyImport(payload, 'Release');
 const external = pluginComponents(inventory, notices);
 const folder = join(payload, 'plugins/com.sumafile.sevenzip');

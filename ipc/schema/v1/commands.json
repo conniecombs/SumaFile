@@ -464,6 +464,16 @@
       "result": "LocalCopyReceipt",
       "notes": "Shared-profile pilot only. Submit skip with a fresh command GUID and the returned conflictId and version. Reject stale decisions and attempts to reuse a command ID for a different operation or version. An exact retry returns the recorded receipt. A successful skip preserves both files and records a failed receipt with reason destinationExists. Overwrite is unsupported."
     },
+    "get_local_copy_reviews": {
+      "params": { "epoch": "string" },
+      "result": "string[]",
+      "notes": "Return up to 64 unresolved terminal or history operation IDs in acceptance order. Reads no transfer paths. Refresh after a disposition to see the next unresolved item."
+    },
+    "preserve_local_copy_review": {
+      "params": { "epoch": "string", "operationId": "string", "commandId": "string", "receiptId": "string", "intentDigest": "string", "historyVersion": "number" },
+      "result": "boolean",
+      "notes": "Record explicit review of an acknowledged interrupted operation without touching any files. Use historyVersion 0 for the original receipt, or the current pending Undo or Redo version. Releases only the identified reservation. The immutable outcome remains unchanged. Exact command retries are idempotent."
+    },
     "get_local_copy_admission": {
       "params": null,
       "result": "LocalCopyAdmission",

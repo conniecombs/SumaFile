@@ -26,7 +26,7 @@ pub(super) fn validate_scope(root: &Path, source: &str, destination: &str) -> Re
     // A directory consumes one of the 32 levels allowed before a file.
     for (base, path) in [("input", source), ("output", destination)] {
         let relative = Path::new(path)
-            .strip_prefix(root.join(base))
+            .strip_prefix(scope::base(root, base, path)?)
             .map_err(|_| "Invalid folder scope")?;
         if relative.components().count() > 32
             || relative

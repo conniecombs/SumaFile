@@ -78,6 +78,14 @@ internal static class PilotUiLifetime
         };
     });
 
+    // The user can close the control window while Explorer or the engine
+    // remains active. A deliberate close immediately disarms UI relaunch.
+    internal static void Disarm(string profile, Process process) => Access(profile, null, (previous, _) =>
+    {
+        var entry = RequireIdentity(previous, process);
+        return entry.Phase == Phase.Running ? entry with { Phase = Phase.Closed, Code = 0 } : entry;
+    });
+
     internal static PilotUiStatus Observe(string profile, Process process, bool ready, TimeProvider? clock = null) =>
         Access(profile, clock, (previous, _) =>
         {

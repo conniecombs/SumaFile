@@ -1,0 +1,54 @@
+using SimpleFile.Ipc;
+
+namespace SimpleFile.Core;
+
+internal sealed partial class PilotDesktopController
+{
+    // Only the local standalone background profile has this manual recovery
+    // command. Never thaw an enrolled updater or another supervisor's stop.
+    internal async Task ResumeAdmissionAsync(PilotDesktopState shown, CancellationToken ct)
+    {
+        if (!_background || safeMode || _session is null || !shown.Frozen || shown.Epoch != _session.Epoch
+            || _state?.Epoch != shown.Epoch || _state.AdmissionVersion != shown.AdmissionVersion)
+            throw new InvalidOperationException("Refresh before resuming background transfers.");
+        using var lease = FileRevision.AcquirePilotTransitionLock(profile, "background-start.lock");
+        var result = await _session.Client.SetLocalCopyAdmissionAsync(_session.Epoch, Guid.NewGuid().ToString("N"),
+            shown.AdmissionVersion, false, ct).ConfigureAwait(false);
+        if (result.Frozen || result.Epoch != _session.Epoch || result.Version != shown.AdmissionVersion + 1)
+            throw new IOException("The engine did not confirm the change. Refresh to check the current state.");
+    }
+
+    // Reviews must not disappear when subsequent work fills the recent list.
+    // Fetch independently of the receipt cursor because another window may
+    // have resolved a review without changing the event stream.
+    private async Task<HashSet<Guid>> ReadReviewsAsync(NamedPipeJsonClient client, string epoch, CancellationToken ct)
+    {
+        var operations = await client.GetLocalCopyReviewsAsync(epoch, ct).ConfigureAwait(false);
+        if (operations.Length > HistoryLimit) throw new InvalidDataException("Invalid review list.");
+        var reviews = new HashSet<Guid>();
+        foreach (var operation in operations.Reverse())
+        {
+            if (!Guid.TryParseExact(operation, "N", out var id) || id == Guid.Empty ||
+                id.ToString("N") != operation || !reviews.Add(id))
+                throw new InvalidDataException("Invalid review operation.");
+            Remember(id);
+        }
+        return reviews;
+    }
+
+    internal async Task PreserveAsync(PilotCopy copy, CancellationToken ct)
+    {
+        if (!_background || safeMode || _session is null || _session.Epoch != copy.Epoch ||
+            _state is not { Frozen: false } || !copy.RequiresReview || copy.Active ||
+            _state.Copies.FirstOrDefault(c => c.Id == copy.Id) != copy ||
+            !_monitors.TryGetValue(copy.Id, out var monitor) ||
+            monitor.Snapshot is not { Acknowledged: true, Receipt: { } receipt })
+            throw new InvalidOperationException("Refresh before reviewing this transfer.");
+        var version = copy.History is { State: "needsReview" } history ? history.Version : 0;
+        if (version == 0 && receipt.Status != "needsReview")
+            throw new InvalidOperationException("The transfer no longer needs review.");
+        if (!await _session.Client.PreserveLocalCopyReviewAsync(copy.Epoch, receipt.OperationId,
+            Guid.NewGuid().ToString("N"), receipt.ReceiptId, receipt.IntentDigest, version, ct).ConfigureAwait(false))
+            throw new IOException("The review was not confirmed.");
+    }
+}

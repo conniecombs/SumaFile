@@ -1,4 +1,4 @@
-//! The standalone pilot owns the profile across client connections. It
+//! The standalone engine owns the profile across client connections. It
 //! reuses the service dispatcher and transfers without the parent monitor,
 //! service helpers or a second instance of the file mutation algorithms.
 use crate::{local_copy::handoff, pipe_path, secure_pipe, serve_connection, SessionState};
@@ -60,7 +60,11 @@ fn verify_launcher() -> Result<(), String> {
         String::from_utf16(&path[..length as usize]).map_err(|_| "Invalid launcher path")?;
     let expected = std::env::current_exe()
         .map_err(|e| e.to_string())?
-        .with_file_name("SumaFile.PilotSupervisor.exe");
+        .with_file_name(if handoff::BACKGROUND {
+            "SumaFile.Supervisor.exe"
+        } else {
+            "SumaFile.PilotSupervisor.exe"
+        });
     if !expected
         .to_str()
         .is_some_and(|name| name.eq_ignore_ascii_case(&image))
@@ -87,7 +91,10 @@ fn launch() -> Result<Launch, String> {
         || !hex(&launch.token, 64)
         || !hex(&launch.generation, 64)
         || launch.generation.bytes().any(|b| b.is_ascii_uppercase())
-        || launch.hold.as_ref().is_some_and(|id| !hex(id, 32))
+        || launch
+            .hold
+            .as_ref()
+            .is_some_and(|id| handoff::BACKGROUND || !hex(id, 32))
     {
         return Err("Invalid engine launch".into());
     }
@@ -112,8 +119,19 @@ fn same_session(server: &NamedPipeServer) -> bool {
 }
 
 pub async fn run() -> Result<(), String> {
-    crate::writer_mode::protect_process(true)?;
     let startup = launch()?;
+    if handoff::BACKGROUND {
+        crate::writer_mode::protect_background()?;
+        // Do not relinquish authority during Tokio shutdown. Blocking jobs
+        // can still be settling their receipts after run() has returned.
+        static OWNER: std::sync::OnceLock<std::os::windows::io::OwnedHandle> =
+            std::sync::OnceLock::new();
+        OWNER
+            .set(crate::writer_mode::claim_engine()?)
+            .map_err(|_| "Transfer authority already claimed")?;
+    } else {
+        crate::writer_mode::protect_process(true)?;
+    }
     let path = pipe_path(&format!("SumaFile.Engine.{}", startup.pipe));
     let mut server = listener(&path, true)?;
     handoff::configure(&startup.generation, &startup.profile_id, startup.hold)?;

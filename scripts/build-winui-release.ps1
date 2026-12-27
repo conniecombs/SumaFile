@@ -27,6 +27,7 @@ $appProject = Join-Path $root "src-winui\SimpleFile.App\SimpleFile.App.csproj"
 . (Join-Path $PSScriptRoot "lib\wix-msi.ps1")
 # Write-Step and Invoke-Native.
 . (Join-Path $PSScriptRoot "lib\smoke-common.ps1")
+. (Join-Path $PSScriptRoot "lib\transfer-runtime.ps1")
 
 function Get-ReleaseMetadata {
     $props = Get-Content -LiteralPath (Join-Path $root "src-winui\Directory.Build.props") -Raw
@@ -55,26 +56,6 @@ function Get-ReleaseMetadata {
         Numeric = $numericVersion
         Display = $displayVersion
     }
-}
-
-function Build-ServiceExecutable {
-    # A clean checkout can have no service and an incremental one can have
-    # both Debug and Release. Ask Cargo which binary it actually built.
-    $artifacts = @(Invoke-Native cargo @(
-        "build", "-p", "simplefile-service", "--bin", "simplefile-service",
-        "--locked", "--release", "--message-format=json-render-diagnostics"
-    ) | ForEach-Object {
-        if ($_ -like '*"executable":*simplefile-service.exe"*') {
-            $message = $_ | ConvertFrom-Json
-            if ($message.reason -eq "compiler-artifact" -and $message.target.name -eq "simplefile-service") {
-                $message.executable
-            }
-        }
-    })
-    if ($artifacts.Count -ne 1 -or -not (Test-Path -LiteralPath $artifacts[0] -PathType Leaf)) {
-        throw "Cargo did not report a single simplefile-service.exe for this release."
-    }
-    return (Resolve-Path -LiteralPath $artifacts[0]).Path
 }
 
 function Find-PublishDirectory {
@@ -139,7 +120,10 @@ function Resolve-Tool {
 function Assert-Payload {
     param([Parameter(Mandatory = $true)][string]$Directory)
 
-    foreach ($required in @("SumaFile.exe", "simplefile-service.exe", "sumafile-media.exe", "sumafile-video.exe", "LICENSE-oculante.txt", "LICENSE.txt", "THIRD-PARTY-NOTICES.txt", "THIRD-PARTY.json", "resources.pri", "MainWindow.xbf")) {
+    foreach ($required in @("SumaFile.exe", "simplefile-service.exe", "sumafile-engine.exe", "SumaFile.Supervisor.exe",
+        "SumaFile.Supervisor.dll", "SumaFile.Supervisor.deps.json", "SumaFile.Supervisor.runtimeconfig.json",
+        "BackgroundTransferWindow.xbf", "sumafile-media.exe", "sumafile-video.exe", "LICENSE-oculante.txt",
+        "LICENSE.txt", "THIRD-PARTY-NOTICES.txt", "THIRD-PARTY.json", "resources.pri", "MainWindow.xbf")) {
         $path = Join-Path $Directory $required
         if (-not (Test-Path -LiteralPath $path)) {
             throw "WinUI payload is missing $required under $Directory."
@@ -227,7 +211,9 @@ function Get-LikelyWinUILockHolder {
     }
 
     $forward = $resolved.Replace('\', '/')
-    $processNames = @("SumaFile.exe", "SimpleFile.App.exe", "SimpleFile.exe", "simplefile-service.exe", "sumafile-media.exe", "sumafile-video.exe", "sumafile-sevenzip-backend.exe", "sumafile-remote-backend.exe", "sumafile-git-backend.exe")
+    $processNames = @("SumaFile.exe", "SimpleFile.App.exe", "SimpleFile.exe", "simplefile-service.exe",
+        "sumafile-engine.exe", "SumaFile.Supervisor.exe", "sumafile-media.exe", "sumafile-video.exe",
+        "sumafile-sevenzip-backend.exe", "sumafile-remote-backend.exe", "sumafile-git-backend.exe")
     $processes = Get-CimInstance Win32_Process -ErrorAction SilentlyContinue
     if (-not $processes) {
         return @()
@@ -296,6 +282,8 @@ function New-WinUIPayload {
     param(
         [Parameter(Mandatory = $true)][string]$PublishDir,
         [Parameter(Mandatory = $true)][string]$ServiceExe,
+        [Parameter(Mandatory = $true)][string]$EngineExe,
+        [Parameter(Mandatory = $true)][string]$Supervisor,
         [Parameter(Mandatory = $true)][string]$Destination
     )
 
@@ -313,7 +301,7 @@ function New-WinUIPayload {
         }
     }
 
-    Copy-Item -LiteralPath $ServiceExe -Destination (Join-Path $Destination "simplefile-service.exe") -Force
+    Copy-TransferRuntime -Destination $Destination -ServiceExe $ServiceExe -EngineExe $EngineExe -Supervisor $Supervisor
     # The service's media process is built into the same folder and ships beside it: the service looks for it
     # next to its own executable. Decoders ported from Oculante carry its MIT licence text.
     $mediaExe = Join-Path (Split-Path -Parent $ServiceExe) "sumafile-media.exe"
@@ -370,6 +358,8 @@ if (-not $SkipChecks) {
 
 Write-Step "Build simplefile-service"
 $serviceExe = Build-ServiceExecutable
+$engineExe = Build-ServiceExecutable -Engine
+$supervisor = Build-TransferSupervisor
 
 if (-not $SkipChecks) {
     # check:winui runs the C# tests, whose fixtures the test project copies after its build: the Hello plugin
@@ -421,7 +411,7 @@ if (-not $publishDir) {
     throw "dotnet publish did not produce SumaFile.exe under src-winui\\SimpleFile.App\\bin\\**\\publish."
 }
 
-New-WinUIPayload -PublishDir $publishDir -ServiceExe $serviceExe -Destination $payloadDir
+New-WinUIPayload -PublishDir $publishDir -ServiceExe $serviceExe -Destination $payloadDir -EngineExe $engineExe -Supervisor $supervisor
 Assert-WinUIPayloadOwnership -Path $payloadDir
 
 $portableZip = Join-Path $distRoot "SumaFile_${version}_x64-winui-portable.zip"

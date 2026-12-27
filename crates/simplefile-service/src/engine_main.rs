@@ -1,4 +1,4 @@
-//! Opt-in Windows fixture. No installed application launches this executable.
+//! Standalone Windows transfer worker. Only accepts a supervisor launch pipe.
 #[cfg(windows)]
 #[tokio::main]
 async fn main() {
@@ -10,6 +10,6 @@ async fn main() {
 
 #[cfg(not(windows))]
 fn main() {
-    eprintln!("The isolated engine requires Windows.");
+    eprintln!("The transfer engine requires Windows.");
     std::process::exit(1);
 }

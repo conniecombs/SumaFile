@@ -43,6 +43,7 @@ public static class AppCommandCatalog
         new("clipboard-history", "Show clipboard history", "Clipboard", "Ctrl+Shift+V"),
         new("operation-history", "Show operation history", "History"),
         new("transfers", "Show transfers", "History"),
+        new("background-transfers", "Background transfers…", "Tools"),
         new("clear-recent-history", "Clear recent history", "History"),
         new("undo", "Undo", "History", "Ctrl+Z"),
         new("redo", "Redo", "History", "Ctrl+Y"),

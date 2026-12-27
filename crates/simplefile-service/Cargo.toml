@@ -19,12 +19,15 @@ path = "src/main.rs"
 [[bin]]
 name = "sumafile-engine"
 path = "src/engine_main.rs"
-required-features = ["engine-pilot"]
+required-features = ["engine"]
 
 [features]
-# Only the isolated receipt fixture opts into the service's fault-injection mode.
-local-copy-pilot = ["dep:rusqlite"]
-engine-pilot = ["local-copy-pilot"]
+# Ship the standalone engine separately from the ordinary service. Never
+# enable the fixture adapter or its fault controls in a distribution build.
+durable-transfers = ["dep:rusqlite"]
+engine = ["durable-transfers"]
+local-copy-pilot = ["durable-transfers"]
+engine-pilot = ["local-copy-pilot", "engine"]
 
 [dependencies]
 base64 = "0.23"

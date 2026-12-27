@@ -47,7 +47,7 @@ pub(super) struct Shared {
     pub(super) live: super::live::Registry,
     // Only serializes control calls. Workers never acquire this lock.
     freeze: Mutex<Option<Freeze>>,
-    #[cfg(feature = "engine-pilot")]
+    #[cfg(feature = "engine")]
     closing: std::sync::atomic::AtomicBool,
 }
 
@@ -256,7 +256,7 @@ impl Shared {
             let tx = db.transaction().map_err(error)?;
             initialize_schema(&tx, "main")?;
             tx.commit().map_err(error)?;
-        } else if !matches!(version, 1..=4) {
+        } else if !matches!(version, 1..=8) {
             return Err("Unsupported copy index version".into());
         }
         let (frozen, high_water) = validate_index(&db, "main")?;
@@ -270,7 +270,7 @@ impl Shared {
             admission,
             live: super::live::Registry::default(),
             freeze: Mutex::new(freeze),
-            #[cfg(feature = "engine-pilot")]
+            #[cfg(feature = "engine")]
             closing: std::sync::atomic::AtomicBool::new(false),
         };
         // Before admitting any writes, account for the entire isolated queue.
@@ -484,15 +484,23 @@ impl Shared {
         attach(db, &self.path)
     }
 
-    #[cfg(feature = "engine-pilot")]
+    #[cfg(feature = "engine")]
     pub(super) fn seal_exit(&self) -> Result<(), String> {
         // Serialize the final observation with thaw. An ordinary client
         // disconnect never calls this and cannot end other sessions.
         let frozen = self.freeze.lock().map_err(|_| "Copy control unavailable")?;
-        let db = connection(&self.path)?;
+        let mut connection = connection(&self.path)?;
+        let db = connection
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(error)?;
+        validate_index(&db, "main")?;
+        let pending = super::review::outstanding(&db, "main", "p")?;
         let clear: bool = db
             .query_one(
-                "SELECT frozen AND NOT EXISTS(SELECT 1 FROM pending) FROM profile WHERE id=1",
+                &format!(
+                    "SELECT frozen AND NOT EXISTS(SELECT 1 FROM pending p WHERE {pending})
+                    FROM profile WHERE id=1"
+                ),
                 [],
                 |r| r.get(0),
             )
@@ -511,10 +519,13 @@ impl Shared {
         Ok(())
     }
 
-    #[cfg(feature = "engine-pilot")]
+    #[cfg(feature = "engine")]
     pub(super) fn unresolved(&self) -> Result<Vec<String>, String> {
         let db = connection(&self.path)?;
-        let mut query = db.prepare("SELECT operation FROM pending").map_err(error)?;
+        let filter = super::review::outstanding(&db, "main", "p")?;
+        let mut query = db
+            .prepare(&format!("SELECT operation FROM pending p WHERE {filter}"))
+            .map_err(error)?;
         let ids = query.query_map([], |r| r.get(0)).map_err(error)?;
         ids.collect::<Result<Vec<_>, _>>().map_err(error)
     }
@@ -528,7 +539,7 @@ impl Shared {
             .freeze
             .lock()
             .map_err(|_| "Copy admission unavailable")?;
-        #[cfg(feature = "engine-pilot")]
+        #[cfg(feature = "engine")]
         if self.closing.load(std::sync::atomic::Ordering::Acquire) && request.is_some() {
             return Err("Engine shutdown has begun".into());
         }
@@ -550,6 +561,7 @@ impl Shared {
         }
         let mut pending_freeze = None;
         if let Some(cmd) = request {
+            super::review::validate(&tx, "main")?;
             if cmd.epoch != epoch || !valid_id(&cmd.command_id) {
                 return Err("Stale service epoch or invalid command ID".into());
             }
@@ -596,8 +608,13 @@ impl Shared {
         // Capacity can change without a freeze transition. Observe it in the
         // same snapshot and let submit recheck it inside the acceptance write.
         let (jobs, detailed) = retention::counts(&tx, "main")?;
+        let filter = super::review::outstanding(&tx, "main", "p")?;
         let pending: i64 = tx
-            .query_one("SELECT count(*) FROM pending", [], |r| r.get(0))
+            .query_one(
+                &format!("SELECT count(*) FROM pending p WHERE {filter}"),
+                [],
+                |r| r.get(0),
+            )
             .map_err(error)?;
         let unresolved = pending != 0 || super::history::unsettled(&tx)?;
         // The desktop stops its idle engine frozen. A normal restart therefore
@@ -836,6 +853,9 @@ fn check_reservations(
     destination: Option<&str>,
     moving: Option<&str>,
 ) -> Result<i64, String> {
+    // Check preserved rows in the same transaction as admission, including
+    // the attached catalog used by the per-ticket acceptance transaction.
+    super::review::validate(db, schema)?;
     let consistent: bool = db
         .query_one(
             &format!(
@@ -855,16 +875,19 @@ fn check_reservations(
     if !consistent {
         return Err("Inconsistent destination reservations".into());
     }
+    let filter = super::review::outstanding(db, schema, "p")?;
     let query = if moving.is_some() {
         // Historical copies acquire a catalog source revision on settlement.
         // Only moves need this join; read at most the pending set.
         format!(
             "SELECT p.operation,p.destination,p.checksum,c.seq,c.digest,c.body,c.checksum
             FROM {schema}.pending p LEFT JOIN {schema}.changes c
-            ON c.operation=p.operation AND c.phase=2 LIMIT ?1"
+            ON c.operation=p.operation AND c.phase=2 WHERE {filter} LIMIT ?1"
         )
     } else {
-        format!("SELECT operation,destination,checksum FROM {schema}.pending LIMIT ?1")
+        format!(
+            "SELECT operation,destination,checksum FROM {schema}.pending p WHERE {filter} LIMIT ?1"
+        )
     };
     let mut pending = db.prepare(&query).map_err(error)?;
     let mut rows = pending.query([MAX_PENDING + 1]).map_err(error)?;

@@ -23,11 +23,12 @@ pub(in crate::local_copy) struct PendingCopies(Vec<Claim>);
 
 impl PendingCopies {
     fn list(db: &Connection, schema: &str) -> Result<Vec<Claim>, String> {
+        let filter = crate::local_copy::review::outstanding(db, schema, "p")?;
         let mut stmt = db
             .prepare(&format!(
                 "SELECT p.operation,p.destination,a.digest FROM {schema}.pending p
              LEFT JOIN {schema}.changes a ON a.operation=p.operation AND a.phase=1
-             WHERE instr(p.checksum,'move-v1:')<>1 ORDER BY p.operation LIMIT ?1"
+             WHERE instr(p.checksum,'move-v1:')<>1 AND {filter} ORDER BY p.operation LIMIT ?1"
             ))
             .map_err(storage_error)?;
         let claims = stmt

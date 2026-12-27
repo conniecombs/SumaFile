@@ -172,8 +172,9 @@ if ($TestCommands) { . "$PSScriptRoot\lib\smoke-release-commands.ps1" }
 
 Assert-WinUIPayloadOwnership -Path $payload
 $expected = Read-Payload $payload
-if (-not $expected.ContainsKey('SumaFile.exe') -or -not $expected.ContainsKey('simplefile-service.exe')) {
-    throw 'Build the WinUI payload first.'
+foreach ($required in 'SumaFile.exe','simplefile-service.exe','sumafile-engine.exe','SumaFile.Supervisor.exe',
+    'SumaFile.Supervisor.dll','SumaFile.Supervisor.runtimeconfig.json','SumaFile.Supervisor.deps.json','BackgroundTransferWindow.xbf') {
+    if (!$expected.ContainsKey($required)) { throw "The WinUI payload is missing $required." }
 }
 $notices = Get-Content -LiteralPath "$payload\THIRD-PARTY.json" -Raw | ConvertFrom-Json
 if ($notices.schema -ne 1 -or (Get-PackageDigest "$payload\THIRD-PARTY-NOTICES.txt") -cne $notices.noticesSha256 -or

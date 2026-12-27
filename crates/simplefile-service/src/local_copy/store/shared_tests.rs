@@ -15,6 +15,7 @@ mod folder_tests;
 mod keep_both_tests;
 mod move_tests;
 mod retention_tests;
+mod review_tests;
 mod skip_tests;
 
 const FIRST: &str = "1234567890abcdef1234567890abcdef";

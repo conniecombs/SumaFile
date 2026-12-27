@@ -627,7 +627,7 @@ public static class ToolbarActionCatalog
             "new-window" => ContextMenuIconCatalog.NewTab,
             "link-panes" => ContextMenuIconCatalog.Switch,
             "windows-menu" => ContextMenuIconCatalog.OpenWith,
-            "unfinished-transfers" => ContextMenuIconCatalog.Switch,
+            "unfinished-transfers" or "background-transfers" => ContextMenuIconCatalog.Switch,
             "home-dashboard" => ContextMenuIconCatalog.Folder,
             "space-map" => ContextMenuIconCatalog.AreaChart,
             "workflows" => ContextMenuIconCatalog.BulletedList,

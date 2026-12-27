@@ -205,9 +205,9 @@ fn pause_control(
     }
     // The adapter has just one pipe. A parked blocking task would prevent
     // runtime shutdown if that pipe closed, with no way to reconnect.
-    #[cfg(feature = "engine-pilot")]
+    #[cfg(feature = "engine")]
     let engine = super::handoff::active();
-    #[cfg(not(feature = "engine-pilot"))]
+    #[cfg(not(feature = "engine"))]
     let engine = false;
     if change.is_some() && !engine {
         return Err("Pause controls require the reconnectable copy engine".into());

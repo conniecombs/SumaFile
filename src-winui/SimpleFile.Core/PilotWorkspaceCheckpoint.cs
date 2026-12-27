@@ -28,7 +28,7 @@ internal sealed record PilotWorkspaceCheckpoint(WorkspaceLayout? Layout, Guid[] 
         using var pin = FileRevision.HoldFolder(profile, FileRevision.Read(profile));
         if (layout.Version != 2 || operationIds.Count > MaxOperations) throw Invalid();
         var root = Path.GetDirectoryName(profile)!;
-        var document = new Document(1, layout.ActivePane, Capture(root, layout.Primary),
+        var document = new Document(BackgroundTransfers.IsWorkspace(root) ? 2 : 1, layout.ActivePane, Capture(root, layout.Primary),
             layout.DualPaneEnabled ? Capture(root, layout.Secondary) : null, [.. operationIds]);
         _ = Restore(root, document, false);
         var identity = PilotEndpoint.Identity(profile);
@@ -84,12 +84,28 @@ internal sealed record PilotWorkspaceCheckpoint(WorkspaceLayout? Layout, Guid[] 
             or CryptographicException or JsonException) { return null; }
     }
 
-    // Only the two fixture locations are representable. Titles, history,
-    // provider data, tab labels and transient IDs never enter the document.
+    // The fixture stores only symbolic locations. The background Explorer
+    // stores two lexical folder names in a different version of the protected
+    // record. Neither format persists a submission or an external action.
+    private static string Location(string root, string path, bool reading)
+    {
+        if (string.IsNullOrEmpty(path)) throw Invalid();
+        if (BackgroundTransfers.IsWorkspace(root))
+        {
+            BackgroundTransfers.CheckPath(root, path, folder: true);
+            return path;
+        }
+        foreach (var slot in new[] { "input", "output" })
+        {
+            var full = Path.Combine(root, slot);
+            if (path == (reading ? slot : full)) return reading ? full : slot;
+        }
+        throw Invalid();
+    }
+
     private static Pane Capture(string root, WorkspacePaneLayout pane)
     {
-        string Folder(string path) => path == Path.Combine(root, "input") ? "input" :
-            path == Path.Combine(root, "output") ? "output" : throw Invalid();
+        string Folder(string path) => Location(root, path, reading: false);
         if (pane?.Tabs is not { Count: <= MaxTabs }) throw Invalid();
         var view = UiSettings.NormalizeDefaultView(pane.View);
         if (pane.Tabs.Count == 0 && pane.ActiveTabId is null)
@@ -109,16 +125,24 @@ internal sealed record PilotWorkspaceCheckpoint(WorkspaceLayout? Layout, Guid[] 
 
     private static PilotWorkspaceCheckpoint Restore(string root, Document document, bool backup)
     {
-        if (document.Version != 1 || document.Active is not (PaneId.Primary or PaneId.Secondary)
+        var background = BackgroundTransfers.IsWorkspace(root);
+        if (document.Version != (background ? 2 : 1) || document.Active is not (PaneId.Primary or PaneId.Secondary)
             || document.Active == PaneId.Secondary && document.Secondary is null
             || document.Operations is not { Length: <= MaxOperations } ids
             || ids.Contains(Guid.Empty) || ids.Distinct().Count() != ids.Length) throw Invalid();
-        return new(new WorkspaceLayout
+        var layout = new WorkspaceLayout
         {
             DualPaneEnabled = document.Secondary is not null, ActivePane = document.Active,
             Primary = Expand(document.Primary, PaneId.Primary),
             Secondary = document.Secondary is null ? new() : Expand(document.Secondary, PaneId.Secondary),
-        }, ids, backup);
+        };
+        if (background)
+        {
+            if (!layout.DualPaneEnabled || ids.Length != 0 || layout.Primary.Tabs.Count != 1
+                || layout.Secondary.Tabs.Count != 1) throw Invalid();
+            BackgroundTransfers.RequireSeparateFolders(layout.Primary.Path, layout.Secondary.Path);
+        }
+        return new(layout, ids, backup);
 
         WorkspacePaneLayout Expand(Pane pane, PaneId side)
         {
@@ -128,10 +152,10 @@ internal sealed record PilotWorkspaceCheckpoint(WorkspaceLayout? Layout, Guid[] 
             var result = new WorkspacePaneLayout { View = pane.View };
             foreach (var tab in tabs)
             {
-                if (tab?.Folder is not ("input" or "output")) throw Invalid();
+                if (tab is null) throw Invalid();
                 result.Tabs.Add(new WorkspaceTabLayout
                 {
-                    Id = $"pilot-{side}-{result.Tabs.Count}", Path = Path.Combine(root, tab.Folder), Pinned = tab.Pinned,
+                    Id = $"pilot-{side}-{result.Tabs.Count}", Path = Location(root, tab.Folder, reading: true), Pinned = tab.Pinned,
                 });
             }
             result.Path = result.Tabs[pane.Active].Path;

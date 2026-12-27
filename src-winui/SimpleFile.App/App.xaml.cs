@@ -6,6 +6,7 @@ public partial class App : Application
 {
     private Window? _window;
     private string? _writerError;
+    private readonly bool _background;
 
     [System.Runtime.InteropServices.DllImport("user32.dll", ExactSpelling = true,
         CharSet = System.Runtime.InteropServices.CharSet.Unicode)]
@@ -18,7 +19,7 @@ public partial class App : Application
         var arguments = Environment.GetCommandLineArgs();
         var engine = arguments.Contains("--engine-explorer") || arguments.Contains("--copy-pilot") ||
             Environment.GetEnvironmentVariable("SUMAFILE_ENGINE_EXPLORER_SESSION") is not null;
-        try { SimpleFile.Core.WriterModeGate.ProtectProcess(engine); }
+        try { _background = BackgroundActivation.Select(arguments, engine); }
         catch (Exception error)
         {
             _writerError = error.Message;
@@ -54,6 +55,12 @@ public partial class App : Application
         }
         // A selected engine session must never silently open an ordinary
         // writer, including through a child window inheriting this profile.
+        if (_background)
+        {
+            _window = new BackgroundTransferWindow();
+            _window.Activate();
+            return;
+        }
         var arguments = Environment.GetCommandLineArgs();
         if (arguments.Contains("--engine-explorer") ||
             Environment.GetEnvironmentVariable("SUMAFILE_ENGINE_EXPLORER_SESSION") is not null)

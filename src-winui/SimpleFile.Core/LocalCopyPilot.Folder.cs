@@ -34,6 +34,11 @@ internal static partial class LocalCopyPilot
     internal static void RequireFolderPair(string profile, string source, string destination)
     {
         var workspace = Path.GetDirectoryName(profile)!;
+        if (BackgroundTransfers.IsWorkspace(workspace))
+        {
+            BackgroundTransfers.CheckPair(workspace, source, destination, directory: true);
+            return;
+        }
         static bool Valid(string root, string path) =>
             path != root && LocalCopyScope.IsFolder(root, path) &&
             !path[(root.Length + 1)..].Split('\\').Any(LocalCopyScope.IsPrivateFile);

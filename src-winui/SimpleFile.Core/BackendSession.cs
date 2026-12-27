@@ -35,6 +35,7 @@ public sealed class BackendSession : IExplorerBackend, IListingViewBackend, IEnt
     public string? ServicePath { get; private set; }
     public int ReconnectCount { get; private set; }
     internal bool EngineExplorer { get; init; }
+    internal BackgroundBrowser? BackgroundBrowser { get; init; }
 
     /// <summary>The running service's process id, or null before a start and after a stop. The UI smoke kills it.</summary>
     public int? ServiceProcessId => _service?.Id;
@@ -351,7 +352,7 @@ public sealed class BackendSession : IExplorerBackend, IListingViewBackend, IEnt
     {
         var timer = new StartupTimer("BackendSession.Start");
         timer.Mark("begin");
-        ServicePath = ServiceLocator.FindServiceExecutable()
+        ServicePath = BackgroundBrowser?.Service ?? ServiceLocator.FindServiceExecutable()
             ?? throw new FileNotFoundException("SumaFile could not find its file service.", ServiceLocator.ExecutableName);
         timer.Mark("service-located", ServicePath);
 
@@ -378,6 +379,7 @@ public sealed class BackendSession : IExplorerBackend, IListingViewBackend, IEnt
 
         // StartUnlockedAsync is shared by the initial start and every reconnect.
         // Both peers reject a dropped role before the shell can open its views.
+        BackgroundBrowser?.Configure(start);
         if (EngineExplorer != start.Environment.ContainsKey("SUMAFILE_ENGINE_EXPLORER_SESSION"))
             throw new InvalidOperationException("The Explorer browser session changed. Reopen Explorer.");
         if (EngineExplorer) start.Arguments += " --explorer-browser";

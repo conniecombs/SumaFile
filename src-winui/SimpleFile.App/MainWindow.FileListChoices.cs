@@ -15,7 +15,7 @@ public sealed partial class MainWindow
 
     /// <summary>True when this SumaFile was started with <c>--no-plugins</c>: no plugin was read or run.</summary>
     internal static bool StartedWithoutPlugins { get; } =
-        PluginDiscovery.StartsWithoutPlugins(Environment.GetCommandLineArgs());
+        PluginDiscovery.StartsWithoutPlugins(Environment.GetCommandLineArgs()) || BackgroundActivation.Selected;
 
     /// <summary>
     /// Makes the way sizes and dates are written, and one click or two to open, what the settings say. It runs

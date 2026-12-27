@@ -15,21 +15,33 @@ internal sealed partial class ExplorerEngineRoute : IDisposable
     private readonly string _input;
     internal string Input => _input;
     internal string Output { get; }
+    internal BackgroundBrowser? Browser { get; }
     internal WorkspaceLayout InitialLayout => new()
     {
         DualPaneEnabled = true, Primary = new() { Path = _input }, Secondary = new() { Path = Output },
     };
 
-    internal ExplorerEngineRoute(string root, string profile)
+    internal ExplorerEngineRoute(string root, string profile, string? input = null, string? output = null)
     {
         _profile = profile;
         _identity = PilotEndpoint.Identity(profile);
         var workspace = Path.GetDirectoryName(profile)!;
-        _input = Path.Combine(workspace, "input");
-        Output = Path.Combine(workspace, "output");
-        _build = new PilotGeneration(root);
+        var background = BackgroundTransfers.IsProfile(profile);
+        if (background)
+        {
+            BackgroundTransfers.RequireProfile(profile);
+            if (input is null || output is null) throw new InvalidDataException("Choose two folders.");
+            BackgroundTransfers.RequireSeparateFolders(input, output);
+            using var folders = LocalCopyScope.Hold(profile, input, output);
+        }
+        else if (input is not null || output is not null)
+            throw new InvalidDataException("The fixture uses its own folders.");
+        _input = input ?? Path.Combine(workspace, "input");
+        Output = output ?? Path.Combine(workspace, "output");
+        _build = PilotGeneration.ForProfile(root, profile);
         try
         {
+            if (background) Browser = new BackgroundBrowser(profile);
             RequireOwner();
             var record = PilotEndpoint.Read(profile, _build.Digest);
             if (record is not { Retired: false, Epoch.Length: > 0 })
@@ -39,12 +51,12 @@ internal sealed partial class ExplorerEngineRoute : IDisposable
             _engine = process.Id;
             _participant = PilotExplorerParticipant.Join(profile, _build, record);
         }
-        catch { _build.Dispose(); throw; }
+        catch { Browser?.Dispose(); _build.Dispose(); throw; }
     }
 
     private void RequireOwner()
     {
-        if (PilotEndpoint.Identity(_profile) != _identity ||
+        if (PilotEndpoint.Identity(_profile) != _identity || Browser is null &&
             PilotUiLifetime.Status(_profile) is not { Running: true, SafeMode: false, ManualOnly: false })
             throw new IOException("The original copy workspace must be open and writable.");
     }
@@ -194,6 +206,7 @@ internal sealed partial class ExplorerEngineRoute : IDisposable
     public void Dispose()
     {
         _detached.Cancel();
+        Browser?.Dispose();
         _participant.Dispose();
     }
 }

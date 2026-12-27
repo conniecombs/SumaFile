@@ -45,6 +45,8 @@ Function ${NAME}
     StrCmp $4 "SimpleFile.exe" inspect
     StrCmp $4 "SimpleFile.App.exe" inspect
     StrCmp $4 "simplefile-service.exe" inspect
+    StrCmp $4 "sumafile-engine.exe" inspect
+    StrCmp $4 "SumaFile.Supervisor.exe" inspect
     StrCmp $4 "sumafile-media.exe" inspect
     StrCmp $4 "sumafile-video.exe" inspect
     StrCpy $5 "$INSTDIR\plugins\com.sumafile.sevenzip\$4"
@@ -78,6 +80,13 @@ Function ${NAME}
     StrCmp $9 0 requireGone
     StrCmp $8 $5 0 closeHandle
     StrCmp $R9 "query" requireGone
+    ; Never terminate a participant of a transfer-capable installation.
+    ; Refuse in the first scan, before closing even the UI or listing service.
+    !if "${MODE}" == "stop"
+      StrCmp $4 "sumafile-engine.exe" requireGone
+      StrCmp $4 "SumaFile.Supervisor.exe" requireGone
+      IfFileExists "$INSTDIR\SumaFile.Supervisor.exe" requireGone
+    !endif
     StrCmp $R8 "inspect" closeHandle
     StrCmp $R8 "confirm" requireGone
     !if "${MODE}" == "wait"

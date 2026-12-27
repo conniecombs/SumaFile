@@ -1,0 +1,53 @@
+#requires -Version 5.1
+# Operate only on the control window of the precise disposable test process.
+param([Parameter(Mandatory)][int]$OwnerId, [switch]$Open, [switch]$Restored, [switch]$Safe)
+$ErrorActionPreference = 'Stop'
+Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
+$process = Get-Process -Id $OwnerId
+if ($process.Path -ine "$PSScriptRoot\SumaFile.exe" -or
+    $PSScriptRoot -ine "$env:SUMAFILE_BACKGROUND_TEST_ROOT\app") { throw 'Unexpected test window.' }
+$element = [System.Windows.Automation.AutomationElement]
+$scope = [System.Windows.Automation.TreeScope]::Descendants
+function Find-BackgroundControl([string]$Id) {
+    $match = [System.Windows.Automation.PropertyCondition]::new($element::AutomationIdProperty, $Id)
+    return $window.FindFirst($scope, $match)
+}
+$watch = [Diagnostics.Stopwatch]::StartNew()
+do {
+    $process.Refresh()
+    if ($process.HasExited) { throw "The test window exited ($($process.ExitCode))." }
+    if ($process.MainWindowHandle -ne [IntPtr]::Zero) {
+        $window = $element::FromHandle($process.MainWindowHandle)
+        if ($window.Current.ProcessId -ne $OwnerId) { throw 'The test window changed owner.' }
+        $control = Find-BackgroundControl 'BackgroundOpen'
+        if ($Safe -and $control -and !$control.Current.IsEnabled) {
+            $recover = Find-BackgroundControl 'BackgroundRecover'
+            if ($recover -and $recover.Current.IsEnabled -and $recover.Current.Name -eq 'Enable transfer controls') { return }
+        }
+        if ($control -and $control.Current.IsEnabled -and $control.Current.ProcessId -eq $OwnerId) {
+            if ($Safe) { throw 'Safe mode unexpectedly enabled the transfer controls.' }
+            if ($Restored) {
+                $note = Find-BackgroundControl 'BackgroundRecoveryNote'
+                if ($note.Current.Name -notmatch 'from backup' -or $control.Current.Name -ne 'Open Explorer') {
+                    throw 'The previous folder selection was not restored passively.'
+                }
+                foreach ($box in @('BackgroundInput','BackgroundOutput')) {
+                    $field = Find-BackgroundControl $box
+                    $value = $field.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).Current.Value
+                    $expected = if ($box -eq 'BackgroundInput') { 'original files' } else { 'archive' }
+                    if ($value -cne "$env:SUMAFILE_BACKGROUND_TEST_ROOT\$expected") { throw "Unexpected restored $box." }
+                }
+                return
+            }
+            if ($Open) {
+                $control.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
+                do {
+                    if ($control.Current.Name -eq 'Show Explorer') { return }
+                    Start-Sleep -Milliseconds 100
+                } while ($watch.Elapsed.TotalSeconds -lt 25)
+            } else { return }
+        }
+    }
+    Start-Sleep -Milliseconds 100
+} while ($watch.Elapsed.TotalSeconds -lt 25)
+throw 'The background transfer controls did not reach the expected ready state.'

@@ -55,14 +55,14 @@ where
     W: AsyncWrite + Unpin + Send + 'static,
 {
     let writer = spawn_writer(writer);
-    #[cfg(all(windows, feature = "engine-pilot"))]
+    #[cfg(all(windows, feature = "engine"))]
     let engine = crate::local_copy::handoff::active();
-    #[cfg(all(windows, feature = "engine-pilot"))]
+    #[cfg(all(windows, feature = "engine"))]
     let login_deadline =
         engine.then(|| tokio::time::Instant::now() + std::time::Duration::from_secs(5));
-    #[cfg(not(all(windows, feature = "engine-pilot")))]
+    #[cfg(not(all(windows, feature = "engine")))]
     let login_deadline: Option<tokio::time::Instant> = None;
-    #[cfg(all(windows, feature = "local-copy-pilot"))]
+    #[cfg(all(windows, feature = "durable-transfers"))]
     let copy_replies =
         crate::local_copy::active().then(|| std::sync::Arc::new(tokio::sync::Semaphore::new(32)));
     let operations = std::sync::Arc::new(OperationRegistry::default());
@@ -91,7 +91,7 @@ where
             } else {
                 PRE_HANDSHAKE_FRAME_LIMIT
             };
-            #[cfg(all(windows, feature = "engine-pilot"))]
+            #[cfg(all(windows, feature = "engine"))]
             let frame_limit = if engine {
                 frame_limit.min(512 * 1024)
             } else {
@@ -123,7 +123,7 @@ where
                     if state.explorer_browser {
                         return Err("The Explorer browser refuses framed transfers".into());
                     }
-                    #[cfg(all(windows, feature = "local-copy-pilot"))]
+                    #[cfg(all(windows, feature = "durable-transfers"))]
                     if crate::local_copy::active() {
                         return Err("The copy fixture refuses framed legacy transfers".into());
                     }
@@ -151,7 +151,7 @@ where
 
             match action {
                 Dispatch::Reply(response) => write_response(&writer, &response, deadline).await?,
-                #[cfg(all(windows, feature = "local-copy-pilot"))]
+                #[cfg(all(windows, feature = "durable-transfers"))]
                 Dispatch::WaitLocalCopy { id, mut waiter } => {
                     let sink = writer.clone();
                     tokio::spawn(async move {
@@ -169,7 +169,7 @@ where
                 Dispatch::Blocking { id, job } => {
                     // Bound queued requests *and* replies waiting on an unread
                     // pipe. Already admitted workers never need these permits.
-                    #[cfg(all(windows, feature = "local-copy-pilot"))]
+                    #[cfg(all(windows, feature = "durable-transfers"))]
                     let slot = match &copy_replies {
                         Some(limit) => Some(
                             limit
@@ -185,7 +185,7 @@ where
                         scheduler.clone(),
                         id,
                         job,
-                        #[cfg(all(windows, feature = "local-copy-pilot"))]
+                        #[cfg(all(windows, feature = "durable-transfers"))]
                         slot,
                     );
                 }
@@ -577,7 +577,7 @@ where
                     fact_jobs::spawn_put_entry_facts(writer.clone(), scheduler.clone(), id, facts);
                 }
                 Dispatch::Shutdown(response) => {
-                    #[cfg(all(windows, feature = "engine-pilot"))]
+                    #[cfg(all(windows, feature = "engine"))]
                     if engine && state.handshake_done {
                         match tokio::task::spawn_blocking(crate::local_copy::handoff::seal_exit)
                             .await
