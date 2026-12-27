@@ -1,9 +1,9 @@
 namespace SimpleFile.Core;
 
-// Counts verified HTTP response bodies for staging. Activation has a
+// Counts HTTP body bytes read, including discarded bundle attempts. Activation has a
 // separate consent-time refresh. A cache hit still reads signed metadata.
 internal sealed record PilotFeedStage(PilotRelease Release, string Kind, long PayloadBytes, long ReusedBytes,
-    string? FallbackReason = null, long MetadataBytes = 0)
+    string? FallbackReason = null, long MetadataBytes = 0, PilotDelivery? Delivery = null)
 {
     internal long DownloadedBytes => PayloadBytes + MetadataBytes;
 }
@@ -31,7 +31,7 @@ internal sealed partial class PilotInventory
 
     internal static async Task<PilotFeedStage> FetchAsync(string install, PilotSelection state,
         PilotInventory? current, PilotRelease release, PilotFeedTransport feed, Func<Task> refresh,
-        Action requireCurrent, CancellationToken ct)
+        Action requireCurrent, PilotFeedPackages? packages, CancellationToken ct)
     {
         release = release.Snapshot();
         var (manifest, files) = VerifyFeedRelease(release, state, state.SequenceFloor);
@@ -45,7 +45,23 @@ internal sealed partial class PilotInventory
         // The caller verifies cache hits through the same final inventory check.
         if (Directory.Exists(destination)) return new(release, "existing", 0, 0);
 
+        async Task PublishAsync(PendingGeneration pending)
+        {
+            await refresh();
+            current?.Revalidate();
+            using var writer = FileRevision.AcquirePilotTransitionLock(install, "selection.lock");
+            pending.Publish(destination, ct, () =>
+            {
+                requireCurrent();
+                if (manifest.Expires <= DateTimeOffset.UtcNow.ToUnixTimeSeconds()) throw Invalid();
+            });
+        }
+
         var direct = manifest.Lists(state.Selected);
+        if (packages is not null)
+            return await FetchBundlesAsync(packages, install, generations, state, current, direct, release,
+                files, feed, PublishAsync, ct);
+
         var reused = ReusableFiles(direct ? current : null, files);
         var buffer = new byte[64 * 1024];
         long payloadBytes = 0, reusedBytes = 0;
@@ -66,14 +82,7 @@ internal sealed partial class PilotInventory
             }
             output.Flush(flushToDisk: true);
         }
-        await refresh();
-        current?.Revalidate();
-        using var writer = FileRevision.AcquirePilotTransitionLock(install, "selection.lock");
-        pending.Publish(destination, ct, () =>
-        {
-            requireCurrent();
-            if (manifest.Expires <= DateTimeOffset.UtcNow.ToUnixTimeSeconds()) throw Invalid();
-        });
+        await PublishAsync(pending);
         string? reason = current is null ? "No verified base"
             : manifest.DirectBases is not null && !direct ? "Outside direct baseline window" : null;
         return new(release, reusedBytes > 0 ? "whole" : "full", payloadBytes, reusedBytes, reason);

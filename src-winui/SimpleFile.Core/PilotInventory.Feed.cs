@@ -57,8 +57,15 @@ internal sealed partial class PilotInstallation
         bool includeData, CancellationToken ct) =>
         (await StageFeedWithReportAsync(build, feed, includeData, ct)).Release;
 
-    internal async Task<PilotFeedStage> StageFeedWithReportAsync(PilotGeneration build, PilotFeedTransport feed,
-        bool includeData, CancellationToken ct)
+    internal Task<PilotFeedStage> StageFeedWithReportAsync(PilotGeneration build, PilotFeedTransport feed,
+        bool includeData, CancellationToken ct) => StageFeedCoreAsync(build, feed, includeData, null, ct);
+
+    internal Task<PilotFeedStage> StageBundleFeedAsync(PilotGeneration build, PilotFeedTransport feed,
+        bool includeData, CancellationToken ct, Func<bool>? transferBusy = null) =>
+        StageFeedCoreAsync(build, feed, includeData, new(build, transferBusy), ct);
+
+    private async Task<PilotFeedStage> StageFeedCoreAsync(PilotGeneration build, PilotFeedTransport feed,
+        bool includeData, PilotFeedPackages? packages, CancellationToken ct)
     {
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(ct);
         deadline.CancelAfter(TimeSpan.FromMinutes(5));
@@ -81,17 +88,18 @@ internal sealed partial class PilotInstallation
         }
 
         var report = await PilotInventory.FetchAsync(_root, state, current, offer.Release, feed,
-            RefreshAsync, () => RequireUnchanged(state, Read()), ct);
+            RefreshAsync, () => RequireUnchanged(state, Read()), packages, ct);
         using var candidate = offer.Release.Verify(_root, state.Publisher, state.SequenceFloor);
         candidate.RequireReaders(state.Version);
         current?.Revalidate();
         RequireUnchanged(state, Read());
         ct.ThrowIfCancellationRequested();
-        return report with { MetadataBytes = metadataBytes };
+        return report with { MetadataBytes = metadataBytes + report.MetadataBytes };
     }
 
     internal async Task<PilotSelection> ActivateFeedAsync(PilotGeneration build, PilotFeedTransport feed,
-        PilotRelease target, PilotConsent consent, CancellationToken ct, string startupMode = "normal")
+        PilotRelease target, PilotConsent consent, CancellationToken ct, string startupMode = "normal",
+        Action<PilotPhase>? cut = null)
     {
         target = target.Snapshot();
         var state = Read();
@@ -108,7 +116,7 @@ internal sealed partial class PilotInstallation
             var latest = await ObserveAsync(state, feed, target.IncludeData, deadline.Token);
             latest.Head.Require(target);
         }
-        return await ActivateCoreAsync(build, target, consent, ct, state.Feed, null, "normal", startupMode);
+        return await ActivateCoreAsync(build, target, consent, ct, state.Feed, cut, "normal", startupMode);
     }
 }
 

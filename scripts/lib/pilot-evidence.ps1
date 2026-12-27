@@ -1,4 +1,6 @@
 # Used only by the offline test runner. These records cannot authorize a release.
+. (Join-Path $PSScriptRoot 'pilot-scenarios.ps1')
+
 function Get-PilotInputs {
     $head = git rev-parse --verify HEAD
     if ($LASTEXITCODE -ne 0) { throw 'Cannot identify the local source revision.' }
@@ -28,6 +30,25 @@ function Get-PilotBinaries([string] $Stage) {
     }
 }
 
+function Test-PilotDigest($Value) {
+    return $Value -is [string] -and $Value -cmatch '\A[0-9a-f]{64}\z'
+}
+
+function Test-PilotCount($Value, [long] $Minimum = 0) {
+    return ($Value -is [long] -or $Value -is [int]) -and $Value -ge $Minimum
+}
+
+function Test-PilotDuration($Value) {
+    return (Test-PilotCount $Value) -or ($Value -is [double] -and [double]::IsFinite($Value) -and $Value -ge 0)
+}
+
+function Test-PilotWorkerUsage($Worker) {
+    # The process may exit before Windows can supply its peak working set.
+    return (Test-PilotDuration $Worker.CpuMs) -and
+        $Worker.PSObject.Properties.Name -ccontains 'PeakWorkingSetBytes' -and
+        ($null -eq $Worker.PeakWorkingSetBytes -or (Test-PilotCount $Worker.PeakWorkingSetBytes 1))
+}
+
 function Read-PilotFeedComparison([string] $Results) {
     $report = Get-Content -LiteralPath (Join-Path $Results 'feed-measurements.json') -Raw | ConvertFrom-Json
     $cases = @($report.samples | ForEach-Object { "$($_.baseline)-$($_.includeData)" } | Sort-Object)
@@ -36,8 +57,12 @@ function Read-PilotFeedComparison([string] $Results) {
         throw 'Incomplete direct feed comparison.'
     }
     foreach ($sample in $report.samples) {
-        if ($sample.target -cnotmatch '^[0-9a-f]{64}$' -or $sample.includeData -isnot [bool] -or
-            $sample.metadata -le 0 -or $sample.reused -le 0 -or $sample.reused -gt $sample.selected -or
+        if (!(Test-PilotDigest $sample.target) -or $sample.includeData -isnot [bool] -or
+            !(Test-PilotCount $sample.baseline 1) -or !(Test-PilotCount $sample.selected 1) -or
+            !(Test-PilotCount $sample.metadata 1) -or !(Test-PilotCount $sample.reused 1) -or
+            !(Test-PilotCount $sample.fullBytes 1) -or !(Test-PilotCount $sample.directBytes 1) -or
+            !(Test-PilotDuration $sample.directMs) -or !(Test-PilotDuration $sample.fullMs) -or
+            $sample.reused -gt $sample.selected -or
             $sample.fullBytes -ne ($sample.selected + $sample.metadata) -or
             $sample.directBytes -ne ($sample.fullBytes - $sample.reused)) {
             throw 'Inconsistent direct feed measurements.'
@@ -46,14 +71,127 @@ function Read-PilotFeedComparison([string] $Results) {
     return $report
 }
 
+function Read-PilotBundleFeed([string] $Results) {
+    foreach ($baseline in 1..4) {
+        $path = Join-Path $Results "bundle-feed-$baseline.json"
+        $row = Get-Content -LiteralPath $path -Raw | ConvertFrom-Json
+        $kind = if ($baseline -eq 1) { 'full' } else { 'delta' }
+        if ($row.version -ne 1 -or !(Test-PilotCount $row.baseline 1) -or $row.baseline -ne $baseline -or
+            $row.kind -cne $kind -or !(Test-PilotDigest $row.basis) -or !(Test-PilotDigest $row.target) -or
+            $row.target -ceq $row.basis -or !(Test-PilotCount $row.reused) -or
+            !(Test-PilotCount $row.cache 1) -or !(Test-PilotCount $row.metadata 1) -or
+            $row.metadata -le 2 * $row.cache -or !(Test-PilotCount $row.body 1) -or
+            !(Test-PilotCount $row.total 1) -or $row.total -ne ($row.body + $row.metadata) -or
+            !(Test-PilotCount $row.full 1) -or !(Test-PilotCount $row.direct 1) -or
+            $row.full -ne ($row.direct + $row.reused) -or ($baseline -eq 1) -ne ($row.reused -eq 0) -or
+            ($kind -eq 'delta' -and $row.total * 100 -gt $row.direct * 95)) {
+            throw "Inconsistent bundle feed comparison for baseline $baseline"
+        }
+        $row
+    }
+}
+
+function Assert-PilotDeltaMetrics($Sample, [string] $Name) {
+    $copyBytes = if ($Sample.copying) { 16MB } else { 0 }
+    $workerCount = if ($Sample.delivery.Kind -ceq 'delta') { 1 } else { 0 }
+    if ($Sample.copying -isnot [bool] -or !(Test-PilotCount $Sample.concurrentCopyBytes) -or
+        $Sample.concurrentCopyBytes -ne $copyBytes -or !(Test-PilotCount $Sample.delivery.PacedChunks) -or
+        (!$Sample.copying -and ($Sample.copyAndStageMs -ne 0 -or $Sample.delivery.PacedChunks -ne 0)) -or
+        !(Test-PilotDuration $Sample.stageMs) -or !(Test-PilotDuration $Sample.copyAndStageMs) -or
+        !(Test-PilotDuration $Sample.testHostCpuMs) -or !(Test-PilotCount $Sample.testHostLifetimePeakRssBytes 1) -or
+        $Sample.workers -isnot [array] -or $Sample.workers.Count -ne $workerCount -or
+        ($workerCount -and !(Test-PilotWorkerUsage $Sample.workers[0]))) {
+        throw "Inconsistent copy or worker measurements in $Name"
+    }
+}
+
+function Read-PilotDeltaComparison([string] $Results, [string] $Name, [string] $Corpus) {
+    $report = Get-Content -LiteralPath (Join-Path $Results $Name) -Raw | ConvertFrom-Json
+    $observed = @($report.samples | ForEach-Object { "$($_.copying)-$($_.delivery.Kind)" } | Sort-Object)
+    if ($report.version -ne 1 -or $report.corpus -cne $Corpus -or
+        !(Test-PilotDigest $report.basis) -or !(Test-PilotDigest $report.target) -or
+        $report.basis -ceq $report.target -or !(Test-PilotDuration $report.creationMs) -or
+        $report.Plans.Count -ne 3 -or (($report.Plans.Kind | Sort-Object) -join ',') -cne 'delta,full,whole' -or
+        ($observed -join ',') -cne 'False-delta,False-full,False-whole,True-delta,True-full,True-whole') {
+        throw "Incomplete comparison $Name"
+    }
+    foreach ($plan in $report.Plans) {
+        $base = if ($plan.Kind -cne 'full') { $report.basis }
+        if ($plan.Base -cne $base -or !(Test-PilotDigest $plan.Sha256) -or !(Test-PilotCount $plan.Length 1)) {
+            throw "Inconsistent delivery plan in $Name"
+        }
+        $cost = $null
+        foreach ($sample in $report.samples) {
+            $delivery = $sample.delivery
+            if ($delivery.Kind -cne $plan.Kind) { continue }
+            Assert-PilotDeltaMetrics $sample $Name
+            if (!(Test-PilotCount $sample.stagedBytes 1) -or $sample.stagedBytes -ne $report.samples[0].stagedBytes -or
+                !(Test-PilotCount $sample.ReusedBytes) -or $sample.ReusedBytes -gt $sample.stagedBytes -or
+                ($plan.Kind -eq 'full' -and $sample.ReusedBytes -ne 0) -or
+                $delivery.Attempts -ne 1 -or !(Test-PilotCount $delivery.EstimatedBytes 1) -or
+                !(Test-PilotCount $delivery.MetadataBytes 1) -or !(Test-PilotCount $sample.PayloadBytes 1) -or
+                $sample.PayloadBytes -ne $plan.Length -or !(Test-PilotCount $delivery.RequestedBytes 1) -or
+                $delivery.RequestedBytes -ne ($delivery.MetadataBytes + $sample.PayloadBytes) -or
+                $delivery.RequestedBytes -ne $delivery.EstimatedBytes -or
+                ($null -ne $cost -and $cost -ne $delivery.RequestedBytes)) {
+                throw "Inconsistent $($plan.Kind) measurement in $Name"
+            }
+            $cost = $delivery.RequestedBytes
+        }
+    }
+    return $report
+}
+
+function Read-PilotCombinedLoad([string] $Results, $Apphost) {
+    $load = Get-Content -LiteralPath (Join-Path $Results 'combined-load.json') -Raw | ConvertFrom-Json
+    if (!(Test-PilotDigest $load.target) -or $load.target -cne $Apphost.target -or $load.samples.Count -ne 80 -or
+        $load.rounds -ne 20 -or $load.copyBytes -ne 8MB -or $load.summary.Count -ne 4) {
+        throw 'Incomplete combined load comparison.'
+    }
+    $cost = @{copy=0}
+    foreach ($sample in $Apphost.samples) { $cost[$sample.delivery.Kind] = $sample.delivery.RequestedBytes }
+    foreach ($mode in 'copy','full','whole','delta') {
+        $series = @($load.samples | Where-Object Mode -CEQ $mode)
+        $summary = @($load.summary | Where-Object mode -CEQ $mode)
+        $rounds = @($series.Round | Sort-Object)
+        $overlap = @($series | Where-Object PacedChunks -GT 0).Count
+        if (($rounds -join ',') -ne ((0..19) -join ',') -or $summary.Count -ne 1 -or
+            $summary[0].count -ne 20 -or $summary[0].overlap -ne $overlap -or
+            ($mode -eq 'copy') -ne ($overlap -eq 0)) {
+            throw "Missing or uncontended load series $mode"
+        }
+        foreach ($sample in $series) {
+            if (!(Test-PilotCount $sample.Round) -or !(Test-PilotCount $sample.PacedChunks) -or
+                !(Test-PilotCount $sample.RequestedBytes) -or $sample.RequestedBytes -ne $cost[$mode] -or
+                !(Test-PilotDuration $sample.AdmissionMs) -or !(Test-PilotDuration $sample.CopyMs) -or
+                !(Test-PilotDuration $sample.StageMs) -or !(Test-PilotDuration $sample.HostCpuMs) -or
+                !(Test-PilotCount $sample.WorkingSet 1) -or !(Test-PilotCount $sample.Handles 1) -or
+                ($mode -eq 'copy' -and $sample.StageMs -ne 0) -or
+                ($mode -eq 'delta') -ne ($null -ne $sample.Worker) -or
+                ($mode -eq 'delta' -and !(Test-PilotWorkerUsage $sample.Worker))) {
+                throw "Inconsistent load sample for $mode"
+            }
+        }
+        # DeltaMeasurements selects the nineteenth ordered value out of 20.
+        if ($summary[0].admissionP95Ms -ne ($series.AdmissionMs | Sort-Object)[18] -or
+            $summary[0].copyP95Ms -ne ($series.CopyMs | Sort-Object)[18] -or
+            $summary[0].stageP95Ms -ne ($series.StageMs | Sort-Object)[18] -or
+            $summary[0].maxWorkingSet -ne ($series.WorkingSet | Measure-Object -Maximum).Maximum -or
+            $summary[0].maxHandles -ne ($series.Handles | Measure-Object -Maximum).Maximum) {
+            throw "Inconsistent load summary for $mode"
+        }
+    }
+    return $load
+}
+
 function Write-PilotEvidence([string] $Stage, [string] $Results, $Inputs, $Binaries, $Modes) {
     $current = Get-PilotInputs
     if (($current | ConvertTo-Json -Depth 6 -Compress) -cne ($Inputs | ConvertTo-Json -Depth 6 -Compress)) {
         throw 'Source inputs changed during qualification. Keep the logs and rebuild before comparing results.'
     }
     # Keep reports with the test log and compare every other staged file.
-    $names = @('delta-measurements.json','delta-apphost.json')
-    if ($Modes.delta) { $names += 'feed-measurements.json' }
+    $names = @('delta-measurements.json','delta-apphost.json','feed-measurements.json')
+    $names += 1..4 | ForEach-Object { "bundle-feed-$_.json" }
     if ($Modes.soak) { $names += 'combined-load.json' }
     if ($Modes.desktopSmoke) {
         $menu = @(Get-ChildItem -LiteralPath $Stage -File | Where-Object Name -Match '^menu-[0-9a-f]{32}\.json$')
@@ -70,43 +208,17 @@ function Write-PilotEvidence([string] $Stage, [string] $Results, $Inputs, $Binar
         throw 'The tested build changed during qualification.'
     }
     [xml]$trx = Get-Content -LiteralPath (Join-Path $Results 'pilot.trx') -Raw
-    $counts = $trx.TestRun.ResultSummary.Counters
-    if ([int]$counts.passed -le 0 -or [int]$counts.failed -gt 0) { throw 'Missing or unsuccessful pilot tests.' }
-    $suites = [ordered]@{}
-    if ($Modes.msi -or $Modes.soak) {
-        $required = @('Portable','Retention')
-        if ($Modes.msi) { $required += 'Msi' }
-        if ($Modes.soak) { $required += 'WorkerRefresh' }
-        foreach ($name in $required) {
-            $cases = @($trx.TestRun.Results.UnitTestResult | Where-Object testName -Like "*ManagedTransaction$name*")
-            if (!$cases.Count -or ($cases | Where-Object outcome -NE 'Passed')) {
-                throw "Missing, skipped or failed $name scenarios."
-            }
-            $suites[$name] = $cases.Count
-        }
-    }
-    $reports = @(foreach ($name in 'delta-measurements.json','delta-apphost.json') {
-        $report = Get-Content -LiteralPath (Join-Path $Results $name) -Raw | ConvertFrom-Json
-        $observed = @($report.samples | ForEach-Object { "$($_.copying)-$($_.delivery.Kind)" } | Sort-Object)
-        if (($observed -join ',') -ne 'False-delta,False-full,False-whole,True-delta,True-full,True-whole') {
-            throw "Incomplete comparison $name"
-        }
-        $report
-    })
-    $feed = if ($Modes.delta) { Read-PilotFeedComparison $Results }
-    $load = $null
-    if ($Modes.soak) {
-        $load = Get-Content -LiteralPath (Join-Path $Results 'combined-load.json') -Raw | ConvertFrom-Json
-        $pair = @($reports | Where-Object corpus -EQ 'recompiled-apphost')
-        if ($pair.Count -ne 1 -or $load.target -cne $pair[0].target -or $load.samples.Count -ne 80 -or
-            $load.rounds -ne 20 -or $load.copyBytes -ne 8MB) { throw 'Incomplete combined load comparison.' }
-        foreach ($mode in 'copy','full','whole','delta') {
-            $series = @($load.samples | Where-Object Mode -CEQ $mode)
-            $rounds = @($series.Round | Sort-Object)
-            if (($rounds -join ',') -ne ((0..19) -join ',') -or
-                ($mode -ne 'copy' -and !($series | Where-Object PacedChunks -GT 0))) {
-                throw "Missing or uncontended load series $mode"
-            }
+    $tests = Get-PilotTestSummary $trx $Modes
+    $edited = Read-PilotDeltaComparison $Results 'delta-measurements.json' 'compiled-probes-and-edited-data'
+    $apphost = Read-PilotDeltaComparison $Results 'delta-apphost.json' 'recompiled-apphost'
+    if ($edited.target -ceq $apphost.target) { throw 'Expected two distinct test targets.' }
+    $feed = Read-PilotFeedComparison $Results
+    $bundles = @(Read-PilotBundleFeed $Results)
+    $load = if ($Modes.soak) { Read-PilotCombinedLoad $Results $apphost }
+    if ($Modes.desktopSmoke) {
+        $classic = Get-Content -LiteralPath (Join-Path $Results $menu[0].Name) -Raw | ConvertFrom-Json
+        if ($classic.passed -isnot [bool] -or !$classic.passed -or $classic.openMilliseconds.Count -ne 16) {
+            throw 'Incomplete classic menu report.'
         }
     }
     $record = [ordered]@{
@@ -115,8 +227,8 @@ function Write-PilotEvidence([string] $Stage, [string] $Results, $Inputs, $Binar
         windows=[Environment]::OSVersion.VersionString; architecture=[Runtime.InteropServices.RuntimeInformation]::OSArchitecture.ToString()
         storage=[IO.DriveInfo]::new([IO.Path]::GetPathRoot($Stage)).DriveFormat
         sdk=(dotnet --version); rust=(rustc --version)
-        pilotTests=[ordered]@{total=[int]$counts.total; passed=[int]$counts.passed; failed=[int]$counts.failed; skipped=[int]$counts.notExecuted}
-        scenarios=$suites; comparisons=$reports; combinedLoad=$load; directFeed=$feed
+        pilotTests=$tests.counts; scenarios=$tests.scenarios
+        comparisons=@($edited,$apphost); combinedLoad=$load; directFeed=$feed; bundleFeed=$bundles
     }
     $path = Join-Path $Results 'pilot-evidence.json'
     $record | ConvertTo-Json -Depth 12 | Out-File -LiteralPath $path -Encoding utf8 -NoClobber

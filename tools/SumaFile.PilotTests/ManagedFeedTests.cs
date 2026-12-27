@@ -25,6 +25,7 @@ public sealed partial class LocalCopyPilotTests
     {
         internal PilotInventoryManifest Offer { get; set; } = initial;
         internal bool BadSignature { get; set; }
+        internal Func<string, byte[]>? BundleResponse { get; set; }
         internal List<string> Requested { get; } = [];
         internal long ResponseBytes { get; private set; }
         internal Action? OnManifest { get; set; }
@@ -46,6 +47,9 @@ public sealed partial class LocalCopyPilotTests
                     if (BeforeSignature is not null) await BeforeSignature();
                     bytes = signer.SignData(JsonSerializer.SerializeToUtf8Bytes(Offer), HashAlgorithmName.SHA256);
                     if (BadSignature) bytes[0] ^= 1;
+                    break;
+                case var _ when BundleResponse is not null:
+                    bytes = BundleResponse(path);
                     break;
                 default:
                     var file = Offer.Files.First(entry => path == "/v1/objects/" + entry.Sha256);

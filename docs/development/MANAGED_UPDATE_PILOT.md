@@ -350,13 +350,47 @@ Release selection still requires comparison on verified distribution binaries.
   limit, below-normal process priority and a ten-second deadline. Each
   decoder accepts exactly one frame. A single staging lane in the
   coordinator yields between 64 KiB writes during observed transfer work.
-  The delta worker reads local packages. The managed feed does
-  not deliver deltas or coordinate bandwidth across machines.
+  The worker receives only the bounded basis and compressed entry.
+  The caller handles file and feed access. Pacing is local to this process.
 * Invalid trust stops the transaction. A damaged or unsupported payload
   can try the signed whole replacement and then the signed full payload.
   There is at most one attempt per representation. Cancellation and
   uncertain worker exit stop publication. An already staged selection
   still requires complete verification.
+
+### Signed bundles on the pilot feed
+
+Call `StageBundleFeedAsync` to opt into the [bundle route](../../src-winui/SimpleFile.Core/PilotInventory.FeedBundles.cs).
+The normal feed continues to serve individual files. A verified cache hit
+needs only the current signed offer. Otherwise the client requests
+`/v1/bundles/<selection digest>.json` and its `.sig` from the pinned
+origin. The digest binds the signed inventory and optional component
+choice. The index has a 64 KiB limit. Only the selected representation
+travels over `/v1/objects/<sha256>`. No package supplies a URL or output path.
+
+Only a listed, intact version 2 baseline relationship permits reuse.
+A version 1 offer, damaged predecessor or unlisted base requires the
+signed full representation. An unchanged file set needs no body.
+The planner includes both offer reads and the index in the cost estimate.
+One lane holds at most one compressed body of five entries, each bounded
+by 8 MiB plus 64 KiB. Local and feed delivery share the planner, decoder
+and private staging checks. Each retry starts with a fresh directory.
+
+Missing or damaged bodies allow the next authenticated representation.
+Invalid metadata, unexpected redirects, authorization errors and cancellation
+stop the attempt. The coordinator refreshes the offer before publication,
+checks the selection under its lock and reopens the generation for verification.
+Activation still requires a usable predecessor, separate consent and a fresh
+offer. These tests use in-memory responses and disposable signing keys.
+
+The [comparison](../../tools/SumaFile.PilotTests/ManagedDeltaFeedTests.cs)
+checks the same target against ordinary whole-file and full delivery. It
+compares final file names, lengths, hashes and bytes. `bundleFeed` in
+`pilot-evidence.json` retains four rows from `bundle-feed-1.json` through
+`bundle-feed-4.json`. Baseline 1 is outside the window. Baselines 2–4
+use direct deltas. Each total counts response body bytes including signed
+metadata. The cache read and consent refresh are separate operations.
+Failed representation bytes count toward actual transfer even on fallback.
 
 ## G11 local candidate check
 
@@ -370,8 +404,21 @@ pwsh -NoProfile -File .\scripts\test-engine-pilot.ps1 -WorkRoot (Join-Path $env:
 The runner records `pilot.trx` and `pilot-evidence.json` under a unique
 `results-stage-*` directory. It compares the local revision, changed
 source hashes and staged binaries before and after the tests. A changed
-input invalidates that comparison. The combined scenarios check multi-profile
-deferral, a lost success reply, receipt replay and new work after relaunch.
+input invalidates that comparison. The [scenario requirements](../../scripts/lib/pilot-scenarios.ps1)
+check distinct passing test rows by name and requested mode. Missing,
+duplicate or skipped required cases invalidate the report. Skipped optional
+checks are counted from the individual results. The report also checks
+the signed target identities, representation costs, copy and worker metrics,
+and recomputes the combined-load summaries when `-Soak` is selected.
+
+| Journey | What the local fixtures exercise | Additional release evidence |
+| --- | --- | --- |
+| [J1](../../tools/SumaFile.PilotTests/ManagedJourneyTests.cs) | Lose a submitting client during signed preparation, reconnect, reject a stale conflict choice, drain and replay once. | Repeat through the installed UI with an actual process loss. |
+| [J2](../../tools/SumaFile.PilotTests/ManagedJourneyTests.cs) | Defer unfinished work, preserve unread receipts, workspace and Undo across failed trial, then refuse rollback after a simulated catalog upgrade. | Exercise supported migrations with real older readers and new writes. |
+| [J3](../../tools/SumaFile.PilotTests/ManagedSharedJourneyTests.cs) | Model an unconfirmed publication locally, lose the worker and block a rival service, overlapping write and maintenance. | Use two installed owners, an authorized remote provider and actual removal. |
+| [J4](../../tools/SumaFile.PilotTests/ManagedDesktopJourneyTests.cs) | Recover pinned tabs in both panes, refuse commands during maintenance and safe mode, and reject a stale Undo after upgrade. | Check remote context, remaps and all installed UI entry points. |
+| [J5](../../tools/SumaFile.PilotTests/ManagedDeltaJourneyTests.cs) | Damage a required or optional file, require independent predecessor repair and inject coordinator loss at six durable activation phases. | Repeat with real release generations and abrupt process exits. |
+| [J6](../../tools/SumaFile.PilotTests/ManagedBridgeJourneyTests.cs) | Run both legacy bridge fixtures with a live copy, contention, failed trial, manual repair, upgrade and absent root. Requires `-Bridge`. | Run installed migration, repair and uninstall in disposable Windows snapshots. |
 
 Two test-key corpora exercise a rebuilt apphost and a small change in
 generated data. Each compares the same signed target in full, whole-file

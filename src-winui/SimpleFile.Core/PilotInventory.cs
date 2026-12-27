@@ -200,7 +200,7 @@ internal sealed partial class PilotInventory : IDisposable
         }
     }
 
-    private static bool IsDigest(string? hash) => hash is { Length: 64 } && hash.All(char.IsAsciiHexDigitLower);
+    internal static bool IsDigest(string? hash) => hash is { Length: 64 } && hash.All(char.IsAsciiHexDigitLower);
 
     private static PilotInventory? OpenPredecessor(string install, PilotRelease? prior, byte[] pin, long floor,
         PilotInventoryManifest? target = null)
@@ -240,7 +240,9 @@ internal sealed partial class PilotInventory : IDisposable
             CheckNames(source, expected);
             if (!Directory.Exists(Root))
             {
-                Prepare(generations, selected, inputs, reused);
+                using var pending = new PendingGeneration(generations, selected);
+                WriteFiles(pending, selected, inputs, reused);
+                pending.Publish(Root, default);
                 ReusedBytes = reused.Keys.Sum(f => f.Length);
                 PayloadBytes = changed.Sum(f => f.Length);
             }
@@ -252,11 +254,10 @@ internal sealed partial class PilotInventory : IDisposable
         }
     }
 
-    private void Prepare(string generations, PilotInventoryEntry[] selected, Dictionary<PilotInventoryEntry, FileStream> inputs,
+    private static void WriteFiles(PendingGeneration pending, PilotInventoryEntry[] selected, Dictionary<PilotInventoryEntry, FileStream> inputs,
         Dictionary<PilotInventoryEntry, FileStream> reused,
         Func<PilotInventoryEntry, Stream>? reconstruct = null, BundleRequest? request = null)
     {
-        using var pending = new PendingGeneration(generations, selected);
         var buffer = new byte[64 * 1024];
         foreach (var entry in selected)
         {
@@ -266,7 +267,6 @@ internal sealed partial class PilotInventory : IDisposable
             CopyWholeFile(input, output, entry.Length, buffer, request?.Token ?? default, request);
             output.Flush(flushToDisk: true);
         }
-        pending.Publish(Root, request?.Token ?? default);
     }
 
     // A successful trial on an empty profile proves nothing about its

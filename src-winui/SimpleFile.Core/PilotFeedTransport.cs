@@ -40,26 +40,48 @@ internal sealed class PilotFeedTransport : IDisposable
     internal Task<byte[]> ReadSignatureAsync(CancellationToken ct) =>
         ReadMetadataAsync("/v1/manifest.sig", SignatureBytes, SignatureBytes, ct);
 
+    internal async Task<PilotBundleSet> ReadBundleIndexAsync(string digest, CancellationToken ct)
+    {
+        if (!PilotInventory.IsDigest(digest)) throw new InvalidDataException("Invalid bundle target.");
+        var path = "/v1/bundles/" + digest;
+        var index = await ReadMetadataAsync(path + ".json", 1, PilotInventory.MaxBundleIndex, ct);
+        var signature = await ReadMetadataAsync(path + ".sig", SignatureBytes, SignatureBytes, ct);
+        return new(index, signature);
+    }
+
     private async Task<byte[]> ReadMetadataAsync(string path, int min, int max, CancellationToken ct)
     {
         using var destination = new MemoryStream(max);
-        await CopyAsync(path, destination, min, max, null, ct);
+        var result = await CopyAsync(path, destination, min, max, null, ct);
+        if (!result.Complete) throw new InvalidDataException("Missing or damaged feed metadata.");
         return destination.ToArray();
     }
 
     // Only write into private staging. A failed check may leave untrusted bytes there.
     internal async Task CopyPayloadAsync(PilotInventoryEntry entry, Stream output, CancellationToken ct)
     {
-        if (entry.Length is <= 0 or > PilotInventory.MaxFile || entry.Sha256 is not { Length: 64 } ||
-            !entry.Sha256.All(char.IsAsciiHexDigitLower))
-            throw new InvalidDataException("Invalid feed object.");
-        using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
-        await CopyAsync("/v1/objects/" + entry.Sha256, output, entry.Length, entry.Length, hash, ct);
-        if (Convert.ToHexStringLower(hash.GetHashAndReset()) != entry.Sha256)
-            throw new InvalidDataException("Feed object digest mismatch.");
+        var result = await CopyObjectAsync(entry.Length, entry.Sha256, PilotInventory.MaxFile, output, ct);
+        if (!result.Verified) throw new InvalidDataException("Missing or damaged feed object.");
     }
 
-    private async Task CopyAsync(string path, Stream output, long min, long max, IncrementalHash? hash, CancellationToken ct)
+    // A payload may be absent or damaged. Never turn an unexpected origin,
+    // status, framing or encoding into permission to fetch another object.
+    internal Task<(bool Verified, long Received)> TryCopyBundleAsync(PilotBundle plan, MemoryStream output,
+        CancellationToken ct) =>
+        CopyObjectAsync(plan.Length, plan.Sha256, PilotInventory.MaxBundleBody, output, ct);
+
+    private async Task<(bool Verified, long Received)> CopyObjectAsync(long length, string digest, long maximum,
+        Stream output, CancellationToken ct)
+    {
+        if (length <= 0 || length > maximum || !PilotInventory.IsDigest(digest))
+            throw new InvalidDataException("Invalid feed object.");
+        using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+        var result = await CopyAsync("/v1/objects/" + digest, output, length, length, hash, ct);
+        return (result.Complete && Convert.ToHexStringLower(hash.GetHashAndReset()) == digest, result.Received);
+    }
+
+    private async Task<(bool Complete, long Received)> CopyAsync(string path, Stream output, long min, long max,
+        IncrementalHash? hash, CancellationToken ct)
     {
         ct.ThrowIfCancellationRequested();
         var address = new Uri(_client.BaseAddress!, path);
@@ -68,12 +90,14 @@ internal sealed class PilotFeedTransport : IDisposable
         var length = headers.ContentLength;
         bool chunkedOnly = response.Headers.TransferEncoding.Count == 1 &&
             response.Headers.TransferEncodingChunked == true && length is null;
-        if (response.StatusCode != HttpStatusCode.OK ||
-            response.RequestMessage?.RequestUri is { } actual && actual != address ||
-            headers.Contains("Content-Encoding") || headers.Contains("Content-Range") ||
-            response.Headers.Contains("Transfer-Encoding") && !chunkedOnly ||
-            length < min || length > max)
+        if (response.RequestMessage?.RequestUri is { } actual && actual != address)
+            throw new InvalidDataException("Unexpected feed origin.");
+        if (headers.Contains("Content-Encoding") || headers.Contains("Content-Range") ||
+            response.Headers.Contains("Transfer-Encoding") && !chunkedOnly)
             throw new InvalidDataException("Unexpected feed response.");
+        if (response.StatusCode is HttpStatusCode.NotFound or HttpStatusCode.Gone) return (false, 0);
+        if (response.StatusCode != HttpStatusCode.OK) throw new InvalidDataException("Unexpected feed status.");
+        if (length < min || length > max) return (false, 0);
 
         using var input = await response.Content.ReadAsStreamAsync(ct);
         var bound = length ?? max;
@@ -83,16 +107,21 @@ internal sealed class PilotFeedTransport : IDisposable
         {
             // Probe at most one byte past the bound, including for lengthless responses.
             int limit = (int)Math.Min(buffer.Length, bound - total + 1);
-            int count = await input.ReadAsync(buffer.AsMemory(0, limit), ct);
+            int count;
+            try { count = await input.ReadAsync(buffer.AsMemory(0, limit), ct); }
+            catch (HttpIOException e) when (e.HttpRequestError == HttpRequestError.ResponseEnded)
+            {
+                ct.ThrowIfCancellationRequested();
+                return (false, total);
+            }
             ct.ThrowIfCancellationRequested();
             if (count == 0) break;
             total += count;
-            if (total > bound) throw new InvalidDataException("Oversized feed object.");
+            if (total > bound) return (false, total);
             hash?.AppendData(buffer, 0, count);
             await output.WriteAsync(buffer.AsMemory(0, count), ct);
         }
-        if (total < min || length.HasValue && total != length)
-            throw new InvalidDataException("Truncated feed object.");
+        return (total >= min && (length is null || total == length), total);
     }
 
     public void Dispose() => _client.Dispose();

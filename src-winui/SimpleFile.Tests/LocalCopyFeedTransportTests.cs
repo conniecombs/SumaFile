@@ -121,6 +121,68 @@ public sealed class LocalCopyFeedTransportTests
     }
 
     [Fact]
+    public async Task BundleIndexRequiresAnExactTargetAndBoundedRawMetadata()
+    {
+        var stream = new Chunks(new byte[PilotInventory.MaxBundleIndex * 2]);
+        var digest = Entry([1]).Sha256;
+        using var feed = new PilotFeedTransport(Origin, new Handler(request =>
+        {
+            Assert.Equal("/v1/bundles/" + digest + ".json", request.RequestUri!.PathAndQuery);
+            return Chunked(stream);
+        }));
+        await Assert.ThrowsAsync<InvalidDataException>(() => feed.ReadBundleIndexAsync("../" + digest, default));
+        Assert.Equal(0, stream.BytesRead);
+        await Assert.ThrowsAsync<InvalidDataException>(() => feed.ReadBundleIndexAsync(digest, default));
+        Assert.Equal(PilotInventory.MaxBundleIndex + 1, stream.BytesRead);
+    }
+
+    [Theory]
+    [InlineData("absent", 0)]
+    [InlineData("gone", 0)]
+    [InlineData("declared", 0)]
+    [InlineData("truncated", 2)]
+    [InlineData("corrupt", 3)]
+    [InlineData("oversize", 4)]
+    [InlineData("redirect", -1)]
+    [InlineData("origin", -1)]
+    [InlineData("encoding", -1)]
+    [InlineData("unauthorized", -1)]
+    public async Task BundleFallbackAppliesOnlyToMissingOrDamagedBodies(string fault, int expected)
+    {
+        var plan = new PilotBundle("full", null, 3, Entry([1, 2, 3]).Sha256, []);
+        using var output = new MemoryStream();
+        using var feed = new PilotFeedTransport(Origin, new Handler(request =>
+        {
+            Assert.Equal("/v1/objects/" + plan.Sha256, request.RequestUri!.PathAndQuery);
+            var response = Chunked(new Chunks(new byte[fault switch { "truncated" => 2, "oversize" => 6, _ => 3 }]));
+            switch (fault)
+            {
+                case "absent": response.StatusCode = HttpStatusCode.NotFound; break;
+                case "gone": response.StatusCode = HttpStatusCode.Gone; break;
+                case "declared":
+                    response.Headers.TransferEncoding.Clear();
+                    response.Content.Headers.ContentLength = 8;
+                    break;
+                case "redirect": response.StatusCode = HttpStatusCode.Found; break;
+                case "origin": response.RequestMessage = new(HttpMethod.Get, "https://elsewhere.invalid/"); break;
+                case "encoding": response.Content.Headers.ContentEncoding.Add("gzip"); break;
+                case "unauthorized": response.StatusCode = HttpStatusCode.Unauthorized; break;
+            }
+            return response;
+        }));
+        if (expected < 0)
+        {
+            await Assert.ThrowsAsync<InvalidDataException>(() => feed.TryCopyBundleAsync(plan, output, default));
+            Assert.Equal(0, output.Length);
+            return;
+        }
+        var result = await feed.TryCopyBundleAsync(plan, output, default);
+        Assert.False(result.Verified);
+        Assert.Equal(expected, result.Received);
+        Assert.True(output.Length <= plan.Length);
+    }
+
+    [Fact]
     public async Task ChunkedManifestStopsAtTheFirstByteOverBudget()
     {
         var stream = new Chunks(new byte[2 * PilotInventory.MaxManifestBytes]);

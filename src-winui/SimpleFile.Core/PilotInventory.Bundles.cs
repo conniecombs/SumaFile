@@ -1,7 +1,3 @@
-using System.Buffers;
-using System.IO.Compression;
-using System.Security.Cryptography;
-
 namespace SimpleFile.Core;
 
 // Signed metadata supplies the ordered entry table. The body has no paths or
@@ -16,14 +12,17 @@ internal sealed record PilotDelivery(string Kind, long MetadataBytes, long Estim
 
 internal sealed partial class PilotInventory
 {
+    internal const int MaxBundleIndex = 64 * 1024;
+    internal const int MaxBundleBody = 5 * (MaxInput + 65536);
     private const int MaxInput = PilotDeltaWorker.MaxBytes;
     private static readonly SemaphoreSlim PackageLane = new(1, 1);
     internal PilotDelivery? Delivery { get; private set; }
     internal List<PilotWorkerUsage> DecoderRuns { get; } = [];
 
-    private sealed record BundleRequest(PilotGeneration Build, PilotBundleSet Bundles, string Target,
+    private sealed record BundleRequest(string Install, PilotGeneration Build, PilotBundleSet Bundles, string Target,
         long Sequence, long MetadataBytes, Func<bool>? TransferBusy, CancellationToken Token)
     {
+        internal List<PilotWorkerUsage> DecoderRuns { get; } = [];
         internal int PacedChunks { get; private set; }
         internal void Pace()
         {
@@ -41,7 +40,7 @@ internal sealed partial class PilotInventory
         Func<bool>? transferBusy = null, CancellationToken ct = default)
     {
         if (directory is null || publisher is not { Length: > 0 and <= 256 } ||
-            bundles.Manifest is not { Length: > 0 and <= 65536 } ||
+            bundles.Manifest is not { Length: > 0 and <= MaxBundleIndex } ||
             bundles.Signature is not { Length: 64 }) throw Invalid();
         publisher = [.. publisher];
         previous = previous is { Manifest.Length: > 0 and <= 16384, Signature.Length: 64 }
@@ -49,7 +48,7 @@ internal sealed partial class PilotInventory
         target = target.Snapshot();
         bundles = new([.. bundles.Manifest], [.. bundles.Signature]);
         var overhead = target.Manifest.Length + target.Signature.Length + bundles.Manifest.Length + bundles.Signature.Length;
-        var request = new BundleRequest(build, bundles, target.Digest, target.Sequence, overhead, transferBusy, ct);
+        var request = new BundleRequest(install, build, bundles, target.Digest, target.Sequence, overhead, transferBusy, ct);
         PackageLane.Wait(ct);
         try
         {
@@ -59,18 +58,18 @@ internal sealed partial class PilotInventory
         finally { PackageLane.Release(); }
     }
 
-    private PilotBundle[] CheckPlans(BundleRequest request, byte[] key, PilotInventoryEntry[] selected)
+    private static PilotBundle[] CheckPlans(BundleRequest request, byte[] key, PilotInventoryEntry[] selected)
     {
         var set = request.Bundles;
         var list = Verify<PilotBundleManifest>(set.Manifest, set.Signature, key);
-        if (list.Format != "sumafile/pilot-bundles/v1" || list.Target != Digest ||
+        if (list.Format != "sumafile/pilot-bundles/v1" || list.Target != request.Target ||
             list.Plans is not { Length: >= 1 and <= 7 } || selected.Any(e => e.Length > MaxInput))
             throw Invalid();
         var seen = new HashSet<(string Kind, string? Base)>();
         foreach (var plan in list.Plans)
         {
             if (plan is null || !seen.Add((plan.Kind, plan.Base)) || plan.Kind is not ("full" or "whole" or "delta") ||
-                (plan.Kind == "full" ? plan.Base is not null : !IsDigest(plan.Base) || plan.Base == Digest) ||
+                (plan.Kind == "full" ? plan.Base is not null : !IsDigest(plan.Base) || plan.Base == request.Target) ||
                 !IsDigest(plan.Sha256) || plan.Entries is not { Length: <= 5 }) throw Invalid();
             string? last = null;
             foreach (var part in plan.Entries)
@@ -87,6 +86,7 @@ internal sealed partial class PilotInventory
                     part.BaseLength is <= 0 or > MaxInput || part.Length > MaxInput) throw Invalid();
             }
             if (plan.Length != plan.Entries.Sum(e => (long)e.Length) ||
+                (plan.Length == 0 && plan.Sha256 != Hash([])) ||
                 (plan.Kind == "full" && plan.Entries.Length != selected.Length)) throw Invalid();
         }
         if (!seen.Contains(("full", null)) || seen.Count(s => s.Kind == "whole") > 3 ||
@@ -94,19 +94,10 @@ internal sealed partial class PilotInventory
         return list.Plans;
     }
 
-    private void StagePackages(BundleRequest request, string source, string generations,
-        PilotInventoryEntry[] selected, PilotInventory? prior, byte[] key)
+    private static (Stack<PilotBundle> Choices, string? Reason) ChooseBundles(
+        PilotBundle[] plans, BundleRequest request, PilotInventory? prior)
     {
-        // Authenticate the complete set before considering fallback. A missing
-        // base is recoverable. A failed signature never grants another route.
-        var plans = CheckPlans(request, key, selected);
         var metadata = request.MetadataBytes;
-        request.Token.ThrowIfCancellationRequested();
-        if (Directory.Exists(Root))
-        {
-            Delivery = new("existing", metadata, metadata, metadata, 0, 0, null);
-            return; // Constructor still pins and verifies the complete generation.
-        }
         var full = plans.Single(p => p.Kind == "full");
         var choices = new Stack<PilotBundle>();
         choices.Push(full);
@@ -131,9 +122,26 @@ internal sealed partial class PilotInventory
         }
         else reason = "Outside direct baseline window";
 
+        return (choices, reason);
+
         bool SavesFivePercent(PilotBundle a, PilotBundle b) =>
             (a.Length + metadata) * 100 <= (b.Length + metadata) * 95;
+    }
 
+    private void StagePackages(BundleRequest request, string source, string generations,
+        PilotInventoryEntry[] selected, PilotInventory? prior, byte[] key)
+    {
+        // Authenticate the complete set before considering fallback. A missing
+        // base is recoverable. A failed signature never grants another route.
+        var plans = CheckPlans(request, key, selected);
+        var metadata = request.MetadataBytes;
+        request.Token.ThrowIfCancellationRequested();
+        if (Directory.Exists(Root))
+        {
+            Delivery = new("existing", metadata, metadata, metadata, 0, 0, null);
+            return; // Constructor still pins and verifies the complete generation.
+        }
+        var (choices, reason) = ChooseBundles(plans, request, prior);
         CheckDirectory(source);
         if (SyncPaths.Under(source, generations)) throw Invalid();
         var directories = new Stack<IDisposable>();
@@ -150,7 +158,14 @@ internal sealed partial class PilotInventory
                 requested += plan.Length;
                 try
                 {
-                    Assemble(plan, request, source, generations, selected, prior);
+                    var reused = CheckEntries(plan, selected, prior);
+                    using var body = OpenBody(source, plan);
+                    using var pending = new PendingGeneration(generations, selected);
+                    Assemble(pending, plan, request, body, selected, prior, reused);
+                    pending.Publish(Root, request.Token);
+                    DecoderRuns.AddRange(request.DecoderRuns);
+                    ReusedBytes = reused.Keys.Sum(f => f.Length);
+                    PayloadBytes = plan.Length;
                     FellBack = reason is not null;
                     Delivery = new(plan.Kind, metadata, estimate, requested, attempts, request.PacedChunks, reason);
                     return;
@@ -172,65 +187,9 @@ internal sealed partial class PilotInventory
 
     private static FileStream? OpenBody(string source, PilotBundle plan)
     {
-        if (plan.Length == 0)
-        {
-            if (plan.Sha256 != Hash([])) throw Invalid();
-            return null;
-        }
+        if (plan.Length == 0) return null;
         try { return OpenChecked(source, new("bundle", plan.Sha256 + ".bin", plan.Length, plan.Sha256)); }
         catch (Exception e) when (e is IOException or InvalidDataException or UnauthorizedAccessException)
         { throw new BundleUnavailable(e); }
-    }
-
-    private void Assemble(PilotBundle plan, BundleRequest request, string directory, string generations,
-        PilotInventoryEntry[] selected, PilotInventory? prior)
-    {
-        var reused = ReusableFiles(plan.Base is null ? null : prior, selected);
-        var changed = selected.Where(e => !reused.ContainsKey(e)).OrderBy(e => e.Path, StringComparer.Ordinal).ToArray();
-        if (!changed.Select(e => e.Path).SequenceEqual(plan.Entries.Select(e => e.Path))) throw Invalid();
-        using var body = OpenBody(directory, plan);
-        Stream Reconstruct(PilotInventoryEntry file)
-        {
-            var index = Array.IndexOf(changed, file);
-            var part = plan.Entries[index];
-            request.Token.ThrowIfCancellationRequested();
-            var compressed = new byte[part.Length];
-            body!.Position = plan.Entries.Take(index).Sum(p => (long)p.Length);
-            body.ReadExactly(compressed);
-            if (Hash(compressed) != part.Sha256) throw new BundleUnavailable();
-            byte[] output;
-            if (part.Codec == "br-v1")
-            {
-                output = new byte[(int)file.Length];
-                using var decoder = new BrotliDecoder();
-                if (decoder.Decompress(compressed, output, out var consumed, out var written) != OperationStatus.Done ||
-                    consumed != compressed.Length || written != output.Length) throw new BundleUnavailable();
-            }
-            else
-            {
-                var basis = prior!._files.SingleOrDefault(f => f.Entry.Path == file.Path);
-                if (basis.File is null || basis.Entry.Length != part.BaseLength ||
-                    basis.Entry.Sha256 != part.BaseSha256) throw new BundleUnavailable();
-                var bytes = new byte[(int)part.BaseLength];
-                basis.File.Position = 0;
-                basis.File.ReadExactly(bytes);
-                if (Hash(bytes) != part.BaseSha256) throw new BundleUnavailable();
-                try
-                {
-                    output = PilotInstallation.DecodeForInstall(_install, request.Build, bytes, compressed, (int)file.Length,
-                        request.Token, DecoderRuns.Add);
-                }
-                catch (Exception e) when (e is InvalidDataException or TimeoutException or IOException)
-                {
-                    request.Token.ThrowIfCancellationRequested();
-                    throw new BundleUnavailable(e);
-                }
-            }
-            if (output.LongLength != file.Length || Hash(output) != file.Sha256) throw new BundleUnavailable();
-            return new MemoryStream(output, writable: false);
-        }
-        Prepare(generations, selected, [], reused, Reconstruct, request);
-        ReusedBytes = reused.Keys.Sum(f => f.Length);
-        PayloadBytes = plan.Length;
     }
 }

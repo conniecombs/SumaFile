@@ -52,12 +52,143 @@ public static bool GetTokenInformation(Microsoft.Win32.SafeHandles.SafeAccessTok
   });
 }
 
-test('pilot evidence separates reports and detects a same-size build change', { skip: missing }, t => {
-  const dir = mkdtempSync(path.join(tmpdir(), 'pilot-evidence-'));
-  t.after(() => rmSync(dir, { recursive: true, force: true }));
+// Build a synthetic TRX with distinct theories and an unrelated optional skip.
+// VSTest leaves notExecuted at zero in some runs even with skipped results.
+const pilotTrx = `
+  function New-TestTrx($modes, $method, $fault) {
+    $prefix = 'SimpleFile.Tests.LocalCopyPilotTests.'
+    $passed = 0
+    $rows = foreach ($suite in (Get-PilotScenarioRequirements $modes).Values) {
+      foreach ($test in $suite.GetEnumerator()) {
+        foreach ($index in 1..$test.Value) {
+          $outcome = 'Passed'
+          $name = $prefix + $test.Key + "(case: $index)"
+          if ($test.Key -eq $method -and $index -eq 1) {
+            switch ($fault) {
+              'missing' { $name = 'Other.Tests.' + $name }
+              'duplicate' { $name = $prefix + $test.Key + '(case: 2)' }
+              'skip' { $outcome = 'NotExecuted' }
+            }
+          }
+          if ($outcome -eq 'Passed') { $passed++ }
+          '<UnitTestResult outcome="{0}" testName="{1}"/>' -f $outcome, $name
+        }
+      }
+    }
+    $rows += '<UnitTestResult outcome="NotExecuted" testName="Hardware.OptionalDrive"/>'
+    $total = $rows.Count
+    if ($fault -eq 'counter') { $total++ }
+    $counts = '<Counters total="{0}" executed="{1}" passed="{1}" failed="0" notExecuted="0"/>' -f $total, $passed
+    [xml]('<TestRun><Results>{0}</Results><ResultSummary outcome="Completed">{1}</ResultSummary></TestRun>' -f ($rows -join ''), $counts)
+  }
+`;
+
+test('pilot evidence requires distinct passing rows for every requested suite', { skip: missing }, () => {
   const result = pwsh(['-Command', `
     $ErrorActionPreference = 'Stop'
     . ./scripts/lib/pilot-evidence.ps1
+    ${pilotTrx}
+    $minimal = @{delta=$true; maintenanceOnly=$true}
+    $proof = Get-PilotTestSummary (New-TestTrx $minimal) $minimal
+    if ($proof.scenarios.Count -ne 5 -or $proof.counts.skipped -ne 1) { throw 'Unexpected core suites' }
+    $all = @{delta=$true; bridge=$true; desktopSmoke=$true; soak=$true; msi=$true}
+    $proof = Get-PilotTestSummary (New-TestTrx $all) $all
+    if ($proof.scenarios.DesktopSmoke -ne 19 -or $proof.scenarios.Journey -lt 10) { throw 'Missing requested suites' }
+    foreach ($method in @(
+      'ManagedTransactionJourneySignedPreparationSurvivesLostCopyAndConflictClient'
+      'ManagedTransactionJourneyJ5RepairsBaseBeforeRecoveringActivation'
+      'ManagedTransactionFeedMeasuresEachDirectUpdateAgainstItsOwnFullDownload'
+      'ManagedTransactionDeltaFeedMatchesFull'
+      'ManagedTransactionPortableRequiresOriginalVolumeAndPathAfterInterruption'
+      'ManagedTransactionRetentionCollectsOnlyVerifiedPriorSelection'
+      'ManagedTransactionDeltaBridgeReplaysOnceAndAcceptsNewWork'
+      'ManagedTransactionJourneyJ6BridgeRepairAndUpgradeProtectUserData'
+      'ManagedTransactionMsiChecksAgainAfterTransfer'
+      'ManagedTransactionWorkerRefreshChangesOnlyTheNextInvocation'
+      'ClassicWindowShowsNativeMenusAtBothWidths'
+    )) {
+      foreach ($fault in 'skip','missing') {
+        try {
+          $null = Get-PilotTestSummary (New-TestTrx $all $method $fault) $all
+          throw "Accepted $fault $method"
+        } catch {
+          if ($_.Exception.Message -notlike "Missing, duplicate or skipped *.$method scenarios.*") { throw }
+        }
+      }
+    }
+    foreach ($fault in 'duplicate','counter') {
+      try {
+        $null = Get-PilotTestSummary (New-TestTrx $all ManagedTransactionDeltaFeedMatchesFull $fault) $all
+        throw "Accepted $fault"
+      } catch {
+        if ($_.Exception.Message -notlike 'Missing,*') { throw }
+      }
+    }
+    exit 0
+  `]);
+  assert.equal(result.status, 0, result.stderr);
+});
+
+function deltaFixture(corpus, target) {
+  const basis = 'b'.repeat(64);
+  const Plans = ['full', 'whole', 'delta'].map((Kind, index) => ({
+    Kind, Base: index === 0 ? null : basis, Length: 90 - index * 25, Sha256: 'a'.repeat(64),
+  }));
+  const samples = [false, true].flatMap(copying => Plans.map(({ Kind, Length }) => ({
+    copying, delivery: {
+      Kind, MetadataBytes: 10, EstimatedBytes: Length + 10, RequestedBytes: Length + 10, Attempts: 1, PacedChunks: 0,
+    },
+    PayloadBytes: Length, ReusedBytes: Kind === 'full' ? 0 : 20, stagedBytes: 200,
+    stageMs: 3, copyAndStageMs: copying ? 4 : 0, concurrentCopyBytes: copying ? 16 * 1024 ** 2 : 0,
+    testHostCpuMs: 1, testHostLifetimePeakRssBytes: 5000,
+    workers: Kind === 'delta' ? [{ CpuMs: 1, PeakWorkingSetBytes: 500 }] : [],
+  })));
+  return { version: 1, corpus, basis, target, creationMs: 2, Plans, samples };
+}
+
+function combinedFixture(target) {
+  const costs = { copy: 0, full: 100, whole: 75, delta: 50 };
+  const summary = Object.keys(costs).map(mode => ({
+    mode, count: 20, overlap: mode === 'copy' ? 0 : 20, admissionP95Ms: 18, copyP95Ms: 2,
+    stageP95Ms: mode === 'copy' ? 0 : 3, maxWorkingSet: 5000, maxHandles: 120,
+  }));
+  const samples = summary.flatMap(({ mode, stageP95Ms }) => Array.from({ length: 20 }, (_, Round) => ({
+    Mode: mode, Round, AdmissionMs: Round, CopyMs: 2, StageMs: stageP95Ms, RequestedBytes: costs[mode],
+    PacedChunks: mode === 'copy' ? 0 : 1, HostCpuMs: 1, WorkingSet: 5000, Handles: 120,
+    Worker: mode === 'delta' ? { CpuMs: 1, PeakWorkingSetBytes: 500 } : null,
+  })));
+  return { target, copyBytes: 8 * 1024 ** 2, rounds: 20, summary, samples };
+}
+
+test('pilot evidence separates reports and detects a same-size build change', { skip: missing }, t => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'pilot-evidence-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const apphost = deltaFixture('recompiled-apphost', 'c'.repeat(64));
+  const reports = {
+    'delta-measurements.json': deltaFixture('compiled-probes-and-edited-data', 'd'.repeat(64)),
+    'delta-apphost.json': apphost,
+    'combined-load.json': combinedFixture(apphost.target),
+    'menu-0123456789abcdef0123456789abcdef.json': { passed: true, openMilliseconds: Array(16).fill(10) },
+    'feed-measurements.json': {
+      version: 1, unit: 'fixture response body bytes',
+      samples: [1, 2, 3].flatMap(baseline => [false, true].map(includeData => ({
+        baseline, includeData, target: 'a'.repeat(64), selected: 100, metadata: 20, fullBytes: 120, directBytes: 30, reused: 90,
+        directMs: 2, fullMs: 3,
+      }))),
+    },
+  };
+  for (const baseline of [1, 2, 3, 4]) {
+    reports[`bundle-feed-${baseline}.json`] = {
+      version: 1, baseline, basis: 'a'.repeat(64), target: 'b'.repeat(64),
+      kind: baseline === 1 ? 'full' : 'delta', cache: 5, metadata: 12, body: 15, total: 27,
+      full: 120, direct: baseline === 1 ? 120 : 30, reused: baseline === 1 ? 0 : 90,
+    };
+  }
+  for (const [name, report] of Object.entries(reports)) writeFileSync(path.join(dir, name), JSON.stringify(report));
+  const result = pwsh(['-Command', `
+    $ErrorActionPreference = 'Stop'
+    . ./scripts/lib/pilot-evidence.ps1
+    ${pilotTrx}
     function Get-PilotInputs { @{head='fixture'} }
     function dotnet { 'fixture' }
     function rustc { 'fixture' }
@@ -66,30 +197,95 @@ test('pilot evidence separates reports and detects a same-size build change', { 
     $binary = Join-Path $stage test.exe
     Set-Content $binary old
     $before = @(Get-PilotBinaries $stage)
-    $samples = foreach ($busy in $false,$true) {
-        foreach ($kind in 'full','whole','delta') { @{copying=$busy; delivery=@{Kind=$kind}} }
-    }
+    $modes = @{delta=$true; desktopSmoke=$true; soak=$true}
     foreach ($change in $true,$false) {
         $results = Join-Path $env:TEST_ROOT $(if ($change) { 'refused' } else { 'results' })
         New-Item -ItemType Directory -Path $results | Out-Null
-        Set-Content (Join-Path $results pilot.trx) '<TestRun><ResultSummary><Counters total="1" passed="1" failed="0" notExecuted="0"/></ResultSummary></TestRun>'
+        (New-TestTrx $modes).Save((Join-Path $results pilot.trx))
         Set-Content $binary $(if ($change) { 'new' } else { 'old' })
-        foreach ($file in 'delta-measurements.json','delta-apphost.json','menu-0123456789abcdef0123456789abcdef.json') {
-            @{samples=$samples} | ConvertTo-Json -Depth 5 | Set-Content (Join-Path $stage $file)
-        }
+        Get-ChildItem -LiteralPath $env:TEST_ROOT -Filter '*.json' | Copy-Item -Destination $stage
         try {
-            Write-PilotEvidence $stage $results (Get-PilotInputs) $before @{desktopSmoke=$true}
+            Write-PilotEvidence $stage $results (Get-PilotInputs) $before $modes
             if ($change) { throw 'Accepted changed build' }
         } catch {
             if (!$change -or $_.Exception.Message -notlike 'The tested build changed*') { throw }
         }
     }
+    $file = Join-Path $results 'bundle-feed-3.json'
+    $row = Get-Content -LiteralPath $file -Raw | ConvertFrom-Json
+    $row.total++
+    $row | ConvertTo-Json | Set-Content -LiteralPath $file
+    try {
+        Read-PilotBundleFeed $results
+        throw 'Accepted mismatched bundle totals'
+    } catch {
+        if ($_.Exception.Message -notlike 'Inconsistent bundle feed comparison*') { throw }
+    }
+    exit 0
   `], { env: { ...process.env, TEST_ROOT: dir } });
   assert.equal(result.status, 0, result.stderr);
   const record = JSON.parse(readFileSync(path.join(dir, 'results', 'pilot-evidence.json'), 'utf8'));
   assert.equal(record.releaseQualified, false);
   assert.deepEqual(record.files.map(f => f.path), ['test.exe']);
   assert.equal(record.comparisons.length, 2);
+  assert.deepEqual(record.bundleFeed.map(row => row.kind), ['full', 'delta', 'delta', 'delta']);
+  assert.equal(record.combinedLoad.samples.length, 80);
+  assert.equal(record.scenarios.DesktopSmoke, 19);
+  assert.equal(record.pilotTests.skipped, 1);
+});
+
+test('pilot evidence rejects mismatched plans, costs, targets, rounds and summaries', { skip: missing }, t => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'pilot-comparison-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const apphost = deltaFixture('recompiled-apphost', 'c'.repeat(64));
+  writeFileSync(path.join(dir, 'delta.json'), JSON.stringify(apphost));
+  writeFileSync(path.join(dir, 'load.json'), JSON.stringify(combinedFixture(apphost.target)));
+  const result = pwsh(['-Command', `
+    $ErrorActionPreference = 'Stop'
+    . ./scripts/lib/pilot-evidence.ps1
+    $dir = $env:TEST_ROOT
+    $apphost = Read-PilotDeltaComparison $dir 'delta.json' 'recompiled-apphost'
+    foreach ($fault in 'corpus','plan','target','payload','estimate','missing','duplicate','worker') {
+        $report = Get-Content (Join-Path $dir 'delta.json') -Raw | ConvertFrom-Json
+        switch ($fault) {
+            'corpus' { $report.corpus = 'compiled-probes-and-edited-data' }
+            'plan' { $report.Plans[1].Base = $report.target }
+            'target' { $report.target = $report.basis }
+            'payload' { $report.samples[3].PayloadBytes++ }
+            'estimate' { $report.samples[4].delivery.EstimatedBytes++ }
+            'missing' { $report.samples = $report.samples[0..4] }
+            'duplicate' { $report.samples[0] = $report.samples[3] }
+            'worker' { $report.samples[2].workers[0].CpuMs = -1 }
+        }
+        $report | ConvertTo-Json -Depth 8 | Set-Content (Join-Path $dir 'modified.json')
+        try {
+            $null = Read-PilotDeltaComparison $dir 'modified.json' 'recompiled-apphost'
+            throw "Accepted fault $fault"
+        } catch {
+            if ($_.Exception.Message -notmatch '^In(complete|consistent) .*modified.json') { throw }
+        }
+    }
+    foreach ($fault in 'target','round','cost','control','summary','pace') {
+        $report = Get-Content (Join-Path $dir 'load.json') -Raw | ConvertFrom-Json
+        switch ($fault) {
+            'target' { $report.target = $apphost.basis }
+            'round' { $report.samples[2].Round = 1 }
+            'cost' { $report.samples[65].RequestedBytes++ }
+            'control' { $report.samples[0].RequestedBytes++ }
+            'summary' { $report.summary[2].admissionP95Ms++ }
+            'pace' { $report.samples[23].PacedChunks = 0 }
+        }
+        $report | ConvertTo-Json -Depth 8 | Set-Content (Join-Path $dir 'combined-load.json')
+        try {
+            $null = Read-PilotCombinedLoad $dir $apphost
+            throw "Accepted load fault $fault"
+        } catch {
+            if ($_.Exception.Message -notmatch '^(Incomplete|Inconsistent|Missing) .*load') { throw }
+        }
+    }
+    exit 0
+  `], { env: { ...process.env, TEST_ROOT: dir } });
+  assert.equal(result.status, 0, result.stderr);
 });
 
 test('pilot feed evidence requires all direct pairs and consistent totals', { skip: missing }, t => {
@@ -102,7 +298,7 @@ test('pilot feed evidence requires all direct pairs and consistent totals', { sk
     $samples = foreach ($base in 1..3) {
         foreach ($component in $true,$false) {
             @{baseline=$base; includeData=$component; target=('a'*64); selected=100; metadata=20;
-              fullBytes=120; directBytes=30; reused=90}
+              fullBytes=120; directBytes=30; reused=90; directMs=2; fullMs=3}
         }
     }
     $report = @{version=1; unit='fixture response body bytes'; samples=$samples}

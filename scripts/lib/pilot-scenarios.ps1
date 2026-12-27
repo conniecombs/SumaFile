@@ -1,0 +1,152 @@
+# Minimum distinct xUnit rows needed for a local comparison. Keep this
+# contract independent of test discovery, which can lose a whole test class.
+function Get-PilotScenarioRequirements($Modes) {
+    $required = [ordered]@{
+        Journey = @{
+            ManagedTransactionJourneySignedPreparationSurvivesLostCopyAndConflictClient = 1
+            ManagedTransactionJourneyProtectsUnfinishedWorkUndoAndWorkspaceAcrossFailedTrial = 1
+            ManagedTransactionJourneyRestoresPinnedPanesAndFencesDesktopCommands = 1
+            ManagedTransactionJourneyUncertainPublicationBlocksRivalWriterAndMaintenance = 1
+            ManagedTransactionJourneyJ5RepairsBaseBeforeRecoveringActivation = 6
+        }
+        Feed = @{
+            ManagedTransactionFeedMeasuresEachDirectUpdateAgainstItsOwnFullDownload = 1
+            ManagedTransactionFeedDeliversDirectlyFromOnlyTheSelectedBaseline = 7
+            ManagedTransactionFeedAuthenticatesBeforeFetchingAnyObject = 5
+            ManagedTransactionFeedFailedDownloadPreservesSelectionAndCanRetry = 5
+            ManagedTransactionFeedFullFallbackCannotAuthorizeABrokenPredecessor = 4
+            ManagedTransactionFeedAllowsHandoffDuringFetchAndRefusesStalePublication = 1
+            ManagedTransactionFeedHonorsAHoldThatArrivesAfterConcurrentStaging = 1
+            ManagedTransactionFeedRechecksBytesEvenOnACacheHit = 1
+            ManagedTransactionFeedRechecksConsentBeforeClosingAdmission = 4
+            ManagedTransactionFeedRejectsAHoldEvenWhenAllSelectedBytesAreLocal = 1
+            ManagedTransactionFeedRejectsInvalidDirectPolicyBeforeRecordingOrFetching = 6
+            ManagedTransactionFeedRejectsOlderMetadataAfterAFailedDownload = 1
+            ManagedTransactionFeedRemembersAChangedOfferWithoutTheRequestedComponent = 2
+            ManagedTransactionFeedStagesBeforeSeparateConsentAndHonorsTheCommittedFloor = 3
+        }
+        Delta = @{
+            ManagedTransactionDeltaMeasuresOneSignedPair = 2
+            ManagedTransactionDeltaFeedMatchesFull = 4
+            ManagedTransactionDeltaFeedRequiresExplicitBaseAndSelectedComponent = 3
+            ManagedTransactionDeltaFeedRetriesOnlyDamagedBodies = 3
+            ManagedTransactionDeltaFeedRejectsInvalidOrWithdrawnOffers = 5
+            ManagedTransactionDeltaFeedRequiresFreshConsent = 2
+            ManagedTransactionDeltaFallbackIsBounded = 9
+            ManagedTransactionDeltaFallsBackFromSignedMalformedFrames = 5
+            ManagedTransactionDeltaWorkerRoundTripsAtPipeLimits = 2
+            ManagedTransactionDeltaNoChangesNeedNoPayload = 2
+            ManagedTransactionDeltaPackagerRejectsUnpublishableInput = 4
+            ManagedTransactionDeltaReattachesLatestReceiptAfterSelection = 2
+            ManagedTransactionDeltaRejectsInvalidOffersWithoutPublication = 7
+            ManagedTransactionDeltaRequiresDirectBase = 4
+        }
+        Portable = @{
+            ManagedTransactionPortableDefersForAnotherWriterAndKeepsTheLatestProfile = 2
+            ManagedTransactionPortableRefusesAnUntrustedRootWithoutTouchingData = 5
+            ManagedTransactionPortableRejectsBadSignaturesAndPinsTheMarkerAndParents = 1
+            ManagedTransactionPortableRejectsRedirectsReadOnlyAndInstallerOverlap = 1
+            ManagedTransactionPortableRequiresOptInAndNeverAdoptsAnExistingFolder = 1
+            ManagedTransactionPortableRequiresOriginalVolumeAndPathAfterInterruption = 2
+        }
+        Retention = @{
+            ManagedTransactionRetentionCollectsOnlyVerifiedPriorSelection = 1
+            ManagedTransactionRetentionRefusesDriftAndUnsettledOwners = 5
+        }
+    }
+    if ($Modes.bridge) {
+        $required.Bridge = @{
+            ManagedTransactionJourneyJ6BridgeRepairAndUpgradeProtectUserData = 2
+            ManagedTransactionBridgePreservesChoicesAndLatestReceipt = 2
+            ManagedTransactionBridgeRechecksThePinnedTreeBeforeSwitching = 2
+            ManagedTransactionBridgeRefusesBeforeFreezeOrReplacement = 14
+            ManagedTransactionBridgeRejectsAnIdenticalCopyOfAnApprovedFile = 6
+            ManagedTransactionBridgeReplayRequiresAUsableSelection = 3
+            ManagedTransactionBridgeRestartsWithOneRegistration = 9
+            ManagedTransactionBridgeShortcutsFollowFeedSelectionAndRollback = 2
+            ManagedTransactionBridgeWaitsForNormalExitOrDefersWithoutStoppingTheOwner = 2
+            ManagedTransactionDeltaBridgeReplaysOnceAndAcceptsNewWork = 2
+        }
+    }
+    if ($Modes.msi) {
+        $required.Msi = @{
+            ManagedTransactionMsiChecksAgainAfterTransfer = 5
+            ManagedTransactionMsiRechecksAnInterruptedHandoff = 2
+            ManagedTransactionMsiReconcilesTheRegisteredResultWithoutRepeatingSetup = 4
+            ManagedTransactionMsiRejectsIneligibleOffersAndOwners = 18
+            ManagedTransactionMsiReportsInstallerOutcomeWithoutPatchingFiles = 8
+            ManagedTransactionMsiValidatesWholePayloadBeforeReadingIt = 4
+        }
+    }
+    if ($Modes.soak) {
+        $required.WorkerRefresh = @{
+            ManagedTransactionWorkerRefreshChangesOnlyTheNextInvocation = 2
+            ManagedTransactionWorkerRefreshNeverBypassesUnreadableSelection = 2
+            ManagedTransactionWorkerRefreshRefusesBeforePublication = 9
+        }
+    }
+    if ($Modes.desktopSmoke) {
+        $required.DesktopSmoke = @{
+            WriterModeRejectsConflictingWindowsBeforeStartup = 1
+            ClassicWindowShowsNativeMenusAtBothWidths = 1
+            ExplorerWindowSubmitsThroughTheRunningEngineExactlyOnce = 1
+            ExplorerWindowCopiesMultipleFilesThroughItsPrivateClipboard = 1
+            ExplorerWindowCopiesMultipleFilesToTheOtherPane = 1
+            ExplorerWindowCopiesFolderContentsIntoMatchingSubfolders = 1
+            ExplorerWindowCreatesOneMatchingFolderOnlyAfterConfirmation = 1
+            ExplorerWindowReviewsOnlyExistingFilesAndRejectsStaleConsent = 1
+            ExplorerWindowReviewsExistingFilesInsideFolderCopies = 1
+            ExplorerWindowSkipsAnExistingFileWithoutOfferingUndo = 1
+            ExplorerWindowKeepsBothFilesOnlyAfterCurrentConsent = 1
+            ExplorerWindowReplacesOnlyAfterCurrentSecondConfirmation = 1
+            ExplorerWindowKeepsBothFilesAlongsideAnIndependentCopy = 1
+            ExplorerWindowRequiresCurrentConsentForOneEngineMove = 1
+            ExplorerWindowMovesOnlyTheReviewedFilesToTheOtherPane = 1
+            ExplorerWindowMovesReviewedFolderContentsAndKeepsTheSourceFolders = 1
+            ExplorerWindowShowsPartialResultsWhenAQueuedMoveIsCancelled = 1
+            ExplorerProcessLossReattachesToOneLiveCopyWithoutSubmittingOrAcknowledging = 1
+            ActualWindowLossWhileParkedRestoresOneCompletedCopy = 1
+        }
+    }
+    return $required
+}
+
+function Get-PilotTestSummary([xml] $Trx, $Modes) {
+    $results = @($Trx.TestRun.Results.UnitTestResult)
+    $summary = $Trx.TestRun.ResultSummary
+    $counts = $summary.Counters
+    $passed = @($results | Where-Object outcome -CEQ 'Passed').Count
+    # VSTest can report notExecuted=0 even when individual optional
+    # hardware cases are NotExecuted. Count those from the actual rows.
+    $skipped = @($results | Where-Object outcome -CEQ 'NotExecuted').Count
+    if (!$Modes.delta -or $summary.outcome -cne 'Completed' -or !$passed -or
+        $counts.failed -cne '0' -or $counts.total -cne [string]$results.Count -or
+        $counts.passed -cne [string]$passed -or $counts.executed -cne [string]$passed -or
+        $passed + $skipped -ne $results.Count) {
+        throw 'Missing, inconsistent or unsuccessful pilot tests.'
+    }
+    $methods = [hashtable]::new([StringComparer]::Ordinal)
+    foreach ($row in $results) {
+        $method = ($row.testName -split '\(', 2)[0]
+        if (!$methods.ContainsKey($method)) { $methods[$method] = @() }
+        $methods[$method] += $row
+    }
+    $suites = [ordered]@{}
+    foreach ($suite in (Get-PilotScenarioRequirements $Modes).GetEnumerator()) {
+        $suites[$suite.Key] = 0
+        foreach ($test in $suite.Value.GetEnumerator()) {
+            $name = 'SimpleFile.Tests.LocalCopyPilotTests.' + $test.Key
+            $cases = $methods[$name]
+            $distinct = @($cases.testName | Sort-Object -Unique -CaseSensitive)
+            if ($cases.Count -lt $test.Value -or $cases.Count -ne $distinct.Count -or
+                ($cases | Where-Object outcome -CNE 'Passed')) {
+                throw "Missing, duplicate or skipped $name scenarios."
+            }
+            $suites[$suite.Key] += $cases.Count
+        }
+    }
+    [ordered]@{
+        counts = [ordered]@{ total=$results.Count; passed=$passed; failed=0; skipped=$skipped }
+        scenarios = $suites
+    }
+}
