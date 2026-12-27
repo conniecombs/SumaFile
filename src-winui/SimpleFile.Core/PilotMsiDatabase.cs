@@ -4,7 +4,7 @@ namespace SimpleFile.Core;
 
 // Inspect authenticated pilot packages with the Windows Installer database API.
 // No installation session, UI, action, registration or transform is run here.
-internal static class PilotMsiDatabase
+internal static partial class PilotMsiDatabase
 {
     private const string RegistryKey = @"Software\SumaFile\WinUI-LifecycleSmoke";
     private const uint NoMoreItems = 259;
@@ -25,10 +25,10 @@ internal static class PilotMsiDatabase
             var rules = Rows(db, "SELECT `UpgradeCode`,`VersionMin`,`VersionMax`,`Attributes`,`ActionProperty` FROM `Upgrade`", 5, 2);
             var conditions = Rows(db, "SELECT `Condition` FROM `LaunchCondition`", 1, 8);
             var actions = Rows(db, "SELECT `Action`,`Sequence`,`Condition` FROM `InstallExecuteSequence`", 3, 160);
-            int Sequence(string action)
+            int Sequence(string action, string condition = "")
             {
                 var row = Unique(actions, action, 0);
-                return row[2] == "" && int.TryParse(row[1], out var order) && order > 0 ? order : throw Invalid();
+                return row[2] == condition && int.TryParse(row[1], out var order) && order > 0 ? order : throw Invalid();
             }
             // Test databases always contain a blocking launch condition. Require
             // it in addition to the real WiX upgrade and downgrade policies.
@@ -39,19 +39,14 @@ internal static class PilotMsiDatabase
                 Sequence("AppSearch") >= Sequence("LaunchConditions") ||
                 Sequence("FindRelatedProducts") >= Sequence("LaunchConditions") ||
                 Sequence("LaunchConditions") >= Sequence("MigrateFeatureStates") ||
-                Sequence("MigrateFeatureStates") >= Sequence("RemoveExistingProducts") ||
+                Sequence("MigrateFeatureStates") >= Sequence("InstallValidate") ||
+                Sequence("InstallValidate") >= Sequence("RemoveExistingProducts") ||
+                Sequence("RemoveExistingProducts") >= Sequence("InstallInitialize") ||
                 properties.Any(p => p[0] is "ALLUSERS" or "MSIINSTALLPERUSER") ||
                 Property("INSTALLLEVEL") != "1" || Property("ARPNOREPAIR") != "1") throw Invalid();
 
-            var registry = Rows(db, "SELECT `Root`,`Key`,`Name`,`Value`,`Component_` FROM `Registry`", 5, 16);
-            var locator = Rows(db, "SELECT `Signature_`,`Root`,`Key`,`Name`,`Type` FROM `RegLocator`", 5, 8);
-            var search = Rows(db, "SELECT `Property`,`Signature_` FROM `AppSearch`", 2, 8);
-            if (!registry.Any(r => r.SequenceEqual(["1", RegistryKey, "InstallDir", "[INSTALLDIR]", "InstallDirMemory"])) ||
-                !registry.Any(r => r.SequenceEqual(["1", RegistryKey, "StartMenuShortcut", "#1", "ApplicationShortcut"])) ||
-                !locator.Any(r => r.SequenceEqual(["RememberedInstallDir", "1", RegistryKey, "InstallDir", "2"])) ||
-                !search.Any(r => r.SequenceEqual(["INSTALLDIR", "RememberedInstallDir"]))) throw Invalid();
-
-            var components = Rows(db, "SELECT `Component`,`ComponentId` FROM `Component`", 2, 32);
+            CheckRemovalPolicy(db, Property("SecureCustomProperties"), Sequence);
+            var components = Rows(db, "SELECT `Component`,`ComponentId`,`Directory_`,`Attributes`,`Condition`,`KeyPath` FROM `Component`", 6, 10);
             var features = Rows(db, "SELECT `Feature`,`Feature_Parent`,`Level`,`Attributes` FROM `Feature`", 4, 7);
             var links = Rows(db, "SELECT `Feature_`,`Component_` FROM `FeatureComponents`", 2, 10);
             if (features.Count != 7 || components.Count != 10 || links.Count != 10) throw Invalid();
@@ -65,11 +60,15 @@ internal static class PilotMsiDatabase
                     ? ["ApplicationShortcut", "InstallDirMemory", "Fixture_SimpleFileWinUIFiles", "Fixture_SetupPluginFiles"]
                     : [$"Fixture_{row[0]}PluginFiles"];
                 foreach (var component in expected)
+                {
                     if (Unique(links, component, 1)[0] != row[0]) throw Invalid();
+                    _ = Unique(components, component, 0);
+                }
             }
             return new(Id(Property("ProductCode")), Id(upgrade), version, Property("ProductName"),
                 Property("Manufacturer"), true, true, features.Select(r => r[0]).ToArray(),
-                Id(Unique(components, "InstallDirMemory", 0)[1]), Id(Unique(components, "ApplicationShortcut", 0)[1]));
+                Id(Unique(components, "InstallDirMemory", 0)[1]), Id(Unique(components, "ApplicationShortcut", 0)[1]),
+                CheckComponentMap(db, components));
         }
         finally { MsiCloseHandle(db); }
     }

@@ -447,19 +447,32 @@ holds the marker digest. A missing marker, unexpected root entry, redirected
 path, installer overlap or second writer blocks the switch. All profiles
 participate in the usual drain, trial, rollback and receipt replay.
 
+Enrollment alone creates `selection.lock` and `launch.lock`. The portable
+owner requires both empty files. A missing lock blocks recovery. Drain
+control checks ownership before creating its optional lock. A portable
+feed transfer must still own the marker and locks at publication.
+
 If the path disappears, leave it absent. Reconnect the original volume at
 the original path and verify ownership again before recovery. Preserve a
 moved or copied tree for inspection. Use a fresh manual ZIP in a separate
-folder if identity remains uncertain. The tests rename a temporary folder
-during coordinator interruption. Physical disconnection, drive letter
-changes, live user plugins and other file systems need separate tests.
+folder if identity remains uncertain. The [ownership tests](../../tools/SumaFile.PilotTests/PortableOwnershipTests.cs)
+substitute an unrelated folder, a copy and a reparented tree after
+interrupting activation. They check that these trees stay unchanged and
+that recovery works after the original folder returns. They also exchange
+profile and membership identities between two local owners. Physical
+disconnection, drive letter changes, live plugins, real shared-profile
+installations and other file systems need separate tests.
 
 **MSI.** The [builder](../../scripts/build-pilot-msi.ps1) uses the WiX
 LifecycleSmoke identity, two synthetic versions and inert feature payloads.
 Both databases carry a blocking launch condition. The
 [reader](../../src-winui/SimpleFile.Core/PilotMsiDatabase.cs) opens them
 read-only and checks owner registry rows, feature mapping, version policy,
-migration and downgrade rules. The [handoff](../../src-winui/SimpleFile.Core/PilotMsiUpdate.cs)
+migration and downgrade rules. The [lifecycle checks](../../src-winui/SimpleFile.Core/PilotMsiDatabase.Lifecycle.cs)
+compare component GUIDs and key paths, shortcuts, registry ownership and
+the linked cleanup actions. Uninstall targets must use the remembered
+installation directory only during ordinary removal. Repair and major
+upgrades must keep the inert defaults. The [handoff](../../src-winui/SimpleFile.Core/PilotMsiUpdate.cs)
 verifies the signed whole-package offer, length, hash and package identities.
 It rechecks consent, ownership, features, policy and writers after transfer.
 The transport, installer outcome and registration source are simulated.
@@ -467,7 +480,12 @@ No installation, repair, registry write, NSIS substitution or MSI patch runs.
 
 Keep `msi-handoff.pending` and the staged package after an uncertain result.
 Reconcile the protected claim with the registered product, version, location
-and features. Codes 1641 and 3010 require a restart check. Treat 1602 as
+and features. The claim binds its own file identity, the original directory
+and parent, the component map and the old and offered sequence floors.
+Replacing the directory or copying the claim requires review even if the
+path and bytes match. [Fixture tests](../../tools/SumaFile.PilotTests/MsiLifecycleTests.cs)
+exercise all 64 combinations of six optional features through a simulated
+restart. Codes 1641 and 3010 require a restart check. Treat 1602 as
 cancellation, 1618 as busy and 1625 as policy denial. A missing, damaged
 or mismatched claim requires review. A zero exit code alone cannot confirm
 success. The one-shot fixture retains the claim even on success. Start a
@@ -478,25 +496,46 @@ production action.
 
 ## G13 hardening and recovery
 
+- [Publisher rotation](../../src-winui/SimpleFile.Core/PilotInstallation.Publisher.cs)
+  requires both the current and incoming publishers to sign a bounded,
+  expiring change for the exact protected selection. The incoming publisher
+  separately signs the unchanged active, rollback and selected worker
+  manifests. The installer verifies both sets of attestations before
+  publishing one protected record. New signatures leave generation digests
+  and the sequence floor intact. Outstanding consent and deletion authority
+  expire. A previously observed feed sequence stays blocked until a higher
+  signed offer arrives. The portable marker retains its original verifier
+  solely for that marker. The pilot remembers up to eight retired publisher
+  identities and refuses reuse. Missing keys, expired installed inventories
+  or exhausted history need separate repair. This is an offline test-key
+  protocol. It does not rotate production keys or implement TUF.
 - `-Soak` requires `-Delta`. It exercises 8,192 deterministic frame mutations
   and clean retries. A second optimized build of the same worker is staged
   separately. The [refresh check](../../src-winui/SimpleFile.Core/PilotWorkerRefresh.cs)
   authorizes one signed change after a cross-build decode probe. The next
   decode reads the protected selection. A damaged selection or incompatible
-  bootstrap requires repair. Preserve both images and the selection.
+  bootstrap requires repair. After a lost reply, `ConfirmWorkerRefresh`
+  verifies the exact ticket against the reopened selection. Preserve both
+  images and the selection on any ambiguity.
   Never overwrite the running launcher or silently downgrade.
-- `combined-load.json` records 20 rounds each of an 8 MiB copy alone and
+- `combined-load.json` defaults to 20 rounds each of an 8 MiB copy alone and
   alongside full, whole-file and hybrid staging in rotated order. Each copy
   needs a published receipt and matching output hash. The nearest-rank p95
   covers second-client admission, copy completion and staging. Overlap counts
   indicate observed pacing. Memory and handle samples cover the test host,
-  with separate measurements for the delta child. UI responsiveness, physical
+  with separate measurements for the delta child. Use `-SoakRounds 120` with
+  `-Delta -Soak` for 480 observations. Values from 20 through 120 must be
+  multiples of four to balance the starting positions. Allow 72 MiB per
+  round plus 512 MiB of headroom in addition to build space. The evidence
+  reader checks the requested round count, order, byte totals and percentiles.
+  Compare separate runs with the same inputs and flags. UI responsiveness, physical
   drives, metered downloads and release budgets remain unqualified.
 - [Retention](../../src-winui/SimpleFile.Core/PilotInstallation.Retention.cs)
   requires two consecutive healthy switches and runs only before relaunch.
   It verifies both retained generations and permits one exact older selection.
   A reader, unexpected entry, changed file identity or stale evidence prevents
-  collection. Authority is consumed before deleting individual held files.
+  collection. The coordinator reopens and pins the record with deletion
+  authority consumed before removing any held file.
   Preserve leftovers after interruption for review. Never recursively remove
   a generation or restore an older user profile.
 - The trust probe below exercises expired metadata, signer rotation, withdrawal
@@ -505,6 +544,20 @@ production action.
 
 Keep cross-version checkpoint migration, unsupported file systems and
 automatic restart disabled until their independent recovery checks pass.
+
+### Local recovery drills
+
+Use a new work root for each run and retain the TRX and evidence JSON.
+Use `-MaintenanceOnly -Bridge -Delta -Msi -Soak` for a focused run or
+the [desktop command](#g12-installation-ownership) for combined coverage.
+All keys, claims and profiles in these drills are disposable.
+
+| Interruption | Required observation |
+| --- | --- |
+| [Signer change](../../tools/SumaFile.PilotTests/PublisherRotationTests.cs) | Reopen before retrying the exact ticket. Before the save the old key remains active. After the save, verify the new key, worker and rollback without another revision. Reject the retired signer. |
+| [Hold, expiry or rescue](../../tools/SumaFile.PilotTests/PublisherRecoveryTests.cs) | Reject expired approvals and in-flight old offers. Keep the hold across rotation. Do not use rotation to reopen a rescue selection. Preserve the latest user state for diagnosis. |
+| [Worker probe](../../tools/SumaFile.PilotTests/WorkerRefreshTests.cs) | Reject replaced journals and changed membership. After losing the reply, distinguish an intact unselected worker from an exact confirmed selection. Never infer success from the image alone. |
+| [Retirement](../../tools/SumaFile.PilotTests/RetentionTests.cs) | Interrupt after consuming permission, during removal and after the last file. Reopen and verify that retry leaves all remaining files and both retained generations intact. |
 
 ## Offline release feasibility checks
 

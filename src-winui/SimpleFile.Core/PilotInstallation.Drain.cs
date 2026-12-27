@@ -183,6 +183,10 @@ internal sealed partial class PilotInstallation
     internal async Task<PilotDrainReply> ControlAsync(PilotGeneration build, PilotConsent consent, string member,
         Guid operation, PilotDrainAction action, Guid command, long version, CancellationToken ct)
     {
+        // Unlike the enrollment locks, drain.lock is created on first use.
+        // Verify ownership and pin the portable location before creating it.
+        // The state read under the control lock still decides authorization.
+        using var portable = PilotPortable.Validate(_root, Read());
         using var control = FileRevision.AcquirePilotTransitionLock(_root, "drain.lock");
         var state = Read();
         var index = Array.FindIndex(state.Members, m => m.Identity == member);

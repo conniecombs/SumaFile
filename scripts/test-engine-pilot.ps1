@@ -11,12 +11,15 @@ param(
     [switch] $Bridge,
     [switch] $Delta,
     [switch] $Msi,
-    [switch] $Soak
+    [switch] $Soak,
+    [ValidateRange(20, 120)][int] $SoakRounds = 20
 )
 $ErrorActionPreference = 'Stop'
 & (Join-Path $PSScriptRoot 'lib\assert-pilot-token.ps1')
 if ($MaintenanceOnly -and ($DesktopSmoke -or $Desktop)) { throw 'Run desktop and maintenance-only suites separately.' }
 if ($Soak -and !$Delta) { throw 'The combined soak requires -Delta.' }
+if ($PSBoundParameters.ContainsKey('SoakRounds') -and !$Soak) { throw 'Use -SoakRounds with -Soak.' }
+if ($SoakRounds % 4) { throw 'Use a multiple of four rounds so every mode starts equally often.' }
 $WorkRoot = [IO.Path]::GetFullPath($WorkRoot)
 $drive = [IO.DriveInfo]::new([IO.Path]::GetPathRoot($WorkRoot))
 if ($drive.DriveType -ne 'Fixed' -or $drive.DriveFormat -ne 'NTFS') {
@@ -113,6 +116,7 @@ $env:SUMAFILE_BRIDGE_PILOT = if ($Bridge) { '1' } else { $null }
 $env:SUMAFILE_DELTA_PILOT = if ($Delta) { '1' } else { $null }
 $env:SUMAFILE_MSI_PILOT = if ($Msi) { '1' } else { $null }
 $env:SUMAFILE_PILOT_SOAK = if ($Soak) { '1' } else { $null }
+$env:SUMAFILE_PILOT_LOAD_ROUNDS = if ($Soak) { [string]$SoakRounds } else { $null }
 $env:SUMAFILE_ENGINE_DESKTOP_SMOKE = if ($DesktopSmoke) { '1' } else { $null }
 $env:SUMAFILE_COPY_TEST_SERVICE = Join-Path $stage 'simplefile-service.exe'
 $filter = @()
@@ -130,7 +134,7 @@ if ($LASTEXITCODE) { exit $LASTEXITCODE }
 if ($Delta) {
     Write-PilotEvidence $stage $results $sourceInputs $binaries ([ordered]@{
         bridge=[bool]$Bridge; delta=$true; desktopSmoke=[bool]$DesktopSmoke; maintenanceOnly=[bool]$MaintenanceOnly
-        msi=[bool]$Msi; soak=[bool]$Soak
+        msi=[bool]$Msi; soak=[bool]$Soak; soakRounds=if ($Soak) { $SoakRounds } else { 0 }
     })
 }
 if ($Desktop) {

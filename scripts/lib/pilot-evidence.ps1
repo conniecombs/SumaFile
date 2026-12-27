@@ -142,21 +142,29 @@ function Read-PilotDeltaComparison([string] $Results, [string] $Name, [string] $
     return $report
 }
 
-function Read-PilotCombinedLoad([string] $Results, $Apphost) {
+function Read-PilotCombinedLoad([string] $Results, $Apphost, [int] $ExpectedRounds = 20) {
     $load = Get-Content -LiteralPath (Join-Path $Results 'combined-load.json') -Raw | ConvertFrom-Json
-    if (!(Test-PilotDigest $load.target) -or $load.target -cne $Apphost.target -or $load.samples.Count -ne 80 -or
-        $load.rounds -ne 20 -or $load.copyBytes -ne 8MB -or $load.summary.Count -ne 4) {
+    if (!(Test-PilotDigest $load.target) -or $load.target -cne $Apphost.target -or
+        $ExpectedRounds -lt 20 -or $ExpectedRounds -gt 120 -or $ExpectedRounds % 4 -or
+        !(Test-PilotCount $load.rounds) -or $load.rounds -ne $ExpectedRounds -or
+        $load.samples.Count -ne 4 * $ExpectedRounds -or $load.copyBytes -ne 8MB -or $load.summary.Count -ne 4) {
         throw 'Incomplete combined load comparison.'
     }
+    $modes = @('copy','full','whole','delta')
+    for ($i = 0; $i -lt $load.samples.Count; $i++) {
+        $round = [int][math]::Floor($i / 4)
+        if ($load.samples[$i].Round -ne $round -or $load.samples[$i].Mode -cne $modes[($round + $i) % 4]) {
+            throw 'Inconsistent load rotation order.'
+        }
+    }
+    $percentile = [int][math]::Ceiling($ExpectedRounds * 0.95) - 1
     $cost = @{copy=0}
     foreach ($sample in $Apphost.samples) { $cost[$sample.delivery.Kind] = $sample.delivery.RequestedBytes }
-    foreach ($mode in 'copy','full','whole','delta') {
+    foreach ($mode in $modes) {
         $series = @($load.samples | Where-Object Mode -CEQ $mode)
         $summary = @($load.summary | Where-Object mode -CEQ $mode)
-        $rounds = @($series.Round | Sort-Object)
         $overlap = @($series | Where-Object PacedChunks -GT 0).Count
-        if (($rounds -join ',') -ne ((0..19) -join ',') -or $summary.Count -ne 1 -or
-            $summary[0].count -ne 20 -or $summary[0].overlap -ne $overlap -or
+        if ($summary.Count -ne 1 -or $summary[0].count -ne $ExpectedRounds -or $summary[0].overlap -ne $overlap -or
             ($mode -eq 'copy') -ne ($overlap -eq 0)) {
             throw "Missing or uncontended load series $mode"
         }
@@ -172,10 +180,9 @@ function Read-PilotCombinedLoad([string] $Results, $Apphost) {
                 throw "Inconsistent load sample for $mode"
             }
         }
-        # DeltaMeasurements selects the nineteenth ordered value out of 20.
-        if ($summary[0].admissionP95Ms -ne ($series.AdmissionMs | Sort-Object)[18] -or
-            $summary[0].copyP95Ms -ne ($series.CopyMs | Sort-Object)[18] -or
-            $summary[0].stageP95Ms -ne ($series.StageMs | Sort-Object)[18] -or
+        if ($summary[0].admissionP95Ms -ne ($series.AdmissionMs | Sort-Object)[$percentile] -or
+            $summary[0].copyP95Ms -ne ($series.CopyMs | Sort-Object)[$percentile] -or
+            $summary[0].stageP95Ms -ne ($series.StageMs | Sort-Object)[$percentile] -or
             $summary[0].maxWorkingSet -ne ($series.WorkingSet | Measure-Object -Maximum).Maximum -or
             $summary[0].maxHandles -ne ($series.Handles | Measure-Object -Maximum).Maximum) {
             throw "Inconsistent load summary for $mode"
@@ -214,7 +221,7 @@ function Write-PilotEvidence([string] $Stage, [string] $Results, $Inputs, $Binar
     if ($edited.target -ceq $apphost.target) { throw 'Expected two distinct test targets.' }
     $feed = Read-PilotFeedComparison $Results
     $bundles = @(Read-PilotBundleFeed $Results)
-    $load = if ($Modes.soak) { Read-PilotCombinedLoad $Results $apphost }
+    $load = if ($Modes.soak) { Read-PilotCombinedLoad $Results $apphost ($Modes.soakRounds ?? 20) }
     if ($Modes.desktopSmoke) {
         $classic = Get-Content -LiteralPath (Join-Path $Results $menu[0].Name) -Raw | ConvertFrom-Json
         if ($classic.passed -isnot [bool] -or !$classic.passed -or $classic.openMilliseconds.Count -ne 16) {

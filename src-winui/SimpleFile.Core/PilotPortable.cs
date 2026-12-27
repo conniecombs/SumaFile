@@ -35,7 +35,7 @@ internal sealed class PilotPortable : IDisposable
             throw Invalid();
         }
         if (state.Registration is not null || state.Consent?.BridgeSignature is not null) throw Invalid();
-        var portable = new PilotPortable(root, state.Publisher, null);
+        var portable = new PilotPortable(root, state.PortablePublisher ?? state.Publisher, null);
         if (portable.Digest == state.PortableDigest) return portable;
         portable.Dispose();
         throw Invalid();
@@ -85,7 +85,7 @@ internal sealed class PilotPortable : IDisposable
             }
             _file = FileRevision.OpenOrdinaryFile(path);
             _pins.Push(_file);
-            Digest = ReadMarker(publisher);
+            Digest = ReadMarker(publisher, enrolled: sign is null);
         }
         catch { Dispose(); throw; }
     }
@@ -99,7 +99,7 @@ internal sealed class PilotPortable : IDisposable
         return new(Scope, PilotInventory.InstallIdentity(Root), parent[0] + "." + parent[1], id, user.User.Value);
     }
 
-    private string ReadMarker(byte[] publisher)
+    private string ReadMarker(byte[] publisher, bool enrolled)
     {
         if (!FileRevision.IsPlainInventoryFile(_file.SafeFileHandle) || _file.Length is <= 64 or > 4096 ||
             (File.GetAttributes(Root) & (FileAttributes.ReadOnly | FileAttributes.Offline)) != 0)
@@ -108,6 +108,13 @@ internal sealed class PilotPortable : IDisposable
         _file.Position = 0;
         _file.ReadExactly(bytes);
         if (PilotInventory.Verify<Identity>(bytes[64..], bytes[..64], publisher) != Describe(_file)) throw Invalid();
+        CheckContents(enrolled);
+        return Convert.ToHexStringLower(SHA256.HashData(bytes));
+    }
+
+    private void CheckContents(bool enrolled)
+    {
+        bool selection = false, launch = false;
         foreach (var entry in new DirectoryInfo(Root).EnumerateFileSystemInfos())
         {
             var directory = entry.Name switch
@@ -118,13 +125,21 @@ internal sealed class PilotPortable : IDisposable
             };
             if ((entry.Attributes & (FileAttributes.ReparsePoint | FileAttributes.Device | FileAttributes.Offline)) != 0 ||
                 entry.Attributes.HasFlag(FileAttributes.Directory) != directory) throw Invalid();
+            // An activation can hold the locks exclusively. Use the directory
+            // entry here, then check the actual handle at lock acquisition.
+            if (entry.Name is "launch.lock" or "selection.lock" or "drain.lock")
+            {
+                if (entry is not FileInfo { Length: 0 }) throw Invalid();
+                selection |= entry.Name == "selection.lock";
+                launch |= entry.Name == "launch.lock";
+            }
         }
-        return Convert.ToHexStringLower(SHA256.HashData(bytes));
+        if (enrolled && (!selection || !launch)) throw Invalid();
     }
 
     internal void Revalidate(string root, byte[] publisher)
     {
-        if (Root != root || Digest != ReadMarker(publisher)) throw Invalid();
+        if (Root != root || Digest != ReadMarker(publisher, enrolled: false)) throw Invalid();
         CheckLocation(Path.GetDirectoryName(root)!);
     }
 

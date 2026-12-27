@@ -50,6 +50,48 @@ public sealed partial class LocalCopyPilotTests
         Assert.Equal(setup.Candidate.Digest, prior.Digest);
     }
 
+    private sealed class RetentionInterrupted : Exception;
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(1)]
+    [InlineData(4)]
+    public async Task ManagedTransactionRetentionConsumesPermissionBeforeDeletion(int interruptedAfter)
+    {
+        using var setup = new ManagedSetup();
+        var stable = await SwitchTwiceAsync(setup);
+        var old = setup.Baseline.Digest;
+        var root = Path.Combine(setup.Root, "generations", old);
+        var original = Directory.GetFiles(root).ToDictionary(path => path, Hash);
+        Assert.Equal(4, original.Count);
+        Assert.Throws<RetentionInterrupted>(() => setup.Install.RetireGeneration(setup.Build, old, removed =>
+        {
+            if (removed != interruptedAfter) return;
+            Assert.Null(setup.Install.Read().Retention?.Obsolete);
+            throw new RetentionInterrupted();
+        }));
+
+        // Simulate an operator placing a note next to the interrupted files.
+        // Neither recovery nor a repeat request may finish the old deletion.
+        var remaining = Directory.GetFiles(root);
+        Assert.Equal(original.Count - interruptedAfter, remaining.Length);
+        var note = Path.Combine(root, "review.txt");
+        File.WriteAllText(note, "preserve");
+        var record = setup.SelectionBytes();
+        var recovery = new PilotInstallation(setup.Root);
+        var result = await recovery.RecoverAsync(setup.Build);
+        Assert.True(result.AllowsLaunch);
+        Assert.Equal(stable.Selected.Digest, result.Selected.Digest);
+        Assert.Equal(stable.SequenceFloor, result.SequenceFloor);
+        Assert.False(recovery.RetireGeneration(setup.Build, old));
+        Assert.Equal(record, setup.SelectionBytes());
+        Assert.Equal("preserve", File.ReadAllText(note));
+        foreach (var path in remaining) Assert.Equal(original[path], Hash(path));
+        using var active = result.Selected.Verify(setup.Root, result.Publisher, 2);
+        using var fallback = result.Predecessor!.Verify(setup.Root, result.Publisher, 1);
+        Assert.Equal(setup.Candidate.Digest, fallback.Digest);
+    }
+
     [Theory]
     [InlineData("unknown")]
     [InlineData("replacement")]

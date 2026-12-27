@@ -52,8 +52,10 @@ internal sealed record PilotSelection(int Version, string InstallId, string Runt
     PilotRelease? Predecessor, PilotRelease? Candidate, PilotConsent? Consent, PilotEvidence[] Evidence, string Result,
     PilotManagedRegistration? Registration = null, string? PortableDigest = null, PilotRetention? Retention = null,
     PilotWorkerTicket? Worker = null,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] PilotFeedHead? Feed = null)
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] PilotFeedHead? Feed = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] PilotPublisherHistory? Publishers = null)
 {
+    internal byte[]? PortablePublisher => Publishers?.MarkerKey;
     internal const int ReviewedTransfers = 2;
     internal const int Replacements = 3;
     internal const int VerifiedMoves = 4;
@@ -130,8 +132,7 @@ internal sealed partial class PilotInstallation
             throw new InvalidDataException("The bridge selection changed.");
         // The resolver has no profile argument. Check every enrollment,
         // without requiring a live owner or reopening mutable legacy files.
-        foreach (var member in state.Members)
-            VerifyMarker(Path.Combine(Profile(member), MemberFile), Membership(state.Version, member.Identity));
+        RequireMaintenanceMarkers(state);
         return VerifySelection(state);
     }
 
@@ -170,7 +171,8 @@ internal sealed partial class PilotInstallation
         if (publisher is not { Length: > 0 and <= 256 }) throw new InvalidDataException("Invalid publisher.");
         publisher = [.. publisher];
         portable?.Revalidate(_root, publisher);
-        using var writer = FileRevision.AcquirePilotTransitionLock(_root, "selection.lock");
+        using var writer = new FileStream(Path.Combine(_root, "selection.lock"), FileMode.CreateNew,
+            FileAccess.Write, FileShare.None);
         using var verified = baseline.Verify(_root, publisher, 0);
         var version = verified.SupportedSelectionVersion();
         var members = Members();
@@ -215,6 +217,7 @@ internal sealed partial class PilotInstallation
             state.Selected.Sequence > state.SequenceFloor || !Enum.IsDefined(state.Phase) ||
             !Members().SequenceEqual(state.Members))
             throw new InvalidDataException("Invalid installation selection or membership.");
+        state.Publishers?.Validate(state);
         using var portable = PilotPortable.Validate(_root, state);
         return state;
     }

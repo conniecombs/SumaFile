@@ -33,13 +33,37 @@ internal sealed partial class PilotInstallation
             throw new InvalidDataException("The worker is incompatible or no longer authorized.");
     }
 
-    internal void RefreshWorker(PilotGeneration build, PilotWorkerTicket ticket, CancellationToken ct,
-        Action? afterProbe = null)
+    private static PilotWorkerTicket SnapshotWorker(PilotWorkerTicket ticket)
     {
-        ct.ThrowIfCancellationRequested();
         if (ticket is not { Manifest.Length: > 0 and <= 4096, Signature.Length: 64 })
             throw new InvalidDataException("Invalid worker envelope.");
-        ticket = new([.. ticket.Manifest], [.. ticket.Signature]);
+        return new([.. ticket.Manifest], [.. ticket.Signature]);
+    }
+
+    // A lost reply does not authorize a second refresh. An intact selection
+    // with no worker is the only definite "not committed" result.
+    internal bool ConfirmWorkerRefresh(PilotGeneration build, PilotWorkerTicket ticket)
+    {
+        ticket = SnapshotWorker(ticket);
+        using var reader = FileRevision.AcquirePilotTransitionLock(_root, "selection.lock");
+        using var gate = FileRevision.OpenOrdinaryFile(Path.Combine(_root, Gate));
+        var state = Read();
+        using var journal = ConfirmMaintenanceRecord(state);
+        CheckWorkerOwner(state, build);
+        VerifyWorker(state, build, ticket);
+        RequireMaintenanceMarkers(state);
+        VerifySelection(state);
+        if (state.Worker is null) return false;
+        if (Fingerprint(state.Worker) != Fingerprint(ticket))
+            throw new InvalidDataException("A different worker authorization was selected.");
+        return true;
+    }
+
+    internal void RefreshWorker(PilotGeneration build, PilotWorkerTicket ticket, CancellationToken ct,
+        Action? afterProbe = null, Action? afterPublish = null)
+    {
+        ct.ThrowIfCancellationRequested();
+        ticket = SnapshotWorker(ticket);
         var state = Read();
         CheckWorkerOwner(state, build);
         VerifyWorker(state, build, ticket);
@@ -48,8 +72,11 @@ internal sealed partial class PilotInstallation
         using var gate = FileRevision.OpenOrdinaryFile(Path.Combine(_root, Gate));
         using var portable = PilotPortable.Validate(_root, state);
         using var active = state.Selected.Verify(_root, state.Publisher, state.Selected.Sequence - 1);
+        active.RequireReaders(state.Version);
+        var stamp = FileRevision.Read(Path.Combine(_root, Journal));
         if (state.Phase != PilotPhase.Stable || Fingerprint(Read()) != Fingerprint(state))
             throw new InvalidDataException("The installation changed before worker refresh.");
+        RequireMaintenanceMarkers(state);
         using var current = FileRevision.OpenOrdinaryFile(Path.Combine(build.Root, PilotDeltaWorker.Executable));
         if (Convert.ToHexStringLower(SHA256.HashData(current)) == build.NextWorkerDigest)
             throw new InvalidDataException("The worker image has not changed.");
@@ -57,10 +84,16 @@ internal sealed partial class PilotInstallation
         afterProbe?.Invoke();
         ct.ThrowIfCancellationRequested();
         active.Revalidate();
+        RequireMaintenanceMarkers(state);
+        RequireMaintenanceRecord(state, stamp);
         VerifyWorker(state, build, ticket);
         // Commit exactly once, with the same protected, handle-published record
         // used for app selection. A refresh grants no new deletion authority.
-        Save(state with { Worker = ticket, Revision = checked(state.Revision + 1), Retention = null });
+        var next = state with { Worker = ticket, Revision = checked(state.Revision + 1), Retention = null };
+        ct.ThrowIfCancellationRequested();
+        Save(next);
+        using var confirmed = ConfirmMaintenanceRecord(next);
+        afterPublish?.Invoke();
     }
 
     internal static byte[] DecodeForInstall(string root, PilotGeneration build, byte[] basis, byte[] patch,
@@ -84,8 +117,10 @@ internal sealed partial class PilotInstallation
                 Exists(Path.Combine(root, "selection.lock")) || Exists(Path.Combine(root, "profiles")))
             {
                 gate = FileRevision.OpenOrdinaryFile(Path.Combine(root, Gate));
-                var state = new PilotInstallation(root).Read();
+                var install = new PilotInstallation(root);
+                var state = install.Read();
                 CheckWorkerOwner(state, build);
+                install.RequireMaintenanceMarkers(state);
                 portable = PilotPortable.Validate(root, state);
                 if (state.Worker is { } selected)
                 {

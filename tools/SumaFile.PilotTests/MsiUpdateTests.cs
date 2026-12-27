@@ -35,7 +35,7 @@ public sealed partial class LocalCopyPilotTests
             var old = new PilotMsiPackage(Guid.NewGuid(), PilotMsiUpdate.Upgrade, "0.8.6", "SumaFile",
                 "SumaFile Team", true, true, ["MainFeature", "SevenZip", "Remote", "Git", "TextInspector",
                     "FileMix", "IntelligentAutoTagger"], new("DC3A2594-BB18-4FA4-87D6-2E500438BA5A"),
-                new("9CC78BB1-0DA6-4717-8926-14E131ACA2CD"));
+                new("9CC78BB1-0DA6-4717-8926-14E131ACA2CD"), Digest(Content));
             State = new(old, Root, ["TextInspector", "MainFeature", "Git"], true, true, true, false, 5);
             Manifest = new(PilotMsiUpdate.Target, 6, DateTimeOffset.UtcNow.AddHours(1).ToUnixTimeSeconds(), true,
                 old.UpgradeCode, Guid.NewGuid(), "0.8.7", Content.Length, Digest(Content));

@@ -133,8 +133,11 @@ internal static partial class FileRevision
             throw new InvalidDataException("Unknown pilot lock.");
         var path = NativePath.Win32Path(Path.Combine(profile, name))
             ?? throw new InvalidDataException("Invalid supervisor lock path.");
-        const uint readWrite = 0xc0000000, openAlways = 4, openReparsePoint = 0x00200000;
-        var handle = CreateFileW(path, readWrite, 0, IntPtr.Zero, openAlways, openReparsePoint, IntPtr.Zero);
+        // Selection and launch locks belong to enrollment. A missing or
+        // reassigned root must never gain either file during recovery.
+        const uint readWrite = 0xc0000000, openExisting = 3, openAlways = 4, openReparsePoint = 0x00200000;
+        var disposition = name is "selection.lock" or "launch.lock" ? openExisting : openAlways;
+        var handle = CreateFileW(path, readWrite, 0, IntPtr.Zero, disposition, openReparsePoint, IntPtr.Zero);
         if (!handle.IsInvalid && GetFileInformationByHandle(handle, out var info)
             && info.Links == 1 && info.LengthHigh == 0 && info.LengthLow == 0
             && ((FileAttributes)info.Attributes & (FileAttributes.Directory | FileAttributes.ReparsePoint)) == 0)

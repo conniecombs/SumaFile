@@ -90,7 +90,8 @@ test('pilot evidence requires distinct passing rows for every requested suite', 
     ${pilotTrx}
     $minimal = @{delta=$true; maintenanceOnly=$true}
     $proof = Get-PilotTestSummary (New-TestTrx $minimal) $minimal
-    if ($proof.scenarios.Count -ne 5 -or $proof.counts.skipped -ne 1) { throw 'Unexpected core suites' }
+    if (($proof.scenarios.Keys -join ',') -cne 'Publisher,Journey,Feed,Delta,Portable,Retention' -or
+        $proof.counts.skipped -ne 1) { throw 'Unexpected core suites' }
     $all = @{delta=$true; bridge=$true; desktopSmoke=$true; soak=$true; msi=$true}
     $proof = Get-PilotTestSummary (New-TestTrx $all) $all
     if ($proof.scenarios.DesktopSmoke -ne 19 -or $proof.scenarios.Journey -lt 10) { throw 'Missing requested suites' }
@@ -99,6 +100,11 @@ test('pilot evidence requires distinct passing rows for every requested suite', 
       'ManagedTransactionJourneyJ5RepairsBaseBeforeRecoveringActivation'
       'ManagedTransactionFeedMeasuresEachDirectUpdateAgainstItsOwnFullDownload'
       'ManagedTransactionDeltaFeedMatchesFull'
+      'ManagedTransactionPublisherRejectsInvalidTransition'
+      'ManagedTransactionPublisherRequiresReattestedWorker'
+      'ManagedTransactionPortableRejectsReusedPathWithoutCreatingLocks'
+      'ManagedTransactionMsiPreservesEveryFeatureSelection'
+      'ManagedTransactionRetentionConsumesPermissionBeforeDeletion'
       'ManagedTransactionPortableRequiresOriginalVolumeAndPathAfterInterruption'
       'ManagedTransactionRetentionCollectsOnlyVerifiedPriorSelection'
       'ManagedTransactionDeltaBridgeReplaysOnceAndAcceptsNewWork'
@@ -146,18 +152,23 @@ function deltaFixture(corpus, target) {
   return { version: 1, corpus, basis, target, creationMs: 2, Plans, samples };
 }
 
-function combinedFixture(target) {
+function combinedFixture(target, rounds = 20) {
   const costs = { copy: 0, full: 100, whole: 75, delta: 50 };
   const summary = Object.keys(costs).map(mode => ({
-    mode, count: 20, overlap: mode === 'copy' ? 0 : 20, admissionP95Ms: 18, copyP95Ms: 2,
+    mode, count: rounds, overlap: mode === 'copy' ? 0 : rounds,
+    admissionP95Ms: Math.ceil(rounds * 0.95) - 1, copyP95Ms: 2,
     stageP95Ms: mode === 'copy' ? 0 : 3, maxWorkingSet: 5000, maxHandles: 120,
   }));
-  const samples = summary.flatMap(({ mode, stageP95Ms }) => Array.from({ length: 20 }, (_, Round) => ({
-    Mode: mode, Round, AdmissionMs: Round, CopyMs: 2, StageMs: stageP95Ms, RequestedBytes: costs[mode],
-    PacedChunks: mode === 'copy' ? 0 : 1, HostCpuMs: 1, WorkingSet: 5000, Handles: 120,
-    Worker: mode === 'delta' ? { CpuMs: 1, PeakWorkingSetBytes: 500 } : null,
-  })));
-  return { target, copyBytes: 8 * 1024 ** 2, rounds: 20, summary, samples };
+  const samples = Array.from({ length: rounds * 4 }, (_, index) => {
+    const Round = Math.floor(index / 4);
+    const { mode, stageP95Ms } = summary[(Round + index) % 4];
+    return {
+      Mode: mode, Round, AdmissionMs: Round, CopyMs: 2, StageMs: stageP95Ms, RequestedBytes: costs[mode],
+      PacedChunks: mode === 'copy' ? 0 : 1, HostCpuMs: 1, WorkingSet: 5000, Handles: 120,
+      Worker: mode === 'delta' ? { CpuMs: 1, PeakWorkingSetBytes: 500 } : null,
+    };
+  });
+  return { target, copyBytes: 8 * 1024 ** 2, rounds, summary, samples };
 }
 
 test('pilot evidence separates reports and detects a same-size build change', { skip: missing }, t => {
@@ -240,6 +251,7 @@ test('pilot evidence rejects mismatched plans, costs, targets, rounds and summar
   const apphost = deltaFixture('recompiled-apphost', 'c'.repeat(64));
   writeFileSync(path.join(dir, 'delta.json'), JSON.stringify(apphost));
   writeFileSync(path.join(dir, 'load.json'), JSON.stringify(combinedFixture(apphost.target)));
+  writeFileSync(path.join(dir, 'combined-load.json'), JSON.stringify(combinedFixture(apphost.target, 24)));
   const result = pwsh(['-Command', `
     $ErrorActionPreference = 'Stop'
     . ./scripts/lib/pilot-evidence.ps1
@@ -265,15 +277,23 @@ test('pilot evidence rejects mismatched plans, costs, targets, rounds and summar
             if ($_.Exception.Message -notmatch '^In(complete|consistent) .*modified.json') { throw }
         }
     }
-    foreach ($fault in 'target','round','cost','control','summary','pace') {
+    $null = Read-PilotCombinedLoad $dir $apphost 24
+    try {
+        $null = Read-PilotCombinedLoad $dir $apphost 40
+        throw 'Accepted a shortened soak'
+    } catch {
+        if ($_.Exception.Message -notlike 'Incomplete combined load*') { throw }
+    }
+    foreach ($fault in 'target','round','order','cost','control','summary','pace') {
         $report = Get-Content (Join-Path $dir 'load.json') -Raw | ConvertFrom-Json
         switch ($fault) {
             'target' { $report.target = $apphost.basis }
             'round' { $report.samples[2].Round = 1 }
+            'order' { $report.samples[0],$report.samples[1] = $report.samples[1],$report.samples[0] }
             'cost' { $report.samples[65].RequestedBytes++ }
             'control' { $report.samples[0].RequestedBytes++ }
             'summary' { $report.summary[2].admissionP95Ms++ }
-            'pace' { $report.samples[23].PacedChunks = 0 }
+            'pace' { $report.samples[1].PacedChunks = 0 }
         }
         $report | ConvertTo-Json -Depth 8 | Set-Content (Join-Path $dir 'combined-load.json')
         try {

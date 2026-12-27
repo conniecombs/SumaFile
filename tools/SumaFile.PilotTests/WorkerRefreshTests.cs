@@ -110,6 +110,75 @@ public sealed partial class LocalCopyPilotTests
     }
 
     [WorkerRefreshTheory]
+    [InlineData("substitution")]
+    [InlineData("missing")]
+    [InlineData("membership")]
+    public async Task ManagedTransactionWorkerRefreshRechecksOwnerAfterProbe(string fault)
+    {
+        using var setup = new ManagedSetup();
+        var ticket = setup.SignWorker(await setup.EnrollWorkerAsync());
+        var before = setup.SelectionBytes();
+        var journal = Path.Combine(setup.Root, "selection.bin");
+        var saved = journal + ".saved";
+        var marker = Path.Combine(setup.Profiles.Single().Profile, "pilot-member.bin");
+        var error = Record.Exception(() => setup.Install.RefreshWorker(setup.Build, ticket, setup.Ct, () =>
+        {
+            if (fault == "membership") File.WriteAllText(marker, "foreign owner");
+            else
+            {
+                File.Move(journal, saved);
+                if (fault == "substitution") File.Copy(saved, journal);
+            }
+        }));
+        Assert.True(error is IOException or InvalidDataException, error?.ToString());
+        if (fault == "membership") Assert.Equal("foreign owner", File.ReadAllText(marker));
+        else Assert.Equal(before, File.ReadAllBytes(saved));
+        if (fault == "missing") Assert.False(File.Exists(journal));
+        else Assert.Equal(before, setup.SelectionBytes());
+    }
+
+    private sealed class WorkerReplyLost : Exception;
+
+    [WorkerRefreshTheory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ManagedTransactionWorkerRefreshReconcilesLostReply(bool published)
+    {
+        using var setup = new ManagedSetup();
+        var manifest = await setup.EnrollWorkerAsync(packages: true);
+        var ticket = setup.SignWorker(manifest);
+        var initial = setup.Install.Read();
+        static void LostReply() => throw new WorkerReplyLost();
+        Assert.Throws<WorkerReplyLost>(() => setup.Install.RefreshWorker(setup.Build, ticket, setup.Ct,
+            afterProbe: () =>
+            {
+                Assert.Throws<IOException>(() => setup.Install.ConfirmWorkerRefresh(setup.Build, ticket));
+                if (!published) LostReply();
+            }, afterPublish: LostReply));
+
+        var recorded = setup.SelectionBytes();
+        var recovery = new PilotInstallation(setup.Root);
+        using var reopened = new PilotGeneration(setup.Build.Root);
+        Assert.Equal(published, recovery.ConfirmWorkerRefresh(reopened, ticket));
+        Assert.Equal(initial.Revision + (published ? 1 : 0), recovery.Read().Revision);
+        if (published)
+        {
+            var other = setup.SignWorker(manifest with { Expires = manifest.Expires + 60 });
+            Assert.Throws<InvalidDataException>(() => recovery.ConfirmWorkerRefresh(reopened, other));
+        }
+        Assert.Equal(recorded, setup.SelectionBytes());
+        if (!published) recovery.RefreshWorker(reopened, ticket, setup.Ct);
+        Assert.True(recovery.ConfirmWorkerRefresh(reopened, ticket));
+        var final = recovery.Read();
+        Assert.Equal(initial.Revision + 1, final.Revision);
+        Assert.Equal(initial.Selected.Digest, final.Selected.Digest);
+        Assert.Equal(initial.SequenceFloor, final.SequenceFloor);
+        using var staged = setup.Apply();
+        Assert.Equal("delta", staged.Delivery!.Kind);
+        setup.AssertTarget(staged);
+    }
+
+    [WorkerRefreshTheory]
     [InlineData("missing")]
     [InlineData("damaged")]
     public async Task ManagedTransactionWorkerRefreshNeverBypassesUnreadableSelection(string fault)

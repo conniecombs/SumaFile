@@ -2,6 +2,15 @@
 # contract independent of test discovery, which can lose a whole test class.
 function Get-PilotScenarioRequirements($Modes) {
     $required = [ordered]@{
+        Publisher = @{
+            ManagedTransactionPublisherRejectsInFlightOldFeed = 2
+            ManagedTransactionPublisherCannotClearHoldOrRescue = 2
+            ManagedTransactionPublisherRechecksBeforeConfirming = 2
+            ManagedTransactionPublisherRejectsInvalidTransition = 11
+            ManagedTransactionPublisherReconcilesInterruptionAndBlocksRetiredKeys = 2
+            ManagedTransactionPublisherRequiresNewerOfferAndFreshConsent = 2
+            ManagedTransactionPublisherRequiresReattestedRollback = 1
+        }
         Journey = @{
             ManagedTransactionJourneySignedPreparationSurvivesLostCopyAndConflictClient = 1
             ManagedTransactionJourneyProtectsUnfinishedWorkUndoAndWorkspaceAcrossFailedTrial = 1
@@ -26,6 +35,7 @@ function Get-PilotScenarioRequirements($Modes) {
             ManagedTransactionFeedStagesBeforeSeparateConsentAndHonorsTheCommittedFloor = 3
         }
         Delta = @{
+            ManagedTransactionLoadRoundsRequireCompleteRotations = 7
             ManagedTransactionDeltaMeasuresOneSignedPair = 2
             ManagedTransactionDeltaFeedMatchesFull = 4
             ManagedTransactionDeltaFeedRequiresExplicitBaseAndSelectedComponent = 3
@@ -42,6 +52,10 @@ function Get-PilotScenarioRequirements($Modes) {
             ManagedTransactionDeltaRequiresDirectBase = 4
         }
         Portable = @{
+            ManagedTransactionPortableRejectsReusedPathWithoutCreatingLocks = 3
+            ManagedTransactionPortableRequiresEmptyEnrollmentLocks = 5
+            ManagedTransactionPortableRefusesForeignProfileOwnership = 2
+            ManagedTransactionPortableRechecksOwnershipBeforeFeedPublication = 2
             ManagedTransactionPortableDefersForAnotherWriterAndKeepsTheLatestProfile = 2
             ManagedTransactionPortableRefusesAnUntrustedRootWithoutTouchingData = 5
             ManagedTransactionPortableRejectsBadSignaturesAndPinsTheMarkerAndParents = 1
@@ -50,6 +64,7 @@ function Get-PilotScenarioRequirements($Modes) {
             ManagedTransactionPortableRequiresOriginalVolumeAndPathAfterInterruption = 2
         }
         Retention = @{
+            ManagedTransactionRetentionConsumesPermissionBeforeDeletion = 3
             ManagedTransactionRetentionCollectsOnlyVerifiedPriorSelection = 1
             ManagedTransactionRetentionRefusesDriftAndUnsettledOwners = 5
         }
@@ -70,6 +85,9 @@ function Get-PilotScenarioRequirements($Modes) {
     }
     if ($Modes.msi) {
         $required.Msi = @{
+            ManagedTransactionMsiPreservesEveryFeatureSelection = 64
+            ManagedTransactionMsiRefusesUnrelatedRegistrationAfterRestart = 7
+            ManagedTransactionMsiRequiresStableRepairComponents = 1
             ManagedTransactionMsiChecksAgainAfterTransfer = 5
             ManagedTransactionMsiRechecksAnInterruptedHandoff = 2
             ManagedTransactionMsiReconcilesTheRegisteredResultWithoutRepeatingSetup = 4
@@ -79,7 +97,10 @@ function Get-PilotScenarioRequirements($Modes) {
         }
     }
     if ($Modes.soak) {
+        $required.Publisher.ManagedTransactionPublisherRequiresReattestedWorker = 2
         $required.WorkerRefresh = @{
+            ManagedTransactionWorkerRefreshRechecksOwnerAfterProbe = 3
+            ManagedTransactionWorkerRefreshReconcilesLostReply = 2
             ManagedTransactionWorkerRefreshChangesOnlyTheNextInvocation = 2
             ManagedTransactionWorkerRefreshNeverBypassesUnreadableSelection = 2
             ManagedTransactionWorkerRefreshRefusesBeforePublication = 9

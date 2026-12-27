@@ -5,7 +5,7 @@ namespace SimpleFile.Core;
 
 internal sealed record PilotMsiPackage(Guid ProductCode, Guid UpgradeCode, string ProductVersion,
     string ProductName, string Manufacturer, bool PerUser, bool MigratesFeatures,
-    string[] Features, Guid InstallDirComponent, Guid ShortcutComponent);
+    string[] Features, Guid InstallDirComponent, Guid ShortcutComponent, string ComponentMap);
 internal sealed record PilotMsiState(PilotMsiPackage Installed, string InstallLocation, string[] InstalledFeatures,
     bool SinglePerUserOwner, bool PolicyAllowsUpgrade, bool Quiescent, bool RebootPending, long SequenceFloor);
 internal sealed record PilotMsiManifest(string Target, long Sequence, long Expires, bool InstallReady,
@@ -26,7 +26,8 @@ internal sealed record PilotMsiResult(PilotMsiOutcome Outcome, int InstallerCode
 internal sealed class PilotMsiUpdate
 {
     private const string Pending = "msi-handoff.pending";
-    private sealed record Claim(PilotMsiReview Consent, PilotMsiPackage Package, string[] Features);
+    private sealed record Claim(PilotMsiReview Consent, PilotMsiPackage Package, string[] Features,
+        string RootRevision, string ParentRevision, string FileIdentity, long PreviousFloor, long Sequence);
     internal const string Target = "sumafile/pilot-msi/windows-x64";
     internal static readonly Guid Upgrade = new("187C13BB-A9BA-4FD5-A6BA-9EBC2F99B3EE");
     private static readonly Guid Memory = new("DC3A2594-BB18-4FA4-87D6-2E500438BA5A");
@@ -65,7 +66,7 @@ internal sealed class PilotMsiUpdate
                 MigratesFeatures: true, Features: { Length: 7 } } ||
             package.ProductCode == Guid.Empty || package.UpgradeCode != Upgrade ||
             package.InstallDirComponent != Memory || package.ShortcutComponent != Shortcut ||
-            !Features.All(package.Features.Contains)) throw Invalid();
+            !Features.All(package.Features.Contains) || !PilotInventory.IsDigest(package.ComponentMap)) throw Invalid();
         _ = Parse(package.ProductVersion);
     }
 
@@ -163,14 +164,18 @@ internal sealed class PilotMsiUpdate
         var package = PilotMsiDatabase.Read(packagePath);
         CheckPackage(package);
         if (package.ProductCode != candidate.ProductCode || package.ProductVersion != candidate.ProductVersion ||
+            package.ComponentMap != state.Installed.ComponentMap ||
             Review() != review) throw Invalid();
         ct.ThrowIfCancellationRequested();
         // Only one coordinator can enter. Preserve the claim across reply loss,
         // reboot or crash for manual reconciliation before any further upgrade.
         var request = new PilotMsiHandoff(packagePath, state.Installed.ProductCode, package.ProductCode,
             _root, [.. state.InstalledFeatures]);
-        using var claim = new FileStream(pending, FileMode.CreateNew, FileAccess.Write, FileShare.Read);
-        var record = new Claim(review, package, state.InstalledFeatures);
+        using var claim = new FileStream(pending, FileMode.CreateNew, FileAccess.ReadWrite, FileShare.Read);
+        var record = new Claim(review, package, state.InstalledFeatures, FileRevision.Read(_root),
+            FileRevision.Read(parent), FileRevision.ReadIdentity(claim), state.SequenceFloor, candidate.Sequence);
+        if (record.RootRevision.Length == 0 || record.ParentRevision.Length == 0 || record.FileIdentity.Length == 0)
+            throw Invalid();
         claim.Write(ProtectedData.Protect(JsonSerializer.SerializeToUtf8Bytes(record, PilotInstallation.Strict),
             Entropy(), DataProtectionScope.CurrentUser));
         claim.Flush(true);
@@ -179,7 +184,7 @@ internal sealed class PilotMsiUpdate
         var code = install(request);
         return new(code switch
         {
-            0 => Confirm(package, state.InstalledFeatures),
+            0 => Confirm(record),
             1641 or 3010 => PilotMsiOutcome.RestartRequired,
             1602 => PilotMsiOutcome.Cancelled,
             1618 => PilotMsiOutcome.Busy,
@@ -207,10 +212,12 @@ internal sealed class PilotMsiUpdate
             file.ReadExactly(bytes);
             var clear = ProtectedData.Unprotect(bytes, Entropy(), DataProtectionScope.CurrentUser);
             var claim = JsonSerializer.Deserialize<Claim>(clear, PilotInstallation.Strict);
-            if (claim is null || claim.Consent != consent || consent.InstallLocation != _root ||
-                claim.Package.ProductVersion != consent.ToVersion) return PilotMsiOutcome.ReviewRequired;
+            if (claim?.Consent is null || claim.Consent != consent || consent.InstallLocation != _root ||
+                claim.Package is null || claim.Package.ProductVersion != consent.ToVersion ||
+                claim.FileIdentity is not { Length: > 0 } || claim.FileIdentity != FileRevision.ReadIdentity(file))
+                return PilotMsiOutcome.ReviewRequired;
             CheckPackage(claim.Package);
-            return Confirm(claim.Package, claim.Features);
+            return Confirm(claim);
         }
         catch (Exception e) when (e is IOException or InvalidDataException or UnauthorizedAccessException
             or CryptographicException or JsonException)
@@ -220,14 +227,25 @@ internal sealed class PilotMsiUpdate
         finally { while (pins.TryPop(out var pin)) pin.Dispose(); }
     }
 
-    private PilotMsiOutcome Confirm(PilotMsiPackage target, string[] selected)
+    private PilotMsiOutcome Confirm(Claim claim)
     {
         try
         {
+            // Files can change during repair. A replacement directory at the
+            // remembered name, or an unrelated registration, is not proof.
+            if (claim.RootRevision is null || claim.ParentRevision is null ||
+                !FileRevision.SameFolder(_root, claim.RootRevision) ||
+                !FileRevision.SameFolder(Path.GetDirectoryName(_root)!, claim.ParentRevision))
+                return PilotMsiOutcome.ReviewRequired;
             var current = ReadOwner();
+            var target = claim.Package;
             if (current.Installed.ProductCode == target.ProductCode &&
                 current.Installed.ProductVersion == target.ProductVersion &&
-                current.InstalledFeatures.SequenceEqual(selected)) return PilotMsiOutcome.Verified;
+                current.Installed.ComponentMap == target.ComponentMap &&
+                claim.PreviousFloor >= 0 && claim.Sequence > claim.PreviousFloor &&
+                (current.SequenceFloor == claim.PreviousFloor || current.SequenceFloor == claim.Sequence) &&
+                claim.Features is not null && current.InstalledFeatures.SequenceEqual(claim.Features))
+                return PilotMsiOutcome.Verified;
         }
         catch (Exception e) when (e is IOException or InvalidDataException or UnauthorizedAccessException) { }
         return PilotMsiOutcome.ReviewRequired;

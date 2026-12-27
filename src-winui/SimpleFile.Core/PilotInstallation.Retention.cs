@@ -36,10 +36,11 @@ internal sealed partial class PilotInstallation
 
     // Run just after a healthy switch, before relaunch. The caller can only
     // confirm the digest already nominated by two consecutive healthy switches.
-    internal bool RetireGeneration(PilotGeneration build, string digest)
+    internal bool RetireGeneration(PilotGeneration build, string digest, Action<int>? afterRemoval = null)
     {
         using var writer = FileRevision.AcquirePilotTransitionLock(_root, "selection.lock");
         using var gate = FileRevision.AcquirePilotTransitionLock(_root, Gate);
+        var journalStamp = FileRevision.Read(Path.Combine(_root, Journal));
         var state = Read();
         if (state.Runtime != build.Digest || state.Phase != PilotPhase.Stable || !Healthy(state) ||
             state.Candidate is not null || state.Predecessor is not { } previous ||
@@ -53,6 +54,8 @@ internal sealed partial class PilotInstallation
         using var portable = PilotPortable.Validate(_root, state);
         using var active = state.Selected.Verify(_root, state.Publisher, state.Selected.Sequence - 1);
         using var fallback = previous.Verify(_root, state.Publisher, previous.Sequence - 1);
+        active.RequireReaders(state.Version);
+        fallback.RequireReaders(state.Version);
         FileRevision.Require(fallback.Root, history.Previous.Directory);
         foreach (var path in Directory.EnumerateFileSystemEntries(fallback.Root).Take(6))
         {
@@ -95,11 +98,18 @@ internal sealed partial class PilotInstallation
             FileRevision.RequireHeldName(directory, root, obsolete.Directory);
             // Consume the permission first. A crash can strand files but a
             // later run cannot collect additions or a recreated generation.
-            Save(state with { Retention = history with { Obsolete = null } });
+            var consumed = state with { Retention = history with { Obsolete = null } };
+            RequireMaintenanceRecord(state, journalStamp);
+            Save(consumed);
+            using var confirmed = ConfirmMaintenanceRecord(consumed);
+            int removed = 0;
+            afterRemoval?.Invoke(removed);
             foreach (var (file, path, stamp) in held)
             {
                 FileRevision.DeleteConfirmed(path, stamp, held: file.SafeFileHandle);
                 file.Dispose();
+                removed++;
+                afterRemoval?.Invoke(removed);
             }
             RequireNoDirectoryStreams(root);
             FileRevision.DeleteConfirmed(root, FileRevision.RequireHeldName(directory, root), directory: true, held: directory);
