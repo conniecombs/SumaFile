@@ -12,7 +12,7 @@ internal static class EngineToolbar
     internal const string EngineMoveFolderCommand = "move-folder-contents";
     internal const string CreateFolderCommand = "create-matching-folder";
 
-    internal static ScrollViewer Build(Func<string, string, string> shortcut, Action<string, string> run)
+    internal static ScrollViewer Build(bool createFolders, Func<string, string, string> shortcut, Action<string, string> run)
     {
         var actions = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6, Padding = new Thickness(10, 6, 10, 6) };
         foreach (var (id, label) in new[]
@@ -32,8 +32,11 @@ internal static class EngineToolbar
                     CreateFolderCommand => "Create one empty folder with the selected name in the right pane. No files are copied.",
                     EngineMoveCommand => $"Review moving up to {ExplorerEngineRoute.SelectionLimit} files to the right pane. " +
                         "Each successful move removes that file from input. Existing files stay untouched.",
+                    EngineMoveFolderCommand when createFolders => $"Review creating missing folders and moving up to {ExplorerEngineRoute.SelectionLimit} files, " +
+                        "including hidden files. Source folders stay in place.",
                     EngineMoveFolderCommand => $"Review moving up to {ExplorerEngineRoute.SelectionLimit} files, including hidden files, " +
                         "into matching folders that already exist in the right pane. Source folders stay in place.",
+                    _ when createFolders => "Review creating missing folders and copying files, including hidden files, to the right pane.",
                     _ => "Copy files, including hidden files, into an existing folder of the same name in the right pane. " +
                         "All matching subfolders must already exist.",
                 };

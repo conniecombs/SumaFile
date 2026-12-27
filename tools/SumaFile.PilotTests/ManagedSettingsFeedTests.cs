@@ -38,10 +38,13 @@ public sealed partial class LocalCopyPilotTests
     [InlineData(1, "full")]
     [InlineData(2, "delta")]
     [InlineData(4, "delta")]
-    public async Task ManagedTransactionSettingsPreparesSignedBundlesBeforeRequestingApproval(int from, string expected)
+    [InlineData(4, "delta", true)]
+    public async Task ManagedTransactionSettingsPreparesSignedBundlesBeforeRequestingApproval(int from, string expected,
+        bool segmented = false)
     {
         using var setup = new ManagedSetup();
-        _ = await setup.EnrollBundlesAsync(from);
+        _ = await setup.EnrollBundlesAsync(from, largePair: segmented ? (9 << 20, (9 << 20) + 17) : null);
+        if (segmented) Assert.Equal(PilotInventory.BundleV2, setup.Plans.Format);
         await setup.LaunchAsync(setup.Profiles.Single());
         var session = setup.SettingsFeed();
         Assert.True(session.Read().CanPrepare);

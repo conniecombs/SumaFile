@@ -19,6 +19,7 @@ public sealed class BackendSession : IExplorerBackend, IListingViewBackend, IEnt
     private Process? _service;
     private volatile NamedPipeJsonClient? _client;
     private readonly object _recoveryGate = new();
+    private BrowserRestartBudget? _browserRestarts;
     private Task? _recovery;
     private JobObject? _job;
     private string _authToken = "";
@@ -120,6 +121,7 @@ public sealed class BackendSession : IExplorerBackend, IListingViewBackend, IEnt
                 return;
             }
 
+            if (EngineExplorer) (_browserRestarts ??= new()).Reserve(Environment.TickCount64);
             await StopUnlockedAsync(sendShutdown: false).ConfigureAwait(false);
             _generation++;
             ReconnectCount++;

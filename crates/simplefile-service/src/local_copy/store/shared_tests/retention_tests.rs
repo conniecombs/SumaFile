@@ -12,7 +12,10 @@ fn full_catalog_reopens_on_thaw_without_forgetting_any_guid() {
     fixture(|profile, shared| {
         let projected = projection(profile);
         settle(profile, &shared, &projected, FIRST);
-        let pinned = shared.page("session", request(0, 0, 3)).unwrap();
+        let mut pinned = shared.page("session", request(0, 0, 3)).unwrap();
+        // Active controls describe the live head only. An explicit replay of
+        // this watermark must retain the exact page without that live list.
+        assert_eq!(pinned.active_operations.take(), Some(vec![]));
         for n in 1..4096 {
             let id = format!("{n:032x}");
             proposal(profile, &id, &format!("item-{n}"));

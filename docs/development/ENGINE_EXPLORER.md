@@ -260,9 +260,18 @@ method list as the host. Both sides refuse other commands on every
 connection. Raw transfer frames are disabled. Only entry-fact cache writes
 are permitted through this role.
 
+The [folder session](../../src-winui/SimpleFile.Core/ExplorerFolderSession.cs)
+pins both roots before opening either pane. It binds each review to the
+current browser connection and both panes' navigation and content versions.
+It drops stale answers after a disconnect, navigation or refresh. If the
+listing process dies, [recovery](../../src-winui/SimpleFile.Core/ExplorerBrowserRecovery.cs)
+rebinds the restricted client and reloads just those folders. No ordinary
+drive discovery, file watcher or transfer retry runs during recovery.
+
 Closing the window releases its participant lease after outstanding
 requests finish. Maintenance requires exclusive access and fresh consent.
-On reopen, Explorer scans a bounded, fixed prefix of engine changes and
+On reopen, Explorer reads the current list of accepted operations at the
+history watermark, falling back to a fixed scan for older services. It
 observes outstanding acceptances on one connection. This read-only path
 never accepts, settles or acknowledges a job. A new engine epoch requires a
 new window. The original copy window handles recovery and receipt projection.

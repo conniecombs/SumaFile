@@ -341,6 +341,35 @@ public sealed partial class LocalCopyPilotTests
     }
 
     [Fact]
+    public async Task ManagedTransactionReadsAcrossPublicationButRefusesAHeldJournal()
+    {
+        using var setup = new ManagedSetup();
+        await setup.StartAsync();
+        var journal = Path.Combine(setup.Root, "selection.bin");
+        var original = setup.Install.Read();
+        var bytes = await File.ReadAllBytesAsync(journal, setup.Ct);
+        using (File.Open(journal, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
+            Assert.Throws<IOException>(() => setup.Install.Read());
+
+        // Publish the same protected bytes while a Settings reader reconnects.
+        // Each observation must still authenticate the complete record.
+        var writing = Task.Run(() =>
+        {
+            for (var i = 0; i < 40; i++) FileRevision.PublishPilotRecord(journal, bytes);
+        }, setup.Ct);
+        try
+        {
+            do
+            {
+                Assert.Equal(original.Revision, setup.Install.Read().Revision);
+                await Task.Yield();
+            } while (!writing.IsCompleted);
+        }
+        finally { await writing; }
+        Assert.Equal(bytes, await File.ReadAllBytesAsync(journal, setup.Ct));
+    }
+
+    [Fact]
     public async Task ManagedTransactionDoesNotReinitializeADamagedJournal()
     {
         using var setup = new ManagedSetup();

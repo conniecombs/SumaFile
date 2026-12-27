@@ -17,8 +17,9 @@ pilot cut points, worker hold or test root option.
    directory must be on fixed NTFS. Keep both drives connected. Use
    **Open Explorer** to choose files. The restricted Explorer and the
    ordinary desktop have different command sets.
-3. The monitor shows recent operations, progress when available, controls
-   for the selected operation and outstanding reviews. Pause, resume,
+3. The monitor shows active operations, recent history, progress when
+   available, controls for the selected operation and outstanding reviews.
+   A paused job stays visible even after 64 newer jobs finish. Pause, resume,
    cancel and Undo availability depend on the actual receipt and phase.
    Each file is accepted independently. Only accepted work survives a
    closed submitting window. A pending UI selection can be lost.
@@ -113,6 +114,20 @@ The listing service gets a separate pinned database and a restricted
 handshake. Its death cannot grant it engine ownership. Never copy
 engine-session.bin or an active profile between installations.
 
+Explorer can restart just the listing service twice in five minutes.
+While it reconnects the two folders, use **Transfers** to inspect
+accepted work. A service change invalidates outstanding selections.
+If the folders cannot be restored, close and reopen Explorer. The monitor
+and engine have separate lifetimes. Neither is restarted by this action.
+
+The first page of history includes active operation IDs from the same
+database snapshot. An explicit historical page omits that list. A reader
+of an older service rebuilds the list from the complete frozen sequence.
+Replay projects receipts before sending acknowledgements and checks for
+acknowledgements already present anywhere in that snapshot. A lost reply
+leaves the saved cursor behind the unresolved receipt. A later scan can
+repair the projection without submitting the file operation again.
+
 A clean stop freezes admission, fences Explorer, verifies positive
 drainage and waits for verified engine and supervisor retirement.
 Only then can the desktop publish ordinary-release.sha256. A new protected
@@ -163,7 +178,10 @@ tests. The desktop option invokes controls on the exact staged process and
 interrupts test processes inside its cleanup job. Leave the resulting
 stage in place for diagnosis. The test covers adoption, replay, engine loss,
 UI and browsing-service loss, damaged checkpoints, interrupted queue
-handoff, stale login recovery and shutdown. **-InstallationGate** needs
+handoff, stale login recovery and shutdown. The service-only interruption
+keeps a separate collision open, resumes a paused copy, compares hashes
+and verifies that both panes reconnect on the original engine and UI.
+**-InstallationGate** needs
 NSIS and compiles a handle-only probe with no installer or registry actions.
 It exercises exclusion in both directions and voluntary shutdown with a live
 service. A separate process test kills a launcher after it hands the

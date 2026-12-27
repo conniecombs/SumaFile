@@ -12,6 +12,7 @@ internal interface IWorkspaceService
 
 internal interface IWorkspaceConnectionHost
 {
+    bool WatchFiles => true;
     void Dispatch(Action action);
     void FileChanged(FileChangeEvent change);
     void Disconnected(Exception? error);
@@ -113,7 +114,7 @@ internal sealed class WorkspaceConnection : IDisposable
     {
         if (ReferenceEquals(Client, client)) return;
         Unbind();
-        _subscription = client.On<FileChangeEvent>(Protocol.FileChangeEvent, change =>
+        if (_host.WatchFiles) _subscription = client.On<FileChangeEvent>(Protocol.FileChangeEvent, change =>
             _host.Dispatch(() =>
             {
                 // The old watcher may already have an event on the UI queue.

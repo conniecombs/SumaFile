@@ -3,9 +3,9 @@ import { test } from 'node:test';
 import { compare, inventoryOf } from '../measure-updater-inventories.mjs';
 import { summarize } from '../summarize-updater-measurements.mjs';
 
-function fixture() {
+function fixture(hostBytes = 131072) {
   const entry = (path, bytes, id) => ({ path, bytes, sha256: id.repeat(64) });
-  const host = entry('app.exe', 131072, 'a');
+  const host = entry('app.exe', hostBytes, 'a');
   const plugin = entry('plugins/example/plugin.dll', 9000000, 'b');
   const candidate = inventoryOf([host, plugin]);
   const predecessors = ['1', '2', '3'].map(id => inventoryOf([entry(host.path, host.bytes, id)]));
@@ -77,6 +77,29 @@ test('inconsistent totals, paths, worker evidence and unearned patch savings are
     const inputs = fixture();
     change(inputs);
     assert.throws(() => summarize(...inputs), assert.AssertionError);
+  }
+});
+
+test('segmented measurements account for every decoder including the eligible tail', () => {
+  for (const tail of [0, 131071, 131072, 1048575]) {
+    const [scan, rescan, measured] = fixture(9 * 1048576 + tail);
+    measured.format = 2;
+    for (const file of measured.full) {
+      file.decoderRuns = 0;
+      file.choice = 'whole';
+    }
+    for (const row of measured.direct) {
+      row.files[0].decoderRuns = 9 + Number(tail >= 131072);
+      row.files[1] = { ...measured.full[1] };
+      row.rawBytes = 0;
+    }
+    const validate = () => summarize(scan, rescan, measured);
+    assert.equal(validate().measurementFormat, 2);
+    measured.direct[1].files[0].decoderRuns--;
+    assert.throws(validate, /decoder count/u);
+    measured.direct[1].files[0].decoderRuns++;
+    measured.direct[2].files[0].worker.peakWorkingSetBytes = 128 * 1048576 + 1;
+    assert.throws(validate, /worker result/u);
   }
 });
 

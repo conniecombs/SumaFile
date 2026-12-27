@@ -42,6 +42,8 @@ public sealed partial class BackgroundEngineTests
         var hash = Hash(source);
         BackgroundWindowSession.Save(input, output);
         using var desktop = await LaunchWindowAsync(build.Root, input, output, true, containment, ct);
+        await VerifyWindowAsync(desktop, build.Root, containment, "-ExplorerReady", ct);
+        await TestBrowserLossAsync(build, profile, input, output, peer, containment, desktop, ct);
         using var browser = await FindBrowserAsync(build.Root, desktop, ct);
         Assert.Equal(desktop.Id, PilotUiLifetime.Status(profile).Pid);
         Assert.Equal(output, PilotWorkspaceCheckpoint.Load(profile).Layout?.Secondary.Path);
@@ -96,6 +98,57 @@ public sealed partial class BackgroundEngineTests
         Assert.False(closed.Running || closed.CanRestart);
         Assert.Equal(0, closed.LastExitCode);
         Assert.Equal(complete.Receipt, (await peer.Client.GetLocalCopySnapshotAsync(id, ct)).Receipt);
+    }
+
+    private static async Task TestBrowserLossAsync(PilotGeneration build, string profile, string input, string output,
+        PilotSession peer, JobObject containment, Process desktop, CancellationToken ct)
+    {
+        const string name = "browser-loss.bin";
+        var source = Path.Combine(input, name);
+        var target = Path.Combine(output, name);
+        var collision = Path.Combine(input, "collision.txt");
+        var original = Path.Combine(output, "collision.txt");
+        File.WriteAllText(collision, "new contents");
+        File.WriteAllText(original, "keep these bytes");
+        WriteSample(source);
+        var hash = FileRevision.Read(source);
+        using var browser = await FindBrowserAsync(build.Root, desktop, ct);
+        using var route = new ExplorerEngineRoute(build.Root, profile, input, output);
+        var before = await peer.Client.GetLocalCopyPageAsync("", 0, 0, 1, ct);
+        var rows = await route.EnqueueAsync(new(), [collision], output, false, true, null, async review =>
+        {
+            Assert.Single(review.Existing);
+            Assert.True(BackgroundConflict.Pending);
+            var id = LocalCopyPilot.ReserveShared(profile, source, target);
+            var key = id.ToString("N");
+            await using var sender = await PilotRuntime.ConnectAsync(build.Root, profile, ct);
+            var send = sender.Client.SubmitLocalCopyAsync(key, source, target, ct);
+            await ParkAsync(peer, key, send, ct);
+            browser.Kill();
+            await browser.WaitForExitAsync(ct);
+            Assert.True((await peer.Client.GetLocalCopyPauseAsync(peer.Epoch, key, ct)).Paused);
+            await peer.Client.SetLocalCopyPauseAsync(peer.Epoch, key, Guid.NewGuid().ToString("N"), 1, false, ct);
+            var result = await send;
+            Assert.Equal("published", result.Reason);
+            Assert.Equal(result, await LocalCopyPilot.GetReceiptAsync(peer.Client, profile, id, ct));
+            await VerifyWindowAsync(desktop, build.Root, containment, "-Reconnected", ct);
+            using var replacement = await FindBrowserAsync(build.Root, desktop, ct);
+            Assert.NotEqual(browser.Id, replacement.Id);
+            Assert.Equal(peer.EngineId, PilotEndpoint.Read(profile, build.Digest)!.Pid);
+            Assert.Equal(desktop.Id, PilotUiLifetime.Status(profile).Pid);
+            Assert.Equal(hash, FileRevision.Read(source));
+            using var from = File.OpenRead(source);
+            using var to = File.OpenRead(target);
+            Assert.Equal(SHA256.HashData(from), SHA256.HashData(to));
+            Assert.True(BackgroundConflict.Pending);
+            return false;
+        });
+        Assert.Empty(rows);
+        Assert.False(BackgroundConflict.Pending);
+        var after = await peer.Client.GetLocalCopyPageAsync("", 0, 0, 1, ct);
+        Assert.Equal(before.Epoch, after.Epoch);
+        Assert.Equal(before.HighWater + 3, after.HighWater);
+        Assert.Equal("keep these bytes", File.ReadAllText(original));
     }
 
     private static async Task<Process> WaitForRecoveryAsync(string root, string profile, int prior,

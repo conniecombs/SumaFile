@@ -1,12 +1,9 @@
 use crate::utils::validate_existing_path_no_resolve;
 use std::path::Path;
-use std::process::Command;
 
 pub fn open_terminal(path: String) -> Result<(), String> {
     let directory = validate_terminal_directory(&path)?;
-    let mut command = Command::new("powershell");
-    command.args(terminal_args(&directory));
-    spawn_terminal(&mut command)
+    crate::writer_child::spawn_terminal(&terminal_args(&directory))
 }
 
 /// The folder never appears in a PowerShell string: a single-quoted string
@@ -57,14 +54,13 @@ pub fn open_powershell_admin(path: String) -> Result<(), String> {
     let directory = validate_terminal_directory(&path)?;
     let encoded = powershell_encoded_command(&directory);
 
-    let mut command = Command::new("powershell");
-    command
-        .arg("-NoProfile")
-        .arg("-ExecutionPolicy")
-        .arg("Bypass")
-        .arg("-EncodedCommand")
-        .arg(encoded);
-    spawn_terminal(&mut command)
+    crate::writer_child::spawn_terminal(&[
+        "-NoProfile".into(),
+        "-ExecutionPolicy".into(),
+        "Bypass".into(),
+        "-EncodedCommand".into(),
+        encoded,
+    ])
 }
 
 fn validate_terminal_directory(path: &str) -> Result<std::path::PathBuf, String> {
@@ -73,10 +69,6 @@ fn validate_terminal_directory(path: &str) -> Result<std::path::PathBuf, String>
         return Err("Terminal can only be opened for directories".to_string());
     }
     Ok(path)
-}
-
-fn spawn_terminal(command: &mut Command) -> Result<(), String> {
-    crate::writer_child::spawn(command, "terminal")?.registration
 }
 
 fn powershell_encoded_command(path: &Path) -> String {

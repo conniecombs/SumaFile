@@ -1,6 +1,3 @@
-using System.Buffers;
-using System.IO.Compression;
-
 namespace SimpleFile.Core;
 
 internal sealed partial class PilotInventory
@@ -28,38 +25,65 @@ internal sealed partial class PilotInventory
             var compressed = new byte[part.Length];
             body!.Position = plan.Entries.Take(index).Sum(p => (long)p.Length);
             body.ReadExactly(compressed);
-            if (Hash(compressed) != part.Sha256) throw new BundleUnavailable();
-            byte[] output;
-            if (part.Codec == "br-v1")
+            byte[] Decode(byte[] priorBytes, byte[] patch, int length, CancellationToken token) =>
+                PilotInstallation.DecodeForInstall(request.Install, request.Build, priorBytes, patch,
+                    length, token, request.DecoderRuns.Add);
+
+            try
             {
-                output = new byte[(int)file.Length];
-                using var decoder = new BrotliDecoder();
-                if (decoder.Decompress(compressed, output, out var consumed, out var written) != OperationStatus.Done ||
-                    consumed != compressed.Length || written != output.Length) throw new BundleUnavailable();
+                FileStream? input = null;
+                if (part.Codec != "br-v1")
+                {
+                    var basis = prior!._files.SingleOrDefault(f => f.Entry.Path == file.Path);
+                    if (basis.File is null || basis.Entry.Length != part.BaseLength ||
+                        basis.Entry.Sha256 != part.BaseSha256) throw Invalid();
+                    input = basis.File;
+                }
+                var output = DecodeEntry(file, part, compressed, input, Decode, request.Token);
+                return new MemoryStream(output, writable: false);
             }
-            else
+            catch (Exception e) when (e is InvalidDataException or TimeoutException or IOException)
             {
-                var basis = prior!._files.SingleOrDefault(f => f.Entry.Path == file.Path);
-                if (basis.File is null || basis.Entry.Length != part.BaseLength ||
-                    basis.Entry.Sha256 != part.BaseSha256) throw new BundleUnavailable();
-                var bytes = new byte[(int)part.BaseLength];
-                basis.File.Position = 0;
-                basis.File.ReadExactly(bytes);
-                if (Hash(bytes) != part.BaseSha256) throw new BundleUnavailable();
-                try
-                {
-                    output = PilotInstallation.DecodeForInstall(request.Install, request.Build, bytes, compressed, (int)file.Length,
-                        request.Token, request.DecoderRuns.Add);
-                }
-                catch (Exception e) when (e is InvalidDataException or TimeoutException or IOException)
-                {
-                    request.Token.ThrowIfCancellationRequested();
-                    throw new BundleUnavailable(e);
-                }
+                request.Token.ThrowIfCancellationRequested();
+                throw new BundleUnavailable(e);
             }
-            if (output.LongLength != file.Length || Hash(output) != file.Sha256) throw new BundleUnavailable();
-            return new MemoryStream(output, writable: false);
         }
         WriteFiles(pending, selected, [], reused, Reconstruct, request);
+    }
+
+    // Decode one authenticated entry. Both the pilot and the offline
+    // distribution rehearsal verify their own signed index and change set.
+    internal static byte[] DecodeEntry(PilotInventoryEntry file, PilotChunk part, byte[] compressed,
+        Stream? basis, PilotPatchSegments.Decoder decode, CancellationToken ct)
+    {
+        ct.ThrowIfCancellationRequested();
+        if (part.Path != file.Path || part.Length != compressed.Length || Hash(compressed) != part.Sha256 ||
+            file.Length is <= 0 or > PilotPatchSegments.MaxFile) throw Invalid();
+        int length = (int)file.Length;
+        byte[] output;
+        if (part.Codec == "br-v1")
+        {
+            if (part.BaseSha256 is not null || part.BaseLength != 0) throw Invalid();
+            output = new byte[length];
+            PilotPatchSegments.Expand(compressed, output);
+        }
+        else
+        {
+            if (basis is null || basis.Length != part.BaseLength || part.BaseSha256 is null) throw Invalid();
+            if (part.Codec == PilotPatchSegments.Codec)
+                output = PilotPatchSegments.Decode(basis, part.BaseSha256, compressed, length, decode, ct);
+            else
+            {
+                if (part.Codec != "zstd-dict-v1" || part.BaseLength is <= 0 or > MaxInput ||
+                    length > MaxInput || part.Length > MaxInput) throw Invalid();
+                var bytes = new byte[(int)part.BaseLength];
+                basis.Position = 0;
+                basis.ReadExactly(bytes);
+                if (Hash(bytes) != part.BaseSha256) throw Invalid();
+                output = decode(bytes, compressed, length, ct);
+            }
+        }
+        if (output.Length != length || Hash(output) != file.Sha256) throw Invalid();
+        return output;
     }
 }

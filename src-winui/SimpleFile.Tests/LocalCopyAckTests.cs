@@ -26,7 +26,7 @@ public sealed partial class LocalCopyPilotTests
             var lost = await Assert.ThrowsAsync<IpcException>(() =>
                 LocalCopyReplay.CatchUpAsync(client, f.Profile, pageSize, ct));
             Assert.Equal(IpcErrorKind.Transport, lost.Kind);
-        }, ct, shared: true);
+        }, ct, shared: true, expectedAcks: 1);
         Assert.Equal(1, publications);
         f.CheckHistory(1, 1);
         var history = Path.Combine(f.Profile, "copy-history.db");
@@ -63,7 +63,7 @@ public sealed partial class LocalCopyPilotTests
             var settled = await client.GetLocalCopyPageAsync(page.Epoch, 3, 0, 64, ct);
             Assert.Empty(settled.Entries);
             Assert.Equal(3, settled.HighWater);
-        }, ct, shared: true);
+        }, ct, shared: true, expectedAcks: 0);
         Assert.Equal(0, replayed);
         f.CheckHistory(1, 1);
         using (var db = new LocalDatabase(history, readOnly: true))

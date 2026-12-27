@@ -247,6 +247,11 @@ internal static partial class LocalCopyPilot
         // for a receipt may settle an abandoned acceptance under the ticket lease.
         var receipt = snapshot.Receipt ??
             await client.GetLocalCopyReceiptAsync(id.ToString("N"), ct).ConfigureAwait(false);
+        if (snapshot.Acknowledged)
+        {
+            Project(profile, id, receipt, ct);
+            return receipt;
+        }
         return await ProjectAndAcknowledgeAsync(client, profile, id, receipt, ct).ConfigureAwait(false);
     }
 
@@ -285,11 +290,24 @@ internal static partial class LocalCopyPilot
         return receipt;
     }
 
-    internal static async Task AcknowledgeAsync(NamedPipeJsonClient client, LocalCopyReceipt receipt, CancellationToken ct)
+    internal static Task AcknowledgeAsync(NamedPipeJsonClient client, LocalCopyReceipt receipt, CancellationToken ct) =>
+        new ReceiptAck(receipt).SendAsync(client, ct);
+
+    internal readonly record struct ReceiptAck
     {
-        if (!await client.AcknowledgeLocalCopyAsync(receipt.OperationId, receipt.ReceiptId,
-                receipt.IntentDigest, receipt.Sequence, ct).ConfigureAwait(false))
-            throw new InvalidDataException("The service did not acknowledge the local copy receipt.");
+        private readonly string _operationId, _receiptId, _digest;
+        private readonly long _sequence;
+
+        internal ReceiptAck(LocalCopyReceipt receipt) =>
+            (_operationId, _receiptId, _digest, _sequence) =
+            (receipt.OperationId, receipt.ReceiptId, receipt.IntentDigest, receipt.Sequence);
+
+        internal async Task SendAsync(NamedPipeJsonClient client, CancellationToken ct)
+        {
+            if (!await client.AcknowledgeLocalCopyAsync(_operationId, _receiptId, _digest, _sequence, ct)
+                    .ConfigureAwait(false))
+                throw new InvalidDataException("The service did not acknowledge the local copy receipt.");
+        }
     }
 
     internal static string Checksum(params string[] fields) =>

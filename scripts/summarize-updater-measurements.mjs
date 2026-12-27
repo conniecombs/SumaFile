@@ -82,7 +82,8 @@ export function summarize(scan, rescan, measured, installer, maps = []) {
   assert.deepEqual(inventory(scan), inventory(rescan), 'Distribution scans disagree');
   validateMeasurements(scan, measured);
   const result = {
-    format: 1, releaseQualified: false, unit: 'modeled file and entry bytes, excluding delivery overhead',
+    format: 1, measurementFormat: measured.format, releaseQualified: false,
+    unit: 'modeled file and entry bytes, excluding delivery overhead',
     generation: measured.generation, candidate: measured.sha256, fullCost: measured.fullCost,
     direct: measured.direct.map(row => ({ baseline: row.baseline, ...costs(row.files) })),
   };

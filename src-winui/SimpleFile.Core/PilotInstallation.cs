@@ -204,9 +204,26 @@ internal sealed partial class PilotInstallation
         FileRevision.PublishPilotRecord(Path.Combine(_root, Journal), data);
     }
 
+    // PublishPilotRecord renames its exclusive handle, then closes it. A
+    // concurrent Settings refresh can see the new name between those calls.
+    // Retry only that sharing violation, never a missing or invalid journal.
+    private FileStream OpenJournal()
+    {
+        var path = Path.Combine(_root, Journal);
+        for (var attempt = 0; ; attempt++)
+        {
+            try { return FileRevision.OpenOrdinaryFile(path, allowRename: true); }
+            catch (IOException error) when (attempt < 10 &&
+                error.InnerException is System.ComponentModel.Win32Exception { NativeErrorCode: 32 })
+            {
+                Thread.Sleep(10);
+            }
+        }
+    }
+
     internal PilotSelection Read()
     {
-        using var file = FileRevision.OpenOrdinaryFile(Path.Combine(_root, Journal), allowRename: true);
+        using var file = OpenJournal();
         if (file.Length is <= 0 or > 512 * 1024) throw new InvalidDataException("Invalid selection size.");
         var bytes = new byte[(int)file.Length];
         file.ReadExactly(bytes);

@@ -30,14 +30,15 @@ public sealed partial class LocalCopyPilotTests
 
         // Real trial assemblies plus a deterministic, incompressible optional
         // component with a small edit. These are disposable, signed fixtures.
-        private PilotRelease DescribeRelease(int n, bool unchanged, bool includeData, string[]? directBases = null)
+        private PilotRelease DescribeRelease(int n, bool unchanged, bool includeData, string[]? directBases = null,
+            int dataBytes = 512 * 1024)
         {
             var input = Path.Combine(Build.Root, n <= 2 ? "trial-baseline" : "trial-source");
             var source = Directory.CreateDirectory(Source(n)).FullName;
             foreach (var file in Directory.GetFiles(input))
                 if (Path.GetFileName(file) != PilotInventory.DataFile)
                     File.Copy(file, Path.Combine(source, Path.GetFileName(file)));
-            var data = new byte[512 * 1024];
+            var data = new byte[dataBytes];
             new Random(8853).NextBytes(data);
             data[300000] = unchanged ? (byte)5 : (byte)n;
             File.WriteAllBytes(Path.Combine(source, PilotInventory.DataFile), data);
@@ -49,22 +50,22 @@ public sealed partial class LocalCopyPilotTests
         }
 
         internal void PreparePackages(int from = 4, bool unchanged = false, bool includeData = true,
-            bool directWindow = false)
+            bool directWindow = false, (int Basis, int Target)? largePair = null)
         {
             int[] bases = directWindow ? [4, 3, 2] : [from];
             foreach (var n in bases.Append(from).Distinct().Order())
             {
                 // Exercise a v2 release as a subsequent direct baseline too.
                 string[]? earlier = directWindow && n == 4 ? [_releases[3].ManifestHash()] : null;
-                _releases[n] = DescribeRelease(n, unchanged, true, earlier);
+                _releases[n] = DescribeRelease(n, unchanged, true, earlier, largePair?.Basis ?? 512 * 1024);
             }
             Candidate = DescribeRelease(5, false, includeData, directWindow
-                ? bases.Select(n => _releases[n].ManifestHash()).ToArray() : null);
+                ? bases.Select(n => _releases[n].ManifestHash()).ToArray() : null, largePair?.Target ?? 512 * 1024);
             Baseline = _releases[from];
             using var staged = PilotInventory.Stage(Root, Source(from), Baseline.Manifest, Baseline.Signature,
                 Publisher, from - 1, true);
             Bundles = DeltaPackageBuilder.Create(Build, Packages, Candidate, Source(5),
-                bases.Select(i => (_releases[i], Source(i))).ToArray(), _key);
+                bases.Select(i => (_releases[i], Source(i))).ToArray(), _key, segmented: largePair.HasValue);
         }
 
         internal void Resign(PilotBundleManifest manifest)

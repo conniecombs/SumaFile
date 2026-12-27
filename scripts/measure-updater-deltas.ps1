@@ -7,6 +7,8 @@ param(
     [Parameter(Mandatory)][string]$WorkRoot,
     [Parameter(Mandatory)][ValidateCount(3,3)][string[]]$Baselines,
     [Parameter(Mandatory)][string]$Candidate,
+    [switch]$Segmented,
+    [switch]$Reconstruct,
     [string]$OfflinePackages = (Join-Path $HOME '.nuget\packages')
 )
 $ErrorActionPreference = 'Stop'
@@ -46,6 +48,8 @@ $variables = @{
     SUMAFILE_DELTA_INPUT_HASH = (Get-FileHash -LiteralPath "$run\inventories.json").Hash.ToLowerInvariant()
     SUMAFILE_DELTA_TREES = ConvertTo-Json -InputObject $trees -Compress
     SUMAFILE_DELTA_RUN = $run
+    SUMAFILE_DELTA_SEGMENTED = $(if ($Segmented) { '1' } else { '0' })
+    SUMAFILE_DELTA_RECONSTRUCT = $(if ($Reconstruct) { '1' } else { '0' })
     SUMAFILE_ENGINE_TEST_ROOT = $Stage
 }
 $project = "$PSScriptRoot/../tools/SumaFile.PilotTests/SumaFile.PilotTests.csproj"

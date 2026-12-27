@@ -13,10 +13,9 @@ public sealed partial class MainWindow
     // workflow scheduler, shell menus, drop handlers, preview or plugin host
     // and then try to keep every individual callback disabled.
     private const string EngineCommandUnavailable = "Use the toolbar to copy or move files from input to output.";
-    private readonly Dictionary<PaneId, IDisposable> _engineFolders = new();
+    private ExplorerFolderSession? _engineFolders;
     private readonly Dictionary<PaneId, TextBlock> _engineAddresses = new();
-    private bool _engineNavigating;
-    private bool _engineBrowserClosed;
+    private bool EngineBrowserClosed { get; set; }
     private bool _confirmingEngineClose;
 
     private void AttachEngineControls()
@@ -31,7 +30,7 @@ public sealed partial class MainWindow
             StatusCenterButton.Visibility = PreviewToggleButton.Visibility = Visibility.Collapsed;
         SidebarColumn.MinWidth = PreviewColumn.MinWidth = 0;
         SidebarColumn.Width = SidebarDividerColumn.Width = PreviewColumn.Width = PreviewDividerColumn.Width = new GridLength(0);
-        ClassicMenuHost.Child = EngineToolbar.Build(WithShortcutSuffix,
+        ClassicMenuHost.Child = EngineToolbar.Build(_engineRoute?.Browser is not null, WithShortcutSuffix,
             (label, id) => _ = RunUiActionAsync(label, () => RunAppCommandAsync(id)));
 
         AttachPaneActivationHandlers();
@@ -91,28 +90,17 @@ public sealed partial class MainWindow
     {
         var backend = _backend = CreateBrowserSession();
         await backend.StartAsync();
-        if (_engineBrowserClosed) return;
+        if (EngineBrowserClosed) return;
         var client = backend.Client ?? throw new IOException("No browser service.");
         var fileOps = new FileOperationService(client, OperationJournal.CreateDefault());
         var layout = engine.InitialLayout;
         var workspace = new ExplorerWorkspace(backend, fileOps) { InitialWindowLayout = layout };
-        foreach (var pane in new[] { PaneId.Primary, PaneId.Secondary })
-        {
-            var pin = await Task.Run(() => engine.HoldFolder(pane == PaneId.Primary ? engine.Input : engine.Output));
-            if (_engineBrowserClosed) { pin.Dispose(); return; }
-            _engineFolders.Add(pane, pin);
-        }
-        // Apply these two roots directly. Never restore a user layout, start
-        // ordinary recovery, or fall back to the home folder on failure.
-        await workspace.ApplyLayoutAsync(layout);
-        if (_engineBrowserClosed) return;
-        if (workspace.Primary.Path != engine.Input || workspace.Secondary.Path != engine.Output ||
-            !workspace.DualPaneEnabled || workspace.Primary.OpenProblem is not null || workspace.Secondary.OpenProblem is not null)
-            throw new IOException(workspace.Primary.OpenProblem?.Message ?? workspace.Secondary.OpenProblem?.Message ??
-                "The engine folders could not be opened.");
+        var folders = _engineFolders = new(workspace, layout, engine.HoldFolder, SetStatusText);
+        await folders.OpenAsync(backend, fileOps, client, DispatchToUi);
+        if (folders.Closed) return;
         var transfers = new TransferManagerViewModel();
         await engine.RestoreActiveAsync(transfers, CancellationToken.None);
-        if (_engineBrowserClosed) return;
+        if (EngineBrowserClosed) return;
         _workspace = workspace;
         _transfer = transfers;
         ColumnLayoutHost.Attach(workspace.PrimaryColumns, workspace.SecondaryColumns);
@@ -121,13 +109,6 @@ public sealed partial class MainWindow
         SetStatusText(transfers.Operations.Count == 0
             ? $"Select up to {ExplorerEngineRoute.SelectionLimit} files in input. Copy and Paste work only inside this window."
             : "Reconnected to the copy engine. Open Transfers to follow earlier work.");
-    }
-
-    private void ReleaseEngineFolders()
-    {
-        _engineBrowserClosed = true;
-        foreach (var pin in _engineFolders.Values) pin.Dispose();
-        _engineFolders.Clear();
     }
 
     private void SyncEnginePanes(ExplorerWorkspace workspace)
@@ -155,44 +136,13 @@ public sealed partial class MainWindow
 
     private async Task NavigateEngineFolderAsync(PaneId pane, string path)
     {
-        if (_engineRoute is not { } engine || _workspace is not { } workspace || _engineNavigating) return;
-        var root = pane == PaneId.Primary ? engine.Input : engine.Output;
-        if (!LocalCopyScope.IsFolder(root, path)) { SetStatusText(EngineCommandUnavailable); return; }
-        _engineNavigating = true;
-        IDisposable? pin = null;
-        try
-        {
-            pin = await Task.Run(() => engine.HoldFolder(path));
-            if (_engineBrowserClosed) return;
-            await workspace.NavigatePaneAsync(pane, path, HistoryMode.ReplaceCurrent);
-            if (_engineBrowserClosed) return;
-            if (workspace.Pane(pane).Path == path)
-            {
-                _engineFolders[pane].Dispose();
-                _engineFolders[pane] = pin;
-                pin = null;
-                if (workspace.Pane(pane).OpenProblem is { } problem) SetStatusText(problem.Message);
-            }
-            else SetStatusText(workspace.ErrorMessage ?? "The folder could not be opened.");
-            SyncFromWorkspace();
-        }
-        finally
-        {
-            pin?.Dispose();
-            _engineNavigating = false;
-        }
+        if (_engineFolders is not { } folders) return;
+        await folders.NavigateAsync(pane, path);
+        if (!folders.Closed) SyncFromWorkspace();
     }
 
-    // A failed listing can still carry the requested path. It must not
-    // become a valid source or destination solely because its name matches.
-    private bool EngineFoldersReady(ExplorerWorkspace workspace)
-    {
-        if (_engineBrowserClosed) return false;
-        if (!_engineNavigating && workspace.Primary.HasCompleteSnapshot && workspace.Secondary.HasCompleteSnapshot)
-            return true;
-        SetStatusText("Wait for both folders to load or refresh the folder that failed.");
-        return false;
-    }
+    private bool EngineFoldersReady(ExplorerWorkspace workspace) =>
+        ReferenceEquals(_workspace, workspace) && _engineFolders?.CanReview() == true;
 
     private bool CanCopyEngineSelection(ExplorerWorkspace workspace, IReadOnlyList<FileRow> rows, bool folderContents = false)
     {
@@ -215,8 +165,9 @@ public sealed partial class MainWindow
     // Do not delegate unknown, contributed or future commands to AppCommands.
     private async Task RunEngineCommandAsync(string id)
     {
-        if (_engineRoute is not { } engine || _workspace is not { } workspace || _engineBrowserClosed) return;
-        if (_engineNavigating) { SetStatusText("Wait for this folder to finish opening."); return; }
+        if (_engineRoute is not { } engine || _workspace is not { } workspace || EngineBrowserClosed) return;
+        if (id != "transfers" && _engineFolders is not { Connected: true }) return;
+        if (_engineFolders is { Navigating: true }) { SetStatusText("Wait for this folder to finish opening."); return; }
         var pane = workspace.ActivePane;
         switch (id)
         {

@@ -2,7 +2,7 @@
 //! or changing the machine's Setup registration.
 use super::{
     current_platform_key, hex_encode, installer_version, update_installer_path,
-    verify_downloaded_signature, DownloadedUpdate, LatestManifest, SelectedSetup, StartedSetup,
+    verify_downloaded_signature, DownloadedUpdate, LatestManifest, SelectedSetup,
     VerifiedInstaller, SIGNATURE_BYTES, TRUSTED_ASSET_PREFIX, TRUSTED_INSTALLER_SUFFIX,
 };
 use base64::{engine::general_purpose::STANDARD, Engine as _};
@@ -59,7 +59,7 @@ fn exercise(
     (downloaded, manifest): (VerifiedInstaller, LatestManifest),
     refresh: impl FnOnce(LatestManifest) -> Result<LatestManifest, String>,
     owner: impl FnOnce() -> Option<PathBuf>,
-    launch: impl FnOnce() -> Result<StartedSetup, String>,
+    launch: impl FnOnce() -> Result<(), String>,
 ) -> Result<(), String> {
     let package = manifest.update_package().unwrap();
     let offer = serde_json::from_value(json!({
@@ -106,7 +106,7 @@ fn same_owner() -> Option<PathBuf> {
     Some(PathBuf::from(FOLDER))
 }
 
-fn must_not_launch() -> Result<StartedSetup, String> {
+fn must_not_launch() -> Result<(), String> {
     panic!("a refused update reached the launcher")
 }
 
@@ -180,23 +180,11 @@ fn launch_failure_discards_the_verified_file() {
     assert_eq!(result, Err("launch failed".into()));
 }
 
-#[test]
-fn registration_failure_after_launch_keeps_the_verified_file() {
-    let result = exercise(fixture(), Ok, same_owner, || {
-        Ok(StartedSetup {
-            registration: Err("registration failed".into()),
-        })
-    });
-    assert_eq!(result, Err("registration failed".into()));
-}
-
 pub(super) fn expect_success(downloaded: VerifiedInstaller, manifest: LatestManifest) {
     let mut launched = false;
     exercise((downloaded, manifest), Ok, same_owner, || {
         launched = true;
-        Ok(StartedSetup {
-            registration: Ok(()),
-        })
+        Ok(())
     })
     .unwrap();
     assert!(launched);

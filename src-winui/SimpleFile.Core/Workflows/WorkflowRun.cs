@@ -129,8 +129,7 @@ public sealed partial class WorkflowPlan
                 CheckDirectory(Path.GetDirectoryName(invocation.Source)!);
                 FileRevision.Require(invocation.Source, plan._programs[invocation.Source]);
                 var start = plan.ProgramStart(invocation);
-                using var process = new Process { StartInfo = start };
-                WriterChild.Start(process);
+                using var process = WriterChild.Start(start);
                 if (step.Step.Wait)
                 {
                     // Cancelling stops this workflow and releases the wait. A program the

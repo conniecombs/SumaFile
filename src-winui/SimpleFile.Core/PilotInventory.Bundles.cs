@@ -14,6 +14,9 @@ internal sealed partial class PilotInventory
 {
     internal const int MaxBundleIndex = 64 * 1024;
     internal const int MaxBundleBody = 5 * (MaxInput + 65536);
+    internal const int MaxBundleOutput = 5 * MaxInput;
+    internal const string BundleV1 = "sumafile/pilot-bundles/v1";
+    internal const string BundleV2 = "sumafile/pilot-bundles/v2";
     private const int MaxInput = PilotDeltaWorker.MaxBytes;
     private static readonly SemaphoreSlim PackageLane = new(1, 1);
     internal PilotDelivery? Delivery { get; private set; }
@@ -62,8 +65,11 @@ internal sealed partial class PilotInventory
     {
         var set = request.Bundles;
         var list = Verify<PilotBundleManifest>(set.Manifest, set.Signature, key);
-        if (list.Format != "sumafile/pilot-bundles/v1" || list.Target != request.Target ||
-            list.Plans is not { Length: >= 1 and <= 7 } || selected.Any(e => e.Length > MaxInput))
+        var segmented = list.Format == BundleV2;
+        var limit = segmented ? PilotPatchSegments.MaxFile : MaxInput;
+        if (list.Format is not (BundleV1 or BundleV2) || list.Target != request.Target ||
+            list.Plans is not { Length: >= 1 and <= 7 } || selected.Any(e => e.Length > limit) ||
+            selected.Sum(e => e.Length) > MaxBundleOutput)
             throw Invalid();
         var seen = new HashSet<(string Kind, string? Base)>();
         foreach (var plan in list.Plans)
@@ -74,18 +80,24 @@ internal sealed partial class PilotInventory
             string? last = null;
             foreach (var part in plan.Entries)
             {
-                if (part is null || !selected.Any(e => e.Path == part.Path) ||
-                    string.CompareOrdinal(last, part.Path) >= 0 || part.Length is <= 0 or > MaxInput + 65536 ||
+                if (part is null || selected.SingleOrDefault(e => e.Path == part.Path) is not { } file ||
+                    string.CompareOrdinal(last, part.Path) >= 0 || part.Length <= 0 ||
+                    part.Length > Math.Max(MaxInput, file.Length) + 65536 ||
                     !IsDigest(part.Sha256) || part.Codec is not { Length: > 0 and <= 40 }) throw Invalid();
                 last = part.Path;
                 if (part.Codec == "br-v1")
                 {
                     if (part.BaseLength != 0 || part.BaseSha256 is not null) throw Invalid();
                 }
-                else if (plan.Kind != "delta" || !IsDigest(part.BaseSha256) ||
-                    part.BaseLength is <= 0 or > MaxInput || part.Length > MaxInput) throw Invalid();
+                else if (plan.Kind != "delta" || !IsDigest(part.BaseSha256)) throw Invalid();
+                else if (part.Codec == PilotPatchSegments.Codec)
+                {
+                    if (!segmented || !PilotPatchSegments.Eligible(part.BaseLength, file.Length)) throw Invalid();
+                }
+                else if (part.BaseLength is <= 0 or > MaxInput || part.Length > MaxInput || file.Length > MaxInput)
+                    throw Invalid();
             }
-            if (plan.Length != plan.Entries.Sum(e => (long)e.Length) ||
+            if (plan.Length > MaxBundleBody || plan.Length != plan.Entries.Sum(e => (long)e.Length) ||
                 (plan.Length == 0 && plan.Sha256 != Hash([])) ||
                 (plan.Kind == "full" && plan.Entries.Length != selected.Length)) throw Invalid();
         }
@@ -109,7 +121,8 @@ internal sealed partial class PilotInventory
             if (whole.Length == 0 || SavesFivePercent(whole, full)) choices.Push(whole);
             if (plans.SingleOrDefault(p => p.Kind == "delta" && p.Base == prior.Digest) is { } hybrid)
             {
-                if (!request.Build.HasDelta || hybrid.Entries.Any(e => e.Codec is not ("br-v1" or "zstd-dict-v1")))
+                if (!request.Build.HasDelta ||
+                    hybrid.Entries.Any(e => e.Codec is not ("br-v1" or "zstd-dict-v1" or PilotPatchSegments.Codec)))
                     reason = "Unsupported decoder";
                 else if (SavesFivePercent(hybrid, choices.Peek()))
                 {

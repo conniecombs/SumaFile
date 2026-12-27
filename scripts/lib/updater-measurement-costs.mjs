@@ -3,7 +3,10 @@
 import assert from 'node:assert/strict';
 import { compare, inventoryOf } from '../measure-updater-inventories.mjs';
 
-const eligible = size => size >= 128 * 1024 && size <= 8 * 1024 * 1024;
+const mib = 1024 * 1024;
+const minimum = 128 * 1024;
+const eligible = size => size >= minimum && size <= 8 * mib;
+const large = size => size > 8 * mib && size <= 32 * mib;
 const sum = (rows, key) => rows.reduce((total, row) => total + row[key], 0);
 const digest = /^[a-f0-9]{64}$/u;
 const byPath = rows => new Map(rows.map(file => [file.path, file]));
@@ -17,20 +20,25 @@ function checkTree(tree) {
   assert.deepEqual(tree, inventoryOf(tree.files), 'Inventory digest or total changed');
 }
 
-function checkCost(file, target, prior, replacement) {
+function checkCost(format, file, target, prior, replacement) {
   assert.equal(file.path, target.path, 'Unexpected measured path');
   assert.equal(file.bytes, target.bytes, file.path);
   assert.ok(Number.isSafeInteger(file.wholeCost) && file.wholeCost >= 0, file.path);
   if (replacement) assert.equal(file.wholeCost, replacement.wholeCost, file.path);
-  const raw = target.bytes === 0 || target.bytes > 8 * 1024 * 1024;
+  const raw = target.bytes === 0 || target.bytes > (format === 2 ? 32 : 8) * mib;
   if (raw) assert.equal(file.wholeCost, target.bytes, file.path);
   else assert.ok(file.wholeCost > 0, file.path);
   let choice = raw ? 'raw' : 'whole';
-  if (eligible(prior?.bytes) && eligible(target.bytes)) {
+  const segmented = format === 2 && large(prior?.bytes) && large(target.bytes);
+  let runs = 0;
+  if (segmented || (eligible(prior?.bytes) && eligible(target.bytes))) {
+    const overlap = Math.min(prior.bytes, target.bytes);
+    runs = segmented ? Math.floor(overlap / mib) + Number(overlap % mib >= minimum) : 1;
     assert.ok(Number.isSafeInteger(file.patchCost) && file.patchCost > 0, 'Missing patch cost for ' + file.path);
     assert.ok(Number.isFinite(file.decodeMs) && file.decodeMs > 0 &&
       Number.isFinite(file.worker?.cpuMs) && file.worker.cpuMs >= 0 &&
-      Number.isSafeInteger(file.worker.peakWorkingSetBytes) && file.worker.peakWorkingSetBytes > 0,
+      Number.isSafeInteger(file.worker.peakWorkingSetBytes) && file.worker.peakWorkingSetBytes > 0 &&
+      file.worker.peakWorkingSetBytes <= 128 * mib,
     'Missing worker result for ' + file.path);
     if (file.patchCost * 100 <= file.wholeCost * 80) choice = 'delta';
   } else {
@@ -38,6 +46,8 @@ function checkCost(file, target, prior, replacement) {
     assert.equal(file.worker, null, file.path);
     assert.equal(file.decodeMs, null, file.path);
   }
+  if (format === 2 || file.decoderRuns !== undefined)
+    assert.equal(file.decoderRuns, runs, 'Unexpected decoder count for ' + file.path);
   assert.equal(file.choice, choice, 'Unexpected selection for ' + file.path);
   assert.equal(file.selectedCost, choice === 'delta' ? file.patchCost : file.wholeCost, file.path);
 }
@@ -59,13 +69,13 @@ export function validateMeasurements(scan, measurements) {
   const target = scan.candidate;
   checkTree(target);
   assert.equal(scan.full, target.bytes);
-  assert.equal(measurements.format, 1);
+  assert.ok([1, 2].includes(measurements.format), 'Unsupported measurement format');
   assert.equal(measurements.releaseQualified, false);
   assert.ok(digest.test(measurements.generation), 'Missing worker generation');
   assert.equal(measurements.sha256, target.sha256);
   assert.equal(measurements.direct.length, 3);
   assert.equal(measurements.full.length, target.files.length);
-  measurements.full.forEach((file, i) => checkCost(file, target.files[i]));
+  measurements.full.forEach((file, i) => checkCost(measurements.format, file, target.files[i]));
   assert.equal(measurements.fullCost, sum(measurements.full, 'wholeCost'), 'Incorrect full payload cost');
   for (const [i, row] of measurements.direct.entries()) {
     const { baseline, ...change } = scan.direct[i];
@@ -78,7 +88,7 @@ export function validateMeasurements(scan, measurements) {
     target.files.forEach((file, j) => {
       if (changed.has(file.path)) {
         assert.ok(row.files[index], 'Missing measurement for ' + file.path);
-        checkCost(row.files[index++], file, old.get(file.path), measurements.full[j]);
+        checkCost(measurements.format, row.files[index++], file, old.get(file.path), measurements.full[j]);
       }
     });
     assert.equal(row.files.length, index, 'Unexpected measured files');

@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.IO.Pipes;
 using SimpleFile.Core;
 using SimpleFile.PluginHost.Backend;
 using Xunit;
@@ -14,30 +15,24 @@ public sealed class WriterChildTests
     public async Task ChildRetainsOrdinaryModeUntilExit(bool crash)
     {
         // Keep the child blocked on input. No shell commands are sent.
-        using var child = new Process
+        using var input = new AnonymousPipeServerStream(PipeDirection.Out, HandleInheritability.None);
+        using var error = new AnonymousPipeServerStream(PipeDirection.In, HandleInheritability.None);
+        using var job = JobObject.CreateKillOnCloseOnly();
+        var start = new ProcessStartInfo(Path.Combine(Environment.SystemDirectory, "cmd.exe"))
         {
-            StartInfo = new ProcessStartInfo(Path.Combine(Environment.SystemDirectory, "cmd.exe"), "/d /q")
-            {
-                UseShellExecute = false, CreateNoWindow = true, RedirectStandardInput = true,
-                RedirectStandardOutput = true,
-            },
+            ArgumentList = { "/d", "/q" }, UseShellExecute = false, CreateNoWindow = true,
         };
         using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(10));
-        WriterChild.Start(child);
-        try
-        {
-            // The launcher's only copy has already been closed.
-            Assert.False(child.HasExited);
-            using (WriterModeGate.EnterOrdinary()) { }
-            Assert.Throws<IOException>(() => WriterModeGate.EnterEngine());
-            if (crash) child.Kill();
-            else child.StandardInput.Close();
-            await child.WaitForExitAsync(deadline.Token);
-        }
-        finally
-        {
-            if (!child.HasExited) child.Kill();
-        }
+        using var child = WriterChild.Start(start, job, input.ClientSafePipeHandle, error.ClientSafePipeHandle);
+        input.DisposeLocalCopyOfClientHandle();
+        error.DisposeLocalCopyOfClientHandle();
+        Assert.False(child.HasExited);
+        using (WriterModeGate.EnterOrdinary()) { }
+        Assert.Throws<IOException>(() => WriterModeGate.EnterEngine());
+        if (crash) job.Dispose();
+        else input.Close();
+        await child.WaitForExitAsync(deadline.Token);
+        if (!crash) Assert.Equal(0, child.ExitCode);
         // A forced exit can signal the process before Windows releases
         // the last handle to the named gate. Keep production admission strict.
         var sinceExit = Stopwatch.GetTimestamp();

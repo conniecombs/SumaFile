@@ -33,17 +33,24 @@ until exit. No heartbeat, process scan or stale file can release another
 participant. The engine still checks each profile, operation, destination
 claim, source and parent. The gate alone grants no file access.
 
-The workflow launcher and plugin host pass a non-inheritable handle to
-each direct child. The ordinary Rust service does the same for Open With,
-terminal and installer launches. This keeps the mode alive after a parent
-exits following handoff. Windows can finish releasing handles shortly
-after reporting exit. During that interval the opposite launch still fails.
+[Workflow programs and plugin backends](../../src-winui/SimpleFile.Core/WriterChild.cs)
+and [direct service launches](../../crates/simplefile-core/src/writer_child/windows.rs)
+use Windows process creation with a handle allowlist. Each direct child
+receives a synchronization-only copy of the account and installation
+leases before it can run. Setup receives only the account lease so it
+can take exclusive ownership of the installation. Plugin backends start
+in their kill-on-close job with explicit standard streams. The launch
+token still travels on a private pipe. A failed setup of either the job
+or the lease list prevents the launch. The parent never has to reopen
+a PID to finish registration.
 
-This protocol covers cooperating builds. It cannot certify older versions,
-other accounts, shell associations, a program handing work to an existing
-process, elevated relaunches, detached descendants or parent loss between
-child creation and handle transfer. A failed handoff requires checking the
-child before switching. Keep the disposable trees isolated. The gate does
+Windows can finish releasing handles shortly after reporting exit.
+During that interval the opposite launch still fails. A program may
+pass an inherited handle on, extending the block until its last reference
+closes. This protocol covers cooperating builds. It cannot certify older
+versions, other accounts, shell associations, elevated relaunches,
+detached descendants or work handed to an existing process.
+Keep the disposable trees isolated. The gate does
 not make overlapping ordinary writes safe or prove external settlement.
 
 Only registered, disposable [engine pilot](ENGINE_PILOT.md) profiles qualify for

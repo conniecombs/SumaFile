@@ -21,10 +21,12 @@ function Get-PilotScenarioRequirements($Modes) {
             ManagedTransactionJourneyJ5RepairsBaseBeforeRecoveringActivation = 6
         }
         Settings = @{
+            ManagedTransactionReadsAcrossPublicationButRefusesAHeldJournal = 1
+            ManagedTransactionDoesNotReinitializeADamagedJournal = 1
             ManagedTransactionSettingsBindsApprovalAndRejectsStaleOrDamagedRequests = 1
             ManagedTransactionSettingsRecoversOnlyTheObservedWorker = 3
             ManagedTransactionSettingsReattachesToOnlyTheCapturedPause = 1
-            ManagedTransactionSettingsPreparesSignedBundlesBeforeRequestingApproval = 3
+            ManagedTransactionSettingsPreparesSignedBundlesBeforeRequestingApproval = 4
             ManagedTransactionSettingsChecksFreshHeadAndNeverInstallsAnUnverifiedStage = 3
             ManagedTransactionSettingsRejectsUnownedOrStalePreparation = 3
         }
@@ -54,6 +56,7 @@ function Get-PilotScenarioRequirements($Modes) {
             ManagedTransactionDeltaFeedRequiresFreshConsent = 2
             ManagedTransactionDeltaFallbackIsBounded = 9
             ManagedTransactionDeltaFallsBackFromSignedMalformedFrames = 5
+            ManagedTransactionDeltaChecksSegmentBoundariesAndFallback = 9
             ManagedTransactionDeltaWorkerRoundTripsAtPipeLimits = 2
             ManagedTransactionDeltaNoChangesNeedNoPayload = 2
             ManagedTransactionDeltaPackagerRejectsUnpublishableInput = 4

@@ -1,4 +1,6 @@
 using System.Diagnostics;
+using System.Runtime.InteropServices;
+using Microsoft.Win32.SafeHandles;
 using SimpleFile.Core;
 using Xunit;
 
@@ -7,6 +9,9 @@ namespace SimpleFile.Tests;
 public sealed partial class BackgroundEngineTests
 {
     private static string WriterEvent(string token, string step) => @"Local\SumaFile.WriterTest." + token + "." + step;
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern bool SetHandleInformation(SafeWaitHandle handle, uint mask, uint flags);
 
     private static ProcessStartInfo WriterStart(string token, string role) => new("dotnet")
     {
@@ -24,22 +29,27 @@ public sealed partial class BackgroundEngineTests
         if (role == "owner")
         {
             using var start = Open("start");
-            using var attached = Open("attached");
             if (!start.WaitOne(15000)) return 3;
             WriterModeGate.ProtectProcess(engine: false);
-            using var writer = new Process { StartInfo = WriterStart(token, "child") };
-            WriterChild.Start(writer);
-            File.WriteAllText(Path.Combine(root, "writer.pid"), writer.Id.ToString());
-            attached.Set();
-            return writer.WaitForExit(30000) ? 4 : 5;
+            // An unrelated inheritable handle must not reach the child.
+            using var decoy = new EventWaitHandle(false, EventResetMode.ManualReset, WriterEvent(token, "decoy"));
+            if (!SetHandleInformation(decoy.SafeWaitHandle, 1, 1)) return 9;
+            var child = WriterStart(token, "child");
+            child.FileName = Environment.ProcessPath!;
+            using var writer = WriterChild.Start(child);
+            return writer.WaitOne(30000) ? 4 : 5;
         }
         if (role != "child") return 6;
 
         // This process never registers itself. Its only gate references
-        // are the two that the launcher transferred before it was killed.
+        // are the two Windows supplied at process creation.
         using var write = Open("write");
         using var wrote = Open("wrote");
         using var finish = Open("finish");
+        // No acknowledgement or registration step from the parent.
+        using var attached = Open("attached");
+        File.WriteAllText(Path.Combine(root, "writer.pid"), Environment.ProcessId.ToString());
+        attached.Set();
         if (!write.WaitOne(15000)) return 7;
         using (var file = File.Open(Path.Combine(root, "after-owner"), FileMode.CreateNew, FileAccess.Write))
             file.WriteByte(42);
@@ -71,6 +81,12 @@ public sealed partial class BackgroundEngineTests
         owner.Kill(entireProcessTree: false);
         await owner.WaitForExitAsync(ct);
 
+        while (EventWaitHandle.TryOpenExisting(WriterEvent(token, "decoy"), out var leaked))
+        {
+            leaked.Dispose();
+            Assert.False(child.HasExited, "Unrelated handles leaked into the child process.");
+            await Task.Delay(10, ct);
+        }
         Assert.Throws<IOException>(WriterModeGate.EnterBackground);
         Assert.Throws<IOException>(WriterModeGate.EnterEngine);
         await ProbeInstallationAsync(3);

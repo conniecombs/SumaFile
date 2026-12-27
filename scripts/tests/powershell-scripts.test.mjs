@@ -150,6 +150,9 @@ const pilotTrx = `
   }
 `;
 
+// Pin the expected counts once for both the TRX reader and the saved report.
+const expectedPilotScenarios = { DesktopSmoke: 21, Journey: 17, Settings: 17 };
+
 test('pilot evidence requires distinct passing rows for every requested suite', { skip: missing }, () => {
   const result = pwsh(['-Command', `
     $ErrorActionPreference = 'Stop'
@@ -161,13 +164,18 @@ test('pilot evidence requires distinct passing rows for every requested suite', 
         $proof.counts.skipped -ne 1) { throw 'Unexpected core suites' }
     $all = @{delta=$true; bridge=$true; desktopSmoke=$true; soak=$true; msi=$true}
     $proof = Get-PilotTestSummary (New-TestTrx $all) $all
-    if ($proof.scenarios.DesktopSmoke -ne 21 -or $proof.scenarios.Journey -ne 17 -or
-        $proof.scenarios.Settings -ne 14) { throw 'Missing requested suites' }
+    $expected = '${JSON.stringify(expectedPilotScenarios)}' | ConvertFrom-Json
+    foreach ($suite in $expected.PSObject.Properties) {
+      if ($proof.scenarios[$suite.Name] -ne $suite.Value) { throw "Missing cases in $($suite.Name)" }
+    }
     foreach ($method in @(
       'ManagedTransactionJourneySignedPreparationSurvivesLostCopyAndConflictClient'
       'ManagedTransactionJourneyFencesSettingsAndWorkspaceBackup'
       'ManagedTransactionJourneyKeepsPausedCopyBeyondRecentHistory'
+      'ManagedTransactionDeltaChecksSegmentBoundariesAndFallback'
       'ManagedTransactionJourneyJ5RepairsBaseBeforeRecoveringActivation'
+      'ManagedTransactionReadsAcrossPublicationButRefusesAHeldJournal'
+      'ManagedTransactionDoesNotReinitializeADamagedJournal'
       'ManagedTransactionSettingsRecoversOnlyTheObservedWorker'
       'ManagedTransactionSettingsPreparesSignedBundlesBeforeRequestingApproval'
       'ManagedTransactionSettingsChecksFreshHeadAndNeverInstallsAnUnverifiedStage'
@@ -317,8 +325,9 @@ test('pilot evidence separates reports and detects a same-size build change', { 
   assert.equal(record.comparisons.length, 2);
   assert.deepEqual(record.bundleFeed.map(row => row.kind), ['full', 'delta', 'delta', 'delta']);
   assert.equal(record.combinedLoad.samples.length, 80);
-  assert.equal(record.scenarios.DesktopSmoke, 21);
-  assert.equal(record.scenarios.Settings, 11);
+  for (const [name, count] of Object.entries(expectedPilotScenarios)) {
+    assert.equal(record.scenarios[name], count, name);
+  }
   assert.equal(record.pilotTests.skipped, 1);
 });
 

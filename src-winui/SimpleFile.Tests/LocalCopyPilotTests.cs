@@ -319,7 +319,8 @@ public sealed partial class LocalCopyPilotTests
     }
 
     private static async Task<int> WithServiceAsync(string profile, Guid id, string? cut,
-        Func<NamedPipeJsonClient, Task> exercise, CancellationToken token, bool shared = false, bool compact = false)
+        Func<NamedPipeJsonClient, Task> exercise, CancellationToken token, bool shared = false, bool compact = false,
+        int? expectedAcks = null)
     {
         var pipe = $"SumaFile.CopyTest.{Guid.NewGuid():N}";
         var start = StartInfo(profile, id, cut, pipe);
@@ -360,6 +361,8 @@ public sealed partial class LocalCopyPilotTests
             Assert.True(process.ExitCode == (crash ? 86 : 0), await stderr);
             var events = (await stdout).Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries);
             if (crash) Assert.Contains($"{id:N} {cut}", events);
+            if (expectedAcks is { } expected)
+                Assert.Equal(expected, events.Count(line => line.EndsWith(" after-ack", StringComparison.Ordinal)));
             return events.Count(line => shared ? line.EndsWith(" after-promotion", StringComparison.Ordinal)
                 : line == $"{id:N} after-promotion");
         }

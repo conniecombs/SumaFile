@@ -43,7 +43,10 @@ public sealed partial class LocalCopyPilotTests
         Assert.Equal(setup.Held, running.Id);
         Assert.True(running.Pause?.Paused);
         await reopened.ControlAsync(running, false, ct);
-        while ((await reopened.RefreshAsync(false, ct)).Copies.Any(row => row.Active)) await Task.Delay(20, ct);
+        // A snapshot may see publication one refresh before replay sees its
+        // terminal event. Wait for the acknowledged projection and its Undo.
+        while (!(await reopened.RefreshAsync(false, ct)).Copies.Any(row => row.Id == setup.Held && row.UndoEligible))
+            await Task.Delay(20, ct);
         Assert.Equal(Hash(f.Input("active.txt")), Hash(f.Output("active.txt")));
         var settled = await peer.Client.GetLocalCopyPageAsync("", 0, 0, 64, ct);
         Assert.Empty(settled.ActiveOperations!);

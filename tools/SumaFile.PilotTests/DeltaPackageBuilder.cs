@@ -12,7 +12,8 @@ internal static class DeltaPackageBuilder
     private sealed record Plan(PilotBundle Bundle, Block[] Blocks);
 
     internal static PilotBundleSet Create(PilotGeneration build, string directory, PilotRelease target,
-        string targetRoot, IReadOnlyList<(PilotRelease Release, string Root)> baselines, ECDsa signer)
+        string targetRoot, IReadOnlyList<(PilotRelease Release, string Root)> baselines, ECDsa signer,
+        bool segmented = false)
     {
         if (baselines.Count > 3 || baselines.Any(b => b.Release.Sequence >= target.Sequence) ||
             baselines.Select(b => b.Release.Digest).Distinct(StringComparer.Ordinal).Count() != baselines.Count)
@@ -22,12 +23,12 @@ internal static class DeltaPackageBuilder
             throw new InvalidDataException("Keep fixture packages outside their release inputs.");
 
         var pin = signer.ExportSubjectPublicKeyInfo();
-        var files = ReadSource(target, targetRoot, pin, out var manifestTarget);
+        var files = ReadSource(target, targetRoot, pin, segmented, out var manifestTarget);
         var full = files.Select(Compress).ToArray();
         var plans = new List<Plan> { BuildPlan("full", null, full) };
         foreach (var (release, root) in baselines)
         {
-            var inputs = ReadSource(release, root, pin, out var source);
+            var inputs = ReadSource(release, root, pin, segmented, out var source);
             if (source.InstallId != manifestTarget.InstallId) throw new InvalidDataException("Different installation.");
             if (manifestTarget.DirectBases is not null && !manifestTarget.Lists(release))
                 throw new InvalidDataException("Unlisted signed baseline.");
@@ -45,16 +46,18 @@ internal static class DeltaPackageBuilder
 
             var whole = BuildPlan("whole", release.Digest, [.. changed]);
             plans.Add(whole);
-            if (patches.Any(b => b.Chunk.Codec == "zstd-dict-v1"))
+            if (patches.Any(b => b.Chunk.Codec is "zstd-dict-v1" or PilotPatchSegments.Codec))
             {
                 var delta = BuildPlan("delta", release.Digest, [.. patches]);
                 if (Cost(delta.Bundle) * 100 <= Cost(whole.Bundle) * 95) plans.Add(delta);
             }
         }
 
-        var manifest = new PilotBundleManifest("sumafile/pilot-bundles/v1", target.Digest,
+        var manifest = new PilotBundleManifest(segmented ? PilotInventory.BundleV2 : PilotInventory.BundleV1, target.Digest,
             plans.Select(p => p.Bundle).ToArray());
         var bytes = JsonSerializer.SerializeToUtf8Bytes(manifest);
+        if (bytes.Length > PilotInventory.MaxBundleIndex || plans.Any(p => p.Bundle.Length > PilotInventory.MaxBundleBody))
+            throw new InvalidDataException("The package exceeds the pilot budget.");
         PilotInventory.CheckDirectory(Path.GetDirectoryName(directory) ?? throw new InvalidDataException());
         Directory.CreateDirectory(directory);
         PilotInventory.CheckDirectory(directory);
@@ -77,7 +80,8 @@ internal static class DeltaPackageBuilder
         return new(bytes, signer.SignData(bytes, HashAlgorithmName.SHA256));
     }
 
-    private static Input[] ReadSource(PilotRelease release, string root, byte[] pin, out PilotInventoryManifest manifest)
+    private static Input[] ReadSource(PilotRelease release, string root, byte[] pin, bool segmented,
+        out PilotInventoryManifest manifest)
     {
         release = release.Snapshot();
         (manifest, var selected) = PilotInventory.VerifyReleaseMetadata(release, pin);
@@ -89,9 +93,11 @@ internal static class DeltaPackageBuilder
         if (!names.SequenceEqual(entries.Select(f => f.Path), StringComparer.Ordinal))
             throw new InvalidDataException("Unexpected files in the fixture source.");
         var result = new List<Input>();
+        if (selected.Sum(file => file.Length) > PilotInventory.MaxBundleOutput)
+            throw new InvalidDataException("Generation exceeds the pilot reconstruction budget.");
         foreach (var entry in entries)
         {
-            if (entry.Length > PilotDeltaWorker.MaxBytes)
+            if (entry.Length > (segmented ? PilotPatchSegments.MaxFile : PilotDeltaWorker.MaxBytes))
                 throw new InvalidDataException("Use ordinary full staging for files outside the bundle budget.");
             using var file = PilotInventory.OpenChecked(root, entry);
             if (!selected.Contains(entry)) continue;
@@ -105,7 +111,8 @@ internal static class DeltaPackageBuilder
     private static Block ChooseBlock(PilotGeneration build, Input? old, Input current, Block whole)
     {
         if (!build.HasDelta || old is null || old.Entry.Component != current.Entry.Component ||
-            !Eligible(old.Bytes.Length, current.Bytes.Length)) return whole;
+            !Eligible(old.Bytes.Length, current.Bytes.Length) &&
+            !PilotPatchSegments.Eligible(old.Bytes.Length, current.Bytes.Length)) return whole;
 
         Block patch;
         try { patch = Encode(build, old, current); }

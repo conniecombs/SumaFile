@@ -1,4 +1,6 @@
 using System.Diagnostics;
+using System.IO.Pipes;
+using System.Text;
 using SimpleFile.Core;
 
 namespace SimpleFile.PluginHost.Backend;
@@ -68,14 +70,7 @@ public sealed class ProcessLauncher : IPluginProcessLauncher
             WorkingDirectory = workingDirectory,
             UseShellExecute = false,
             CreateNoWindow = true,
-            RedirectStandardError = true,
         };
-        if (launchToken is not null)
-        {
-            start.RedirectStandardInput = true;
-            // No byte-order mark: the backend reads the line as the token itself.
-            start.StandardInputEncoding = new System.Text.UTF8Encoding(encoderShouldEmitUTF8Identifier: false);
-        }
 
         foreach (var arg in args)
         {
@@ -98,102 +93,100 @@ public sealed class ProcessLauncher : IPluginProcessLauncher
             start.Environment.Remove(AuthStdinVariable);
         }
 
-        // Created first: a backend that cannot be tied to a job must not start.
+        // Windows creates the backend inside its job. The launch token
+        // travels over a pipe only after successful creation.
+        using var input = new AnonymousPipeServerStream(PipeDirection.Out, HandleInheritability.None);
         var job = CreateJob();
-        Process? process = null;
+        AnonymousPipeServerStream? error = null;
+        WriterChild? process = null;
         try
         {
-            process = new Process { StartInfo = start, EnableRaisingEvents = true };
-            process.ErrorDataReceived += (_, e) =>
-            {
-                if (e.Data is { } line)
-                {
-                    try { onStderrLine(line); } catch { }
-                }
-            };
-            try
-            {
-                WriterChild.Start(process);
-                job.Assign(process);
-            }
-            catch
-            {
-                try { process.Kill(true); } catch { }
-                throw;
-            }
-
-            process.BeginErrorReadLine();
+            error = new(PipeDirection.In, HandleInheritability.None);
+            process = WriterChild.Start(start, job, input.ClientSafePipeHandle, error.ClientSafePipeHandle);
+            input.DisposeLocalCopyOfClientHandle();
+            error.DisposeLocalCopyOfClientHandle();
+            _ = RelayErrorsAsync(error, onStderrLine);
             if (launchToken is not null)
             {
-                try
-                {
-                    process.StandardInput.WriteLine(launchToken);
-                    process.StandardInput.Close();
-                }
-                catch (Exception ex) when (ex is IOException or ObjectDisposedException or InvalidOperationException)
-                {
-                    // The backend is already gone; the connect that follows reports it.
-                }
+                // No byte-order mark. A backend that already exited will
+                // be reported by the following authenticated connection.
+                try { input.Write(Encoding.UTF8.GetBytes(launchToken + "\r\n")); }
+                catch (IOException) { }
             }
-
             return new SystemPluginProcess(process, job);
         }
         catch
         {
-            process?.Dispose();
             job.Dispose();
+            process?.Dispose();
+            error?.Dispose();
             throw;
         }
     }
 
-    /// <summary>
-    /// Kill-on-close only. Unlike the service's job, no breakaway: a backend's children stay in the job and
-    /// die with it, even when SumaFile crashes and never runs <see cref="IPluginProcess.Dispose"/>.
-    /// </summary>
+    private static async Task RelayErrorsAsync(Stream stream, Action<string> onLine)
+    {
+        try
+        {
+            using var reader = new StreamReader(stream);
+            while (await reader.ReadLineAsync().ConfigureAwait(false) is { } line)
+            {
+                try { onLine(line); } catch { }
+            }
+        }
+        catch (Exception e) when (e is IOException or ObjectDisposedException) { }
+    }
+
+    // No breakaway. Backend descendants also die on host failure.
     internal static JobObject CreateJob() => JobObject.CreateKillOnCloseOnly();
 
     private sealed class SystemPluginProcess : IPluginProcess
     {
-        private readonly Process _process;
+        private readonly WriterChild _process;
         private readonly JobObject _job;
+        private readonly CancellationTokenSource _closed = new();
         private int _disposed;
 
-        public SystemPluginProcess(Process process, JobObject job)
+        public SystemPluginProcess(WriterChild process, JobObject job)
         {
             _process = process;
             _job = job;
-            Id = process.Id;
-            process.Exited += (_, _) => Exited?.Invoke(this, EventArgs.Empty);
+            _ = ObserveExitAsync(_closed.Token);
         }
 
-        public int Id { get; }
-
+        public int Id => _process.Id;
         public bool HasExited
         {
             get
             {
                 try { return _process.HasExited; }
-                catch { return true; }
+                catch (ObjectDisposedException) { return true; }
             }
         }
-
         public event EventHandler? Exited;
+
+        private async Task ObserveExitAsync(CancellationToken token)
+        {
+            try
+            {
+                await _process.WaitForExitAsync(token).ConfigureAwait(false);
+                Exited?.Invoke(this, EventArgs.Empty);
+            }
+            catch (OperationCanceledException) when (token.IsCancellationRequested) { }
+        }
 
         public void Kill()
         {
-            try { _process.Kill(true); } catch { }
+            lock (_job) _job.Dispose();
         }
 
         public void Dispose()
         {
-            if (Interlocked.Exchange(ref _disposed, 1) == 1)
-            {
-                return;
-            }
-
+            if (Interlocked.Exchange(ref _disposed, 1) != 0) return;
+            _closed.Cancel();
             Kill();
-            _job.Dispose();
             _process.Dispose();
+            _closed.Dispose();
         }
     }
 }

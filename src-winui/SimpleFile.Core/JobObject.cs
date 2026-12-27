@@ -20,6 +20,9 @@ public sealed class JobObject : IDisposable
     private IntPtr _handle;
     private bool _disposed;
 
+    // Used only by the launch thread before publishing the new process.
+    internal IntPtr HandleForLaunch => !_disposed ? _handle : throw new ObjectDisposedException(nameof(JobObject));
+
     private JobObject(IntPtr handle)
     {
         _handle = handle;

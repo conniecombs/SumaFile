@@ -43,6 +43,10 @@ internal static class LocalCopyReplay
                 after = cursor.Long(0);
         }
 
+        // The terminal event and its ACK can be arbitrarily many pages apart.
+        // Keep only the ACK fields, never the paths or entire pages. A replay
+        // from sequence zero is bounded by the catalog's identity limit.
+        var outstanding = new Dictionary<string, LocalCopyPilot.ReceiptAck>(StringComparer.Ordinal);
         while (after < first.HighWater)
         {
             var page = first;
@@ -61,26 +65,40 @@ internal static class LocalCopyReplay
                 foreach (var change in page.Entries)
                 {
                     RecordChange(db, change);
-                    if (change.Receipt is { } receipt) LocalCopyPilot.Project(db, receipt);
+                    if (change.Receipt is { } receipt)
+                    {
+                        LocalCopyPilot.Project(db, receipt);
+                        outstanding.Add(change.OperationId, new(receipt));
+                    }
+                    else if (change.State == "acknowledged")
+                        outstanding.Remove(change.OperationId);
                 }
+                if (outstanding.Count == 0) SaveCursor(db, page.Epoch, page.NextSequence);
                 transaction.Commit();
             }
-
-            // Keep the cursor behind any outstanding ACK. A crash or lost reply here repeats
-            // the immutable page and its idempotent ACKs, without another history entry.
-            foreach (var change in page.Entries)
-                if (change.Receipt is { } receipt)
-                    await LocalCopyPilot.AcknowledgeAsync(client, receipt, ct).ConfigureAwait(false);
-
-            using var save = db.Prepare("""
-                INSERT INTO copy_replay_cursor VALUES(1,?,?)
-                ON CONFLICT(id) DO UPDATE SET epoch=excluded.epoch, through_sequence=excluded.through_sequence
-                WHERE epoch<>excluded.epoch OR through_sequence<excluded.through_sequence
-                """);
-            save.Bind(1, page.Epoch).Bind(2, page.NextSequence).Run();
             after = page.NextSequence;
         }
+
+        // An ACK already present at this watermark needs no round trip.
+        // Never hold a transaction while waiting on the engine. A lost reply
+        // leaves the cursor behind the earliest outstanding receipt.
+        if (outstanding.Count != 0)
+        {
+            foreach (var ack in outstanding.Values)
+                await ack.SendAsync(client, ct).ConfigureAwait(false);
+            SaveCursor(db, first.Epoch, first.HighWater);
+        }
         return first.HighWater;
+    }
+
+    private static void SaveCursor(LocalDatabase db, string epoch, long through)
+    {
+        using var save = db.Prepare("""
+            INSERT INTO copy_replay_cursor VALUES(1,?,?)
+            ON CONFLICT(id) DO UPDATE SET epoch=excluded.epoch, through_sequence=excluded.through_sequence
+            WHERE epoch<>excluded.epoch OR through_sequence<excluded.through_sequence
+            """);
+        save.Bind(1, epoch).Bind(2, through).Run();
     }
 
     internal static void ValidatePage(LocalCopyPage page, string epoch, long after, long through, int limit)

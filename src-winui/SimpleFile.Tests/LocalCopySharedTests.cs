@@ -171,7 +171,7 @@ public sealed partial class LocalCopyPilotTests
             Assert.Equal(4, firstScan);
             Assert.Equal(6, await LocalCopyReplay.CatchUpAsync(client, f.Profile, pageSize, ct));
             f.CheckHistory(2, 2);
-        }, ct, shared: true);
+        }, ct, shared: true, expectedAcks: 2);
         Assert.Equal(2, count);
         Assert.Equal(Hash(f.Input("a.bin")), Hash(f.Output("a.bin")));
 
@@ -194,7 +194,7 @@ public sealed partial class LocalCopyPilotTests
             Assert.Equal(8, await LocalCopyReplay.CatchUpAsync(client, f.Profile, pageSize, ct));
             Assert.Equal(9, await LocalCopyReplay.CatchUpAsync(client, f.Profile, pageSize, ct));
             f.CheckHistory(3, 2);
-        }, ct, shared: true);
+        }, ct, shared: true, expectedAcks: 1);
         Assert.Equal(0, count);
         Assert.Equal(Hash(f.Input("a.bin")), Hash(f.Output("a.bin")));
         Directory.Delete(f.Root, recursive: true);

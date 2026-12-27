@@ -56,12 +56,14 @@ public sealed partial class MainWindow
                 PrimaryTabHost.Children.Count != 0 || SecondaryTabHost.Children.Count != 0 ||
                 PrimaryToolbarPanel.Visibility != Visibility.Collapsed || StatusCenterButton.Visibility != Visibility.Collapsed)
                 throw new IOException("An ordinary writer or unreviewed command surface was attached.");
-            async Task RejectAsync(Func<Task> execute)
+            async Task RejectAsync(Func<Task> execute, string expected = EngineCommandUnavailable)
             {
                 StatusText.Text = "";
                 await execute();
-                if (StatusText.Text != EngineCommandUnavailable || _commandDispatcher is not null)
+                if (_commandDispatcher is not null)
                     throw new IOException("A restricted action reached the ordinary command dispatcher.");
+                if (StatusText.Text != expected)
+                    throw new IOException($"Expected a restricted command refusal. Actual status was '{StatusText.Text}'.");
                 denials++;
             }
             foreach (var id in new[] { "sync-folders", "workflows", "workflow:probe", "plugin-marketplace",
@@ -70,8 +72,9 @@ public sealed partial class MainWindow
                 await RejectAsync(() => RunAppCommandAsync(id));
             await RejectAsync(() => RunContextCommandAsync("ctx-paste-as-file", engine.Output));
             await RejectAsync(() => RunKeyboardShortcutAsync("file.delete.permanent"));
-            await RejectAsync(() => NavigateEngineFolderAsync(PaneId.Primary, engine.Output));
-            await RejectAsync(() => NavigateEngineFolderAsync(PaneId.Secondary, Path.Combine(engine.Output, "..")));
+            await RejectAsync(() => NavigateEngineFolderAsync(PaneId.Primary, engine.Output), ExplorerFolderSession.OutsideFolder);
+            await RejectAsync(() => NavigateEngineFolderAsync(PaneId.Secondary, Path.Combine(engine.Output, "..")),
+                ExplorerFolderSession.OutsideFolder);
             if (workspace.Primary.Path != engine.Input || workspace.Secondary.Path != engine.Output)
                 throw new IOException("Explorer left the staged roots.");
 
@@ -189,7 +192,7 @@ public sealed partial class MainWindow
                         sources.Any(path => !File.Exists(path) || File.Exists(Target(path)))))
                         throw new IOException("Move submitted without current consent.");
                 }
-                var summary = cancelSecond ? "1 moved, 1 cancelled, 0 failed" :
+                var summary = cancelSecond ? "1 moved, 0 skipped, 1 cancelled, 0 failed or unconfirmed" :
                     expected == 1 ? "Moved explorer-smoke.bin" : "Moved 2 files";
                 var panesCurrent = moveFolder
                     ? workspace.Primary.Entries.Any(entry => entry.Path == input) &&

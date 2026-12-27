@@ -79,11 +79,6 @@ struct SelectedSetup<'a> {
     folder: &'a Path,
 }
 
-// A registration error can occur after Setup has taken ownership of its file.
-struct StartedSetup {
-    registration: Result<(), String>,
-}
-
 impl VerifiedInstaller {
     fn discard(self) {
         drop(self.pin);
@@ -95,7 +90,7 @@ impl VerifiedInstaller {
         selected: SelectedSetup<'_>,
         refresh: impl FnOnce() -> Result<LatestManifest, String>,
         owner: impl FnOnce() -> Option<PathBuf>,
-        launch: impl FnOnce(&Path, &Path) -> Result<StartedSetup, String>,
+        launch: impl FnOnce(&Path, &Path) -> Result<(), String>,
     ) -> Result<(), String> {
         let result = verify_installer_version(&self.path, selected.version).and_then(|()| {
             // A withdrawal during a long transfer must still prevent launch.
@@ -108,7 +103,7 @@ impl VerifiedInstaller {
         if result.is_err() {
             self.discard();
         }
-        result?.registration
+        result
     }
 }
 
@@ -581,24 +576,12 @@ fn installer_version(_path: &Path) -> Result<[u64; 3], String> {
 }
 
 #[cfg(windows)]
-fn launch_installer(path: &Path, folder: &Path) -> Result<StartedSetup, String> {
-    use std::os::windows::process::CommandExt;
-    // Use the running folder after rechecking its registration.
-    // `/D=` must be the last argument and must not be quoted,
-    // spaces in the path included: the setup takes the rest of the line.
-    crate::writer_child::spawn_installer(
-        std::process::Command::new(path)
-            .arg("/S")
-            .arg("/SumaFileUpdate")
-            .raw_arg(format!("/D={}", folder.display())),
-    )
-    .map(|launch| StartedSetup {
-        registration: launch.registration,
-    })
+fn launch_installer(path: &Path, folder: &Path) -> Result<(), String> {
+    crate::writer_child::spawn_installer(path, folder)
 }
 
 #[cfg(not(windows))]
-fn launch_installer(_path: &Path, _folder: &Path) -> Result<StartedSetup, String> {
+fn launch_installer(_path: &Path, _folder: &Path) -> Result<(), String> {
     Err("Automatic update installation is only supported on Windows.".to_string())
 }
 

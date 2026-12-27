@@ -21,7 +21,8 @@ public sealed partial class MainWindow
         };
         window.Closed += (_, _) =>
         {
-            window.ReleaseEngineFolders();
+            window.EngineBrowserClosed = true;
+            window._engineFolders?.Dispose();
             engine.Dispose();
         };
         return window;
@@ -32,20 +33,14 @@ public sealed partial class MainWindow
         QueueEngineCopiesAsync(workspace, destination,
             review => engine.EnqueueAsync(manager, sources, destination, move, fresh, chosen, review, CaptureEngineReview(workspace)));
 
-    // A pane can be refreshed or navigate away and back while preflight or
-    // a review dialog is pending. Comparing just its path misses both cases.
     private Func<bool> CaptureEngineReview(ExplorerWorkspace workspace)
     {
-        static (string, int, int) Stamp(ExplorerPane pane) => (pane.Path, pane.NavigationToken, pane.ContentVersion);
-        var from = Stamp(workspace.Primary);
-        var to = Stamp(workspace.Secondary);
-        var active = workspace.ActivePane;
+        var current = _engineFolders?.CaptureReview();
         var manager = _transfer;
         var clipboard = workspace.Clipboard.Stamp;
-        var selection = active == PaneId.Primary ? ActiveSelectedRows.Select(row => row.Path).ToArray() : null;
-        return () => !_engineBrowserClosed && ReferenceEquals(workspace, _workspace) &&
-            ReferenceEquals(manager, _transfer) && EngineFoldersReady(workspace) && workspace.ActivePane == active &&
-            Stamp(workspace.Primary) == from && Stamp(workspace.Secondary) == to &&
+        var selection = workspace.ActivePane == PaneId.Primary ? ActiveSelectedRows.Select(row => row.Path).ToArray() : null;
+        return () => ReferenceEquals(workspace, _workspace) && ReferenceEquals(manager, _transfer)
+            && current?.Invoke() == true &&
             (selection is null ? workspace.Clipboard.Stamp == clipboard :
                 selection.SequenceEqual(ActiveSelectedRows.Select(row => row.Path), StringComparer.Ordinal));
     }
@@ -73,7 +68,7 @@ public sealed partial class MainWindow
     private EngineFolderRequest ReviewFolders(ExplorerWorkspace workspace, bool move) =>
         new(plan => EngineFolderDialog.ConfirmTreeAsync(Content.XamlRoot, plan, move), new Progress<int>(count =>
         {
-            if (!_engineBrowserClosed && ReferenceEquals(workspace, _workspace))
+            if (!EngineBrowserClosed && ReferenceEquals(workspace, _workspace))
                 SetStatusText($"Created {count} matching folders…");
         }));
 
@@ -85,7 +80,7 @@ public sealed partial class MainWindow
         var parent = workspace.Secondary.Path;
         var receipt = await engine.CreateFolderAsync(rows[0].Path, parent,
             review => EngineFolderDialog.ConfirmAsync(Content.XamlRoot, review), current);
-        if (_engineBrowserClosed || !ReferenceEquals(workspace, _workspace)) return;
+        if (EngineBrowserClosed || !ReferenceEquals(workspace, _workspace)) return;
         if (receipt is null) { SetStatusText("Folder creation cancelled."); return; }
         await workspace.RefreshAffectedPanesAsync([parent], CancellationToken.None);
         SetStatusText(receipt.Status == "completed" ? $"Created {receipt.Destination}."
@@ -110,7 +105,7 @@ public sealed partial class MainWindow
         EngineFolderRequest? folders = null;
         if (engine.Browser is not null) folders = ReviewFolders(workspace, move: false);
         else if (!await EngineFolderDialog.ConfirmFilesAsync(Content.XamlRoot, engine, source, target)) return;
-        if (_engineBrowserClosed) return;
+        if (EngineBrowserClosed) return;
         if (!stillCurrent() || !CanCopyEngineSelection(workspace, ActiveSelectedRows, folderContents: true))
         {
             SetStatusText("The selection or destination changed. Select the folder again.");
@@ -145,7 +140,7 @@ public sealed partial class MainWindow
                 return accepted;
             });
         }
-        catch (Exception) when (_engineBrowserClosed) { return TransferRunStatus.NoOp; }
+        catch (Exception) when (EngineBrowserClosed) { return TransferRunStatus.NoOp; }
         catch (Exception error) when (error is InvalidOperationException or IOException or InvalidDataException or UnauthorizedAccessException)
         {
             ShowMessage(move ? "Engine move" : "Engine copy", $"No files queued. {error.Message}", InfoBarSeverity.Warning);
@@ -154,10 +149,10 @@ public sealed partial class MainWindow
 
         finally
         {
-            if (folders is { Created: > 0 } && !_engineBrowserClosed && ReferenceEquals(_workspace, workspace))
+            if (folders is { Created: > 0 } && !EngineBrowserClosed && ReferenceEquals(_workspace, workspace))
                 await workspace.RefreshAffectedPanesAsync([destination], CancellationToken.None);
         }
-        if (_engineBrowserClosed) return TransferRunStatus.NoOp;
+        if (EngineBrowserClosed) return TransferRunStatus.NoOp;
         if (rows.Length == 0 && folders is { Created: > 0 })
         {
             SetStatusText($"Created {folders.Created} matching folders.");
@@ -175,7 +170,7 @@ public sealed partial class MainWindow
 #endif
             ShowTransferProgressWindow(activate: false);
         var outcomes = await Task.WhenAll(rows.Select(row => row.CompletionTask));
-        if (_engineBrowserClosed || rows.Any(row => row.EndedByReset) || !ReferenceEquals(_workspace, workspace))
+        if (EngineBrowserClosed || rows.Any(row => row.EndedByReset) || !ReferenceEquals(_workspace, workspace))
             return TransferRunStatus.NoOp;
         var result = EngineTransferResult.Summarize(outcomes, rows[0].Sources[0], move, replace);
         if (result.AnyCompleted || move || replace)

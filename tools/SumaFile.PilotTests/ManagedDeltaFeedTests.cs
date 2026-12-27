@@ -9,9 +9,9 @@ public sealed partial class LocalCopyPilotTests
     private sealed partial class ManagedSetup
     {
         internal async Task<FeedHandler> EnrollBundlesAsync(int from = 4, bool unchanged = false,
-            bool includeData = true, bool directWindow = true)
+            bool includeData = true, bool directWindow = true, (int Basis, int Target)? largePair = null)
         {
-            PreparePackages(from, unchanged, includeData, directWindow);
+            PreparePackages(from, unchanged, includeData, directWindow, largePair);
             await EnrollProfilesAsync(1);
             var handler = new FeedHandler(Source(5), _key,
                 JsonSerializer.Deserialize<PilotInventoryManifest>(Candidate.Manifest)!);

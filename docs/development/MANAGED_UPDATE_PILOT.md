@@ -148,6 +148,43 @@ component set contributes to the generation digest. Both source and staged
 files are bounded, checked for aliases, hashed and pinned. The staging
 directory is published by same-volume rename.
 
+### Review from the staged desktop
+
+The [Settings coordinator](../../tools/SumaFile.PilotSettings/PilotSettingsSession.cs)
+ships only in the disposable desktop built with `SumaFilePilotDesktop=true`.
+The desktop smoke uses `--copy-pilot --update-settings` and binds
+`SUMAFILE_PILOT_UPDATE_ROOT` to a fresh `sf-managed-*/pilot-install`
+directly under the test temp directory. The supervisor, publisher key,
+registered installation, runtime and selected generation must match.
+There is no ordinary Settings command that accepts this test root.
+
+The tests give the window one of two sources in the parent directory.
+
+- `settings-offer.json` describes a signed generation already staged for
+  the test. Settings verifies it before offering consent.
+- `settings-feed` contains signed manifest and bundle metadata and objects
+  named by digest. The [offline handler](../../tools/SumaFile.PilotSupervisor/PilotOfflineFeed.cs)
+  reads only the expected plain files. It opens no socket. Preparation
+  holds `preparation.lock` and can continue when the window closes. A new
+  window reads the durable selection and a protected `settings-ready.bin`
+  report. That report can inform a review but cannot authorize activation.
+  The supervisor checks the feed again before closing admission. A hold,
+  changed selection, stale review or damaged bytes prevent activation.
+
+Review expires after one minute. Preparation and review leave admission
+open. Only approval starts the trial handoff. During drain the window can
+resume or cancel only an operation on the recorded participant list. A
+reopened window can request recovery of the observed transaction when
+the owner is gone. The supervisor rechecks that transaction under the
+selection lock. The desktop never kills an owner to get the lock.
+
+The [checkpoint reader](../../src-winui/SimpleFile.Core/PilotSettingsCheckpoint.cs)
+opens the original settings database read-only after checking for sidecars.
+It verifies shortcut bindings and supported command layout versions. The
+workspace backup is included in the measured state. A newer layout,
+unexpected journal or changed checkpoint defers the trial. Restricted
+transfer workers keep adaptive copy tuning out of desktop metadata.
+
 ### Stage a signed feed offer
 
 [StageFeedAsync](../../src-winui/SimpleFile.Core/PilotInventory.Feed.cs)
@@ -335,7 +372,7 @@ separate comparisons on verified distribution binaries.
   targets one final signed inventory directly. Unchanged files are omitted
   and newly selected files travel whole. Removed files are absent from the
   new generation. No operation can delete a file from an old generation.
-* The experimental policy considers files of 128 KiB through 8 MiB. A patch
+* The original bundle policy considers files of 128 KiB through 8 MiB. A patch
   must save at least 20% including entry metadata and reconstruct the exact
   target. The planner prefers simpler packages when total savings fall below
   5%. These thresholds remain provisional. Use ordinary staging outside
@@ -359,6 +396,30 @@ separate comparisons on verified distribution binaries.
   uncertain worker exit stop publication. An already staged selection
   still requires complete verification.
 
+### Large components in the signed pilot
+
+Bundle format `sumafile/pilot-bundles/v2` enables a separate opt-in for
+large components. The [packager](../../tools/SumaFile.PilotTests/DeltaBlocks.cs)
+can select `zstd-blocks-v1` when both the signed base and target are
+larger than 8 MiB and at most 32 MiB. The first format keeps its original
+limits. The version of the signed offer is independent of the bundle format.
+
+[The decoder](../../src-winui/SimpleFile.Core/PilotPatchSegments.cs)
+derives the ranges from the target size. A four-byte little-endian
+length precedes each encoded 1 MiB range, including a shorter last range.
+The decoder checks all lengths and rejects trailing bytes before calling
+a worker. A range with at least 128 KiB on both sides uses the matching
+base range as a dictionary. Remaining short or newly added ranges use
+complete Brotli replacements. The parent hashes the entire base, including
+any suffix removed by the update, and checks the reconstructed target.
+It allows 30 seconds across the file and checks cancellation between
+ranges. Each worker still handles one bounded frame.
+
+Both formats allow at most five entries, 40 MiB total decoded output and
+40 MiB plus 320 KiB encoded. These are trial packages. Reconstructing
+individual files in a distribution measurement does not qualify an
+entire release for delivery through this path.
+
 ### Signed bundles on the pilot feed
 
 Call `StageBundleFeedAsync` to opt into the [bundle route](../../src-winui/SimpleFile.Core/PilotInventory.FeedBundles.cs).
@@ -373,8 +434,9 @@ Only a listed, intact version 2 baseline relationship permits reuse.
 A version 1 offer, damaged predecessor or unlisted base requires the
 signed full representation. An unchanged file set needs no body.
 The planner includes both offer reads and the index in the cost estimate.
-One lane holds at most one compressed body of five entries, each bounded
-by 8 MiB plus 64 KiB. Local and feed delivery share the planner, decoder
+One lane holds at most one compressed body under the
+[bundle limits](#large-components-in-the-signed-pilot).
+Local and feed delivery share the planner, decoder
 and private staging checks. Each retry starts with a fresh directory.
 
 Missing or damaged bodies allow the next authenticated representation.
@@ -414,11 +476,11 @@ and recomputes the combined-load summaries when `-Soak` is selected.
 
 | Journey | What the local fixtures exercise | Additional release evidence |
 | --- | --- | --- |
-| [J1](../../tools/SumaFile.PilotTests/ManagedJourneyTests.cs) | Lose a submitting client during signed preparation, reconnect, reject a stale conflict choice, drain and replay once. | Repeat through the installed UI with an actual process loss. |
-| [J2](../../tools/SumaFile.PilotTests/ManagedJourneyTests.cs) | Defer unfinished work, preserve unread receipts, workspace and Undo across failed trial, then refuse rollback after a simulated catalog upgrade. | Exercise supported migrations with real older readers and new writes. |
+| [J1](../../tools/SumaFile.PilotTests/ManagedSettingsDesktopTests.cs) | Lose the staged Settings process during signed preparation, complete an independent copy, reject stale conflict consent, reopen and approve. Verify one receipt and Undo. | Repeat through an installed UI with a release feed. |
+| [J2](../../tools/SumaFile.PilotTests/ManagedJourneyTests.cs) | Defer unfinished work, preserve unread receipts, workspace and Undo across failed trial, then refuse rollback after a simulated catalog upgrade. Check command settings and backup compatibility without writing through a live WAL. | Exercise supported migrations with real older readers and new writes. |
 | [J3](../../tools/SumaFile.PilotTests/ManagedSharedJourneyTests.cs) | Model an unconfirmed publication locally, lose the worker and block a rival service, overlapping write and maintenance. | Use two installed owners, an authorized remote provider and actual removal. |
-| [J4](../../tools/SumaFile.PilotTests/ManagedDesktopJourneyTests.cs) | Recover pinned tabs in both panes, refuse commands during maintenance and safe mode, and reject a stale Undo after upgrade. | Check remote context, remaps and all installed UI entry points. |
-| [J5](../../tools/SumaFile.PilotTests/ManagedDeltaJourneyTests.cs) | Damage a required or optional file, require independent predecessor repair and inject coordinator loss at six durable activation phases. | Repeat with real release generations and abrupt process exits. |
+| [J4](../../tools/SumaFile.PilotTests/ManagedDesktopJourneyTests.cs) | Recover pinned tabs and a paused transfer beyond recent history, refuse commands during maintenance and safe mode, and reject a stale Undo. Check [remaps and plugin pins](../../tools/SumaFile.PilotTests/ManagedCommandJourneyTests.cs) with a simulated plugin. | Check live remote context, real plugins and all installed UI entry points. |
+| [J5](../../tools/SumaFile.PilotTests/ManagedDeltaJourneyTests.cs) | Damage a required or optional file, require independent predecessor repair, exit the worker at six durable activation phases and recover through Settings. | Repeat with release generations and isolated power interruption. |
 | [J6](../../tools/SumaFile.PilotTests/ManagedBridgeJourneyTests.cs) | Run both legacy bridge fixtures with a live copy, contention, failed trial, manual repair, upgrade and absent root. Requires `-Bridge`. | Run installed migration, repair and uninstall in disposable Windows snapshots. |
 
 Two test-key corpora exercise a rebuilt apphost and a small change in
@@ -724,7 +786,7 @@ successful test and a matching second scan. Each predecessor must exercise
 at least one patch. Missing workers, decode errors and changed inputs
 invalidate the run. No installer or application from the inputs runs.
 
-For files within the worker budget, the test verifies each Brotli
+For files within the measurement budget, the test verifies each Brotli
 replacement and decodes every eligible Zstandard patch, including patches
 rejected on cost. Each entry cost includes its body and serialized pilot
 metadata. Empty files and files above 8 MiB use raw bytes. `wholeCost`
@@ -733,9 +795,33 @@ per-file threshold. To model a plugin selection, sum the rows owned by
 the host and selected features in the [compiled file map](HISTORICAL_UPGRADES.md#inspect-compiled-msi-features).
 Check the selected paths and raw bytes against the direct inventories.
 
+Repeat with `-Segmented` in a separate output directory to measure the
+[large-component policy](#large-components-in-the-signed-pilot).
+In this mode only empty files and files above 32 MiB use raw bytes.
+Each measured patch includes the length prefixes, cumulative decoder CPU,
+maximum worker peak working set and count of decoder invocations. The
+reader derives the expected count from both file lengths. Compare each
+mode to its own whole-file cost, since the compression limit changes.
+
 These totals omit bundle and feed overhead. They do not establish signed
 download size or authorize a delta. The five-entry bundle limit and 5%
 whole-package savings policy remain in force for the signed pilot.
+
+Use the [report reader](../../scripts/summarize-updater-measurements.mjs)
+to recompute the costs and verify the two inventory scans. For the
+installed layout, optionally supply the independent selection report
+and compiled MSI maps in the same oldest-to-candidate order. The reader
+checks file ownership and costs for every supported plugin combination.
+
+```powershell
+node scripts/summarize-updater-measurements.mjs $measurementDirectory
+node scripts/summarize-updater-measurements.mjs $measurementDirectory `
+    --selections $selectionReport $oldestMap $middleMap $newestMap $candidateMap
+```
+
+Keep the inputs together. The reader compares recorded measurements,
+without executing or reopening any distribution binaries. A successful
+summary still carries `releaseQualified: false`.
 
 ## Limits before release
 

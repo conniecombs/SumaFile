@@ -254,12 +254,14 @@ fn recovery_retains_an_unresolved_destination_and_respects_a_pinned_watermark() 
         assert_eq!(review.status, "needsReview");
         let first = reopened.page("session", request(0, 0, 1)).unwrap();
         assert_eq!(first.high_water, 2);
+        assert_eq!(first.active_operations, Some(vec![]));
         assert!(first.has_more);
         job.acknowledge(&ack(&review)).unwrap();
         let last = reopened
             .page("session", request(first.next_sequence, first.high_water, 1))
             .unwrap();
         assert!(!last.has_more);
+        assert!(last.active_operations.is_none());
         assert_eq!(last.next_sequence, 2);
         assert_eq!(last.entries[0].receipt, Some(review));
         assert!(reopened.page("other-session", request(2, 0, 1)).is_err());
@@ -465,6 +467,10 @@ fn unresolved_capacity_rejects_new_work_without_eviction_and_still_allows_settle
         let page = shared.page("session", request(0, 0, 64)).unwrap();
         assert_eq!(page.high_water, 64);
         assert_eq!(page.entries[0].operation_id, FIRST);
+        let active = page.active_operations.unwrap();
+        assert_eq!(active.len(), 64);
+        assert_eq!(active[0], format!("{:032x}", 63));
+        assert_eq!(active[63], FIRST);
         let receipt = first.finish("failed", "destinationExists", None).unwrap();
         first.acknowledge(&ack(&receipt)).unwrap();
         let available = shared.control("session", None).unwrap();

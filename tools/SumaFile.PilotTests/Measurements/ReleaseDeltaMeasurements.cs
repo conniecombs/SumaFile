@@ -8,16 +8,16 @@ using static SimpleFile.Tests.DeltaBlocks;
 
 namespace SimpleFile.Tests;
 
-// Opt-in file measurements only. No installation, signing, bundle creation or
-// launch of any executable from the four distribution trees.
+// Opt-in measurements. Only the optional reconstruction uses an ephemeral
+// fixture signer. No executable from the four distributions is launched.
 public sealed class ReleaseDeltaMeasurements
 {
-    private sealed record Entry(string Path, long Bytes, string Sha256);
-    private sealed record Tree(string Sha256, Entry[] Files);
-    private sealed record Comparison(Tree Baseline, long WholeFile);
-    private sealed record Inventories(int Format, Tree Candidate, Comparison[] Direct);
+    internal sealed record Entry(string Path, long Bytes, string Sha256);
+    internal sealed record Tree(string Sha256, Entry[] Files);
+    internal sealed record Comparison(Tree Baseline, long WholeFile);
+    internal sealed record Inventories(int Format, Tree Candidate, Comparison[] Direct);
     private sealed record FileCost(string Path, long Bytes, long WholeCost, long? PatchCost,
-        string Choice, double? DecodeMs = null, PilotWorkerUsage? Worker = null)
+        string Choice, double? DecodeMs = null, PilotWorkerUsage? Worker = null, int DecoderRuns = 0)
     {
         public long SelectedCost => Choice == "delta" ? PatchCost!.Value : WholeCost;
     }
@@ -40,36 +40,61 @@ public sealed class ReleaseDeltaMeasurements
         var report = JsonSerializer.Deserialize<Inventories>(source, Json)!;
         Assert.Equal(2, report.Format);
         Assert.Equal(3, report.Direct.Length);
-        var result = Compare(build, roots, report.Direct, report.Candidate);
+        var segmented = Required("SUMAFILE_DELTA_SEGMENTED") switch
+        {
+            "0" => false, "1" => true, _ => throw new InvalidDataException("Unexpected measurement mode."),
+        };
+        using var archive = Required("SUMAFILE_DELTA_RECONSTRUCT") switch
+        {
+            "0" => null,
+            "1" => new DistributionArchive(run, report),
+            _ => throw new InvalidDataException("Unexpected reconstruction mode."),
+        };
+        var result = Compare(build, roots, report.Direct, report.Candidate, segmented, archive);
+        if (archive is not null)
+        {
+            var digest = PilotInventory.Fingerprint(source);
+            var key = archive.Seal(digest);
+            DistributionReplay.Restore(run, build, roots, report, digest, key);
+        }
         using var output = new FileStream(Path.Combine(run, "measurements.pending"), FileMode.CreateNew);
         JsonSerializer.Serialize(output, result, Json);
     }
 
-    private static object Compare(PilotGeneration build, string[] roots, Comparison[] direct, Tree candidate)
+    private static object Compare(PilotGeneration build, string[] roots, Comparison[] direct, Tree candidate,
+        bool segmented, DistributionArchive? archive)
     {
+        var max = segmented ? PilotPatchSegments.MaxFile : PilotDeltaWorker.MaxBytes;
         var old = direct.Select(row => row.Baseline.Files.ToDictionary(f => f.Path, StringComparer.Ordinal)).ToArray();
         var rows = direct.Select(_ => new List<FileCost>()).ToArray();
         var full = new List<FileCost>();
         foreach (var entry in candidate.Files)
         {
-            // A large file would use ordinary delivery, never a larger worker.
-            var current = entry.Bytes is > 0 and <= PilotDeltaWorker.MaxBytes ? Read(roots[3], entry) : null;
+            var current = entry.Bytes > 0 && entry.Bytes <= max ? Read(roots[3], entry) : null;
             var whole = current is null ? null : CheckedWhole(current);
             var cost = new FileCost(entry.Path, entry.Bytes, whole?.Cost ?? entry.Bytes, null, whole is null ? "raw" : "whole");
             full.Add(cost);
+            if (archive is not null)
+            {
+                whole ??= DistributionArchive.Raw(Read(roots[3], entry));
+                archive.AddFull(whole);
+            }
             for (var i = 0; i < old.Length; i++)
             {
                 old[i].TryGetValue(entry.Path, out var prior);
                 if (entry == prior) continue;
-                rows[i].Add(prior is not null && Eligible(prior.Bytes, entry.Bytes)
-                    ? Measure(build, Read(roots[i], prior), current!, whole!, cost) : cost);
+                Block? selected = null;
+                rows[i].Add(prior is not null && (Eligible(prior.Bytes, entry.Bytes) ||
+                    segmented && PilotPatchSegments.Eligible(prior.Bytes, entry.Bytes))
+                    ? Measure(build, Read(roots[i], prior), current!, whole!, cost, out selected) : cost);
+                archive?.AddChanged(i, whole!, selected ?? whole!);
             }
         }
         return new
         {
-            format = 1, releaseQualified = false, generation = build.Digest,
+            format = segmented ? 2 : 1, releaseQualified = false, generation = build.Digest,
             unit = "file body plus pilot entry bytes, raw bytes outside limits",
-            candidate.Sha256, fullCost = full.Sum(f => f.WholeCost), full,
+            candidate.Sha256, fullCost = full.Sum(f => f.WholeCost), full, reconstructed = archive is not null,
             direct = rows.Select((files, i) =>
             {
                 Assert.Equal(direct[i].WholeFile, files.Sum(f => f.Bytes));
@@ -86,19 +111,24 @@ public sealed class ReleaseDeltaMeasurements
         };
     }
 
-    private static FileCost Measure(PilotGeneration build, Input prior, Input current, Block whole, FileCost cost)
+    private static FileCost Measure(PilotGeneration build, Input prior, Input current, Block whole, FileCost cost,
+        out Block selected)
     {
         // A failed worker must not masquerade as a patch rejected on price.
         var patch = Encode(build, prior, current);
         var watch = Stopwatch.StartNew();
-        PilotWorkerUsage? usage = null;
-        VerifyPatch(build, prior, current, patch, measured => usage = measured);
+        var runs = new List<PilotWorkerUsage>();
+        VerifyPatch(build, prior, current, patch, runs.Add);
         watch.Stop();
-        Assert.NotNull(usage);
+        Assert.NotEmpty(runs);
+        Assert.All(runs, run => Assert.True(run.PeakWorkingSetBytes > 0));
+        var prefer = PreferPatch(whole, patch);
+        selected = prefer ? patch : whole;
         return cost with
         {
-            PatchCost = patch.Cost, Choice = PreferPatch(whole, patch) ? "delta" : "whole",
-            DecodeMs = watch.Elapsed.TotalMilliseconds, Worker = usage
+            PatchCost = patch.Cost, Choice = prefer ? "delta" : "whole",
+            DecodeMs = watch.Elapsed.TotalMilliseconds, DecoderRuns = runs.Count,
+            Worker = new(runs.Sum(run => run.CpuMs), runs.Max(run => run.PeakWorkingSetBytes))
         };
     }
 
@@ -113,9 +143,9 @@ public sealed class ReleaseDeltaMeasurements
         return block;
     }
 
-    private static Input Read(string root, Entry item)
+    internal static Input Read(string root, Entry item)
     {
-        if (item.Path.Split('/').Any(part => part is "" or "." or ".." || part.IndexOfAny(['\\', ':']) >= 0))
+        if (item.Path.Split('/').Any(part => !AdvancedRename.IsValidFileName(part)))
             throw new InvalidDataException("Invalid relative inventory path.");
         var entry = new PilotInventoryEntry("file", item.Path.Replace('/', '\\'), item.Bytes, item.Sha256);
         PilotInventory.CheckDirectory(Path.GetDirectoryName(Path.Combine(root, entry.Path))!);
