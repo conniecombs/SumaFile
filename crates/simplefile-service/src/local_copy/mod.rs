@@ -90,6 +90,8 @@ pub(crate) struct LocalCopyPage {
     next_sequence: i64,
     has_more: bool,
     entries: Vec<LocalCopyChange>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    active_operations: Option<Vec<String>>,
 }
 
 #[derive(Deserialize)]
@@ -287,6 +289,7 @@ fn register(
     stop: Option<String>,
     stop_id: Option<String>,
 ) -> Result<(), String> {
+    simplefile_core::settings_store::disable_desktop_metadata();
     let pass = crate::progress::generate_transfer_operation_id();
     let started = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -561,9 +564,14 @@ fn run_copy(
     }
     let id = &request.operation_id;
     let existing = job.keep_both().then(|| job.existing_path()).transpose()?;
-    let verified = job
-        .verified_move()
-        .then(|| verified_move::Paths::new(&fixture.profile, id, Path::new(&request.destination)));
+    let verified = job.verified_move().then(|| {
+        verified_move::Paths::new(
+            &fixture.profile,
+            id,
+            Path::new(&request.source),
+            Path::new(&request.destination),
+        )
+    });
     let mut reads = Vec::new();
     if verified.is_none() {
         reads.push(Path::new(&request.source));
@@ -736,9 +744,13 @@ mod tests {
             "../../../../ipc/schema/v1/goldens/local-copy-admission.json"
         ))
         .unwrap();
-        for key in ["first", "last", "empty"] {
+        for key in ["active", "first", "last", "empty"] {
             let expected = &pages[key]["result"];
             let page: LocalCopyPage = serde_json::from_value(expected.clone()).unwrap();
+            assert_eq!(
+                page.active_operations.is_some(),
+                matches!(key, "first" | "active")
+            );
             assert_eq!(serde_json::to_value(page).unwrap(), *expected);
         }
         for key in ["open", "freezing", "drained", "catalogFull", "pendingFull"] {

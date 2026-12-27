@@ -10,6 +10,25 @@
       "limit": 2
     }
   },
+  "active": {
+    "jsonrpc": "2.0",
+    "id": 1,
+    "result": {
+      "epoch": "fixture-session-a",
+      "highWater": 1,
+      "nextSequence": 1,
+      "hasMore": false,
+      "entries": [
+        {
+          "sequence": 1,
+          "operationId": "c1361d246222446899a03208b65ade76",
+          "state": "accepted",
+          "receipt": null
+        }
+      ],
+      "activeOperations": ["c1361d246222446899a03208b65ade76"]
+    }
+  },
   "first": {
     "jsonrpc": "2.0",
     "id": 1,
@@ -18,6 +37,7 @@
       "highWater": 3,
       "nextSequence": 2,
       "hasMore": true,
+      "activeOperations": [],
       "entries": [
         {
           "sequence": 1,

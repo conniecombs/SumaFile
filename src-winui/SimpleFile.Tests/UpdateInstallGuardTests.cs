@@ -58,10 +58,11 @@ public sealed class UpdateInstallGuardTests
     }
 
     [Fact]
-    public void NothingIsAskedWhenNoTransferIsRunningOrWaiting()
+    public void OnlyKnownIdleCountsPermitAnUpdate()
     {
-        Assert.Null(UpdateInstallGuard.ConfirmText(0, 0));
-        Assert.Null(UpdateInstallGuard.ConfirmText(-1, 0));
+        Assert.Null(UpdateInstallGuard.TransferBlock(0, 0));
+        Assert.NotNull(UpdateInstallGuard.TransferBlock(-1, 0));
+        Assert.NotNull(UpdateInstallGuard.TransferBlock(0, -1));
     }
 
     [Theory]
@@ -70,13 +71,90 @@ public sealed class UpdateInstallGuardTests
     [InlineData(0, 1, "1 transfer is waiting. ")]
     [InlineData(0, 4, "4 transfers are waiting. ")]
     [InlineData(2, 1, "2 transfers are running and 1 is waiting. ")]
-    public void TheQuestionCountsRunningAndWaitingTransfers(int active, int queued, string start)
+    public void BlockCountsRunningAndWaitingTransfers(int active, int queued, string start)
     {
-        var text = UpdateInstallGuard.ConfirmText(active, queued);
+        var text = UpdateInstallGuard.TransferBlock(active, queued);
 
         Assert.NotNull(text);
         Assert.StartsWith(start, text);
-        Assert.Contains("closes SumaFile and stops them", text);
-        Assert.Contains("offers to continue them", text);
+        Assert.Contains("Finish or cancel transfers", text);
+    }
+
+    [Fact]
+    public async Task RechecksAfterSavingAndDownloadingBeforeVoluntaryShutdown()
+    {
+        int queued = 1, saved = 0, closed = 0;
+        using var work = new UtilityOperationRegistry();
+        var settings = work.Begin("Settings");
+        var handoff = new WindowHandoff(HandoffTarget.Update, () => (0, queued), () => work.HasOtherOperations(settings),
+            () => { if (++saved == 1) queued++; return Task.CompletedTask; }, () => closed++);
+        Assert.NotNull(await handoff.PrepareAsync());
+        Assert.Equal(0, saved);
+        queued = 0;
+        Assert.NotNull(await handoff.PrepareAsync());
+        Assert.Equal(1, saved);
+        queued = 0;
+        Assert.Null(await handoff.PrepareAsync());
+        queued = 1;
+        Assert.NotNull(handoff.CloseAfterLaunch());
+        queued = 0;
+        var activity = work.Begin("Checksum");
+        activity.Cancel();
+        Assert.NotNull(handoff.CloseAfterLaunch());
+        Assert.Equal(0, closed);
+        work.Finish(activity);
+        Assert.Null(handoff.CloseAfterLaunch());
+        Assert.Equal(1, closed);
+        work.Finish(settings);
+    }
+
+    [Fact]
+    public async Task FailedSaveStopsTheUpdateBeforeLaunch()
+    {
+        var handoff = new WindowHandoff(HandoffTarget.Update, () => (0, 0), () => false,
+            () => throw new IOException("Save failed"), () => Assert.Fail("Unexpected close"));
+        await Assert.ThrowsAsync<IOException>(handoff.PrepareAsync);
+    }
+
+    [Fact]
+    public async Task OnlyTheExactSettingsOperationMayBeExcludedFromTheHandoff()
+    {
+        using var work = new UtilityOperationRegistry();
+        var old = work.Begin("Settings");
+        var current = work.Begin("Settings");
+        Assert.True(old.IsCancellationRequested);
+        var update = new WindowHandoff(HandoffTarget.Update, () => (0, 0), () => work.HasOtherOperations(current),
+            () => Task.CompletedTask, () => Assert.Fail("Unexpected close"));
+        Assert.NotNull(await update.PrepareAsync());
+        work.Finish(old);
+        Assert.Null(await update.PrepareAsync());
+        Assert.True(work.HasOtherOperations());
+        work.Finish(current);
+        Assert.False(work.HasOtherOperations());
+    }
+
+    [Fact]
+    public async Task BackgroundSwitchRequiresCurrentWorkspaceAndIdleCountsThroughClose()
+    {
+        int active = -1, queued = 0, saved = 0, closed = 0;
+        bool reconnected = false;
+        var handoff = new WindowHandoff(HandoffTarget.BackgroundTransfers, () => (active, queued), () => reconnected,
+            async () => { await Task.Yield(); reconnected = ++saved == 1; }, () => closed++);
+        Assert.NotNull(await handoff.PrepareAsync());
+        active = 0;
+        queued = 1;
+        Assert.Contains("switching", await handoff.PrepareAsync());
+        Assert.Equal(0, saved);
+        queued = 0;
+        Assert.NotNull(await handoff.PrepareAsync());
+        Assert.True(reconnected);
+        reconnected = false;
+        Assert.Null(await handoff.PrepareAsync());
+        active = 1;
+        Assert.NotNull(handoff.CloseAfterLaunch());
+        Assert.Equal(0, closed);
+        active = 0;
+        Assert.Null(handoff.CloseAfterLaunch());
+        Assert.Equal(1, closed);
     }
 }

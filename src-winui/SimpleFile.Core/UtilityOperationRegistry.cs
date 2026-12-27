@@ -12,6 +12,13 @@ public sealed class UtilityOperationRegistry : IDisposable
     private readonly Dictionary<string, CancellationTokenSource> _active = new(StringComparer.Ordinal);
     private readonly Dictionary<CancellationTokenSource, string> _kinds = new();
 
+    internal bool HasOtherOperations(CancellationTokenSource? except = null)
+    {
+        // A cancelled operation may still be releasing its files. Only
+        // Finish removes it from this collection.
+        lock (_gate) return _kinds.Keys.Any(operation => !ReferenceEquals(operation, except));
+    }
+
     public CancellationTokenSource Begin(string kind)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(kind);

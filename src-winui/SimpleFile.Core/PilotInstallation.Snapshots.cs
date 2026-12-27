@@ -56,7 +56,8 @@ internal sealed partial class PilotInstallation
         if (files.Any(path => path.EndsWith("-wal", StringComparison.OrdinalIgnoreCase) ||
                 path.EndsWith("-shm", StringComparison.OrdinalIgnoreCase) ||
                 path.EndsWith("-journal", StringComparison.OrdinalIgnoreCase)) ||
-            Directory.EnumerateFileSystemEntries(profile, "copy-history.db-*").Any())
+            Directory.EnumerateFileSystemEntries(profile, "copy-history.db-*").Any() ||
+            Directory.EnumerateFileSystemEntries(profile, "metadata.db-*").Any())
             throw new InvalidDataException("A database checkpoint is incomplete.");
         var tickets = files.ToHashSet(StringComparer.Ordinal);
         var identities = new List<string>();
@@ -160,7 +161,8 @@ internal sealed partial class PilotInstallation
         // Preserve passive user state. No recovery, projection, schema writes
         // or backup restoration are permitted while testing a generation.
         var requireProjection = catalog > 1 || maxTicket >= 5;
-        foreach (var name in new[] { "copy-history.db", PilotWorkspaceCheckpoint.FileName })
+        foreach (var name in new[] { "copy-history.db", PilotWorkspaceCheckpoint.FileName,
+            PilotWorkspaceCheckpoint.FileName + ".bak", "metadata.db" })
         {
             var path = Path.Combine(profile, name);
             try { _ = File.GetAttributes(path); }
@@ -173,6 +175,7 @@ internal sealed partial class PilotInstallation
                 using var db = OpenSnapshot(path, file, ct);
                 CheckProjection(db, receipts);
             }
+            if (name == "metadata.db") PilotSettingsCheckpoint.Verify(path, ct);
             stamps.Add(name + "." + Convert.ToHexString(SHA256.HashData(file)));
         }
         var work = Fingerprint(stamps);

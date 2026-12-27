@@ -2,14 +2,6 @@ using SimpleFile.Ipc;
 
 namespace SimpleFile.Core;
 
-// A letter and path can name a different volume after the dialog opens.
-// Capture the same two folder identities the service checks on a v10 ticket.
-internal sealed record VerifiedMoveParents(string Source, string Destination)
-{
-    internal static VerifiedMoveParents Read(string source, string destination) =>
-        new(LocalCopyScope.Identity(source), LocalCopyScope.Identity(destination));
-}
-
 // Version 10 stages a new object and retains the selected source. It is
 // explicitly requested even on the same drive, never a fallback for v7.
 internal static partial class LocalCopyPilot
@@ -27,7 +19,7 @@ internal static partial class LocalCopyPilot
     }
 
     internal static Guid ReserveVerifiedMove(string profile, string source, string destination, string sourceRevision,
-        VerifiedMoveParents? reviewedParents = null)
+        TransferParents? reviewedParents = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(sourceRevision);
         return Reserve(profile, source, destination, shared: true, move: new(sourceRevision, ActionKind.VerifiedMove, reviewedParents));
@@ -38,9 +30,17 @@ internal static partial class LocalCopyPilot
 
     // Never probe a saved destination until the user has enabled this exact
     // drive. Reading the proposal or replaying a receipt needs no such probe.
-    internal static string RequireVerifiedMoveScope(string profile, string source, string destination) =>
-        CheckMoveVolume(profile, LocalCopyScope.VerifiedMoveOutput(profile, source, destination,
-            Environment.GetEnvironmentVariable(MoveDriveVariable)));
+    internal static string RequireVerifiedMoveScope(string profile, string source, string destination)
+    {
+        if (!BackgroundTransfers.IsProfile(profile))
+            return CheckMoveVolume(profile, LocalCopyScope.VerifiedMoveOutput(profile, source, destination,
+                Environment.GetEnvironmentVariable(MoveDriveVariable)));
+        BackgroundTransfers.RequireProfile(profile);
+        BackgroundTransfers.CheckPair(Path.GetDirectoryName(profile)!, source, destination);
+        BackgroundTransfers.RequireVolume(source, selectedData: true);
+        BackgroundTransfers.RequireVolume(destination, selectedData: true);
+        return Path.GetDirectoryName(destination)!;
+    }
 
     // Called only while launches are fenced. The maintenance list never
     // enables a live move, Undo or Redo.
@@ -84,7 +84,7 @@ internal static partial class LocalCopyPilot
             PublishedOriginal(profile, id, history, ct) is not { } original) return false;
         using var parents = LocalCopyScope.HoldVerifiedMove(profile, receipt.Source, receipt.Destination);
         CheckHistoryParents(profile, id, ct);
-        var retained = Path.Combine(profile, $"move-{id:N}.kept");
+        var retained = LocalCopyScope.RetainedPath(profile, id, receipt.Source, LocalCopyScope.Retained.Moved);
         var parked = Path.Combine(Path.GetDirectoryName(receipt.Destination)!, $".sumafile-{id:N}.undo");
         var redo = history.State == "undone";
         // Both renames must stay on their own volume. A new occupant at

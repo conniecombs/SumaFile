@@ -64,8 +64,37 @@ pub(super) fn private_leaf(path: &str) -> bool {
     };
     let name = name.to_ascii_lowercase();
     name.strip_prefix(".sumafile-")
-        .and_then(|s| s.strip_suffix(".ready").or_else(|| s.strip_suffix(".undo")))
+        .and_then(|s| {
+            [".ready", ".undo", ".original"]
+                .iter()
+                .find_map(|suffix| s.strip_suffix(suffix))
+        })
         .is_some_and(super::catalog::valid_id)
+}
+
+// Every retirement is a no-replace rename on the object's own volume.
+// Keep the existing profile layout where possible. A foreign drive uses
+// a reserved sibling in the exact parent pinned by the ticket, never a
+// cross-volume rename or a copy-and-delete fallback. Match LocalCopyScope.
+pub(super) enum Retained {
+    Copy,
+    Replaced,
+    Moved,
+}
+
+pub(super) fn retained(profile: &Path, id: &str, item: &Path, kind: Retained) -> PathBuf {
+    let (prefix, suffix) = match kind {
+        Retained::Copy => ("undo", "undo"),
+        Retained::Replaced => ("replace", "original"),
+        Retained::Moved => ("move", "original"),
+    };
+    if profile.parent().is_some_and(background)
+        && profile.components().next() != item.components().next()
+    {
+        item.with_file_name(format!(".sumafile-{id}.{suffix}"))
+    } else {
+        profile.join(format!("{prefix}-{id}.kept"))
+    }
 }
 
 // Validate the actual spelling before constructing Paths. Components() would

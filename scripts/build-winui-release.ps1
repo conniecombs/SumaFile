@@ -58,32 +58,6 @@ function Get-ReleaseMetadata {
     }
 }
 
-function Find-PublishDirectory {
-    $targetFramework = "net10.0-windows10.0.19041.0"
-    $candidates = @(
-        (Join-Path $root "src-winui\SimpleFile.App\bin\Release\$targetFramework\win-x64\publish"),
-        (Join-Path $root "src-winui\SimpleFile.App\bin\x64\Release\$targetFramework\win-x64\publish")
-    )
-    $binRoot = Join-Path $root "src-winui\SimpleFile.App\bin"
-    if (Test-Path -LiteralPath $binRoot) {
-        $candidates += Get-ChildItem -LiteralPath $binRoot -Directory -Recurse -Filter publish |
-            Select-Object -ExpandProperty FullName
-    }
-
-    foreach ($candidate in $candidates) {
-        if (Test-Path -LiteralPath (Join-Path $candidate "SumaFile.exe")) {
-            return $candidate
-        }
-        if (Test-Path -LiteralPath (Join-Path $candidate "SimpleFile.App.exe")) {
-            return $candidate
-        }
-        if (Test-Path -LiteralPath (Join-Path $candidate "SimpleFile.exe")) {
-            return $candidate
-        }
-    }
-    return $null
-}
-
 function Resolve-Tool {
     param(
         [Parameter(Mandatory = $true)][string]$Name,
@@ -293,14 +267,6 @@ function New-WinUIPayload {
     New-Item -ItemType Directory -Force -Path $Destination | Out-Null
     Copy-Item -Path (Join-Path $PublishDir "*") -Destination $Destination -Recurse -Force
 
-    $uiExe = Join-Path $Destination "SumaFile.exe"
-    foreach ($publishedName in @("SimpleFile.App.exe", "SimpleFile.exe")) {
-        $publishedExe = Join-Path $Destination $publishedName
-        if ((Test-Path -LiteralPath $publishedExe) -and -not (Test-Path -LiteralPath $uiExe)) {
-            Move-Item -LiteralPath $publishedExe -Destination $uiExe -Force
-        }
-    }
-
     Copy-TransferRuntime -Destination $Destination -ServiceExe $ServiceExe -EngineExe $EngineExe -Supervisor $Supervisor
     # The service's media process is built into the same folder and ships beside it: the service looks for it
     # next to its own executable. Decoders ported from Oculante carry its MIT licence text.
@@ -398,21 +364,27 @@ Write-Step "Import pinned Release plugins and offline marketplace"
 Invoke-Native node (@("scripts/prepare-plugins.mjs", "--configuration", "Release") + $pluginArgs)
 
 Write-Step "Publish WinUI unpackaged host"
-Invoke-Native dotnet @(
-    "publish", $appProject,
-    "-c", $Configuration,
-    "-r", "win-x64",
-    "--self-contained", "true",
-    "--nologo"
-)
-
-$publishDir = Find-PublishDirectory
-if (-not $publishDir) {
-    throw "dotnet publish did not produce SumaFile.exe under src-winui\\SimpleFile.App\\bin\\**\\publish."
+# Never search previous builds for a fallback host. A new publish must
+# supply the desktop and its dependencies together, even on a dirty tree.
+$publishDir = Join-Path $root ("target\winui-publish-" + [Guid]::NewGuid().ToString('N'))
+New-Item -ItemType Directory -Path $publishDir | Out-Null
+try {
+    Invoke-Native dotnet @(
+        "publish", $appProject,
+        "-c", $Configuration,
+        "-r", "win-x64",
+        "--self-contained", "true",
+        "--output", $publishDir,
+        "--nologo"
+    )
+    if (!(Test-Path -LiteralPath "$publishDir\SumaFile.exe" -PathType Leaf)) {
+        throw "dotnet publish did not produce SumaFile.exe under $publishDir."
+    }
+    New-WinUIPayload -PublishDir $publishDir -ServiceExe $serviceExe -Destination $payloadDir -EngineExe $engineExe -Supervisor $supervisor
+    Assert-WinUIPayloadOwnership -Path $payloadDir
+} finally {
+    Remove-PathWithRetry -Path $publishDir -Recurse -Context "temporary desktop publish directory"
 }
-
-New-WinUIPayload -PublishDir $publishDir -ServiceExe $serviceExe -Destination $payloadDir -EngineExe $engineExe -Supervisor $supervisor
-Assert-WinUIPayloadOwnership -Path $payloadDir
 
 $portableZip = Join-Path $distRoot "SumaFile_${version}_x64-winui-portable.zip"
 $setupName = "SumaFile_${version}_x64-winui-setup.exe"

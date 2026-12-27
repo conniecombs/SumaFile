@@ -5,6 +5,33 @@ use simplefile_core::utils::create_directory_exclusive;
 const SOURCE: &str = "1.2.0.4.5.6";
 const CREATED: &str = "1.3.0.7.8.9";
 
+#[test]
+fn cross_volume_creation_binds_both_volumes_and_is_never_a_legacy_folder() {
+    let root = Path::new(r"R:\state\background-v1");
+    let kind = folder::Creation::CrossVolume;
+    let destination = "2.3.0.7";
+    assert!(kind.valid_selection(root, "1.7.0.4", destination, SOURCE));
+    assert!(!kind.valid_selection(Path::new(r"R:\fixture"), "1.7.0.4", destination, SOURCE));
+    for from in ["", "1.0.0.4", "2.7.0.4", "1.7.1.4", "1.7.0.0"] {
+        assert!(!kind.valid_selection(root, from, destination, SOURCE));
+    }
+    for to in ["1.3.0.7", "2.0.0.7", "02.3.0.7", "2.3.0.7.8"] {
+        assert!(!kind.valid_selection(root, "1.7.0.4", to, SOURCE));
+    }
+    // The same file index on two different disks is legitimate.
+    assert!(kind.matches(SOURCE, destination, "2.2.0.7.8.9"));
+    for stamp in [
+        CREATED,
+        "2.3.0.7.8.9",
+        "3.2.0.7.8.9",
+        "2.2.1.7.8.9",
+        "2.2.0.7.8.0",
+    ] {
+        assert!(!kind.matches(SOURCE, destination, stamp));
+    }
+    assert!(!folder::Creation::Local.matches(SOURCE, destination, "2.2.0.7.8.9"));
+}
+
 fn ticket(profile: &Path) -> (String, String, String) {
     let root = profile.parent().unwrap();
     let source = root.join(r"input\album");
@@ -153,7 +180,12 @@ fn folder_reservations_and_exclusive_create_protect_the_first_object() {
             .unwrap();
         let source = directory(input).unwrap();
         let parent = directory(ancestor).unwrap();
-        reservation.require_folder(&source).unwrap();
+        reservation
+            .require_folder(&source, folder::Creation::Local)
+            .unwrap();
+        assert!(reservation
+            .require_folder(&source, folder::Creation::CrossVolume)
+            .is_err());
         let original = staging::published_revision(&source).unwrap();
         let created = create_directory_exclusive(&parent, output).unwrap();
         let stamp = staging::published_revision(&created).unwrap();
@@ -179,7 +211,9 @@ fn folder_reservations_and_exclusive_create_protect_the_first_object() {
             .admission
             .try_reserve(FIRST, &[input], &[output])
             .unwrap();
-        assert!(occupied.require_folder(&source).is_err());
+        assert!(occupied
+            .require_folder(&source, folder::Creation::Local)
+            .is_err());
     });
 }
 

@@ -10,8 +10,8 @@ try
         Console.Error.WriteLine("Cannot join SumaFile writer mode. Close ordinary SumaFile windows and running tasks.");
         return 3;
     }
-    if (args is ["--update-trial"])
-        return await PilotUpdate.RunAsync();
+    if (args is ["--update-trial" or "--recover-trial" or "--prepare-trial" or "--feed-trial"])
+        return await PilotUpdate.RunAsync(args[0]);
     if (args is ["--bridge-trial", var legacyRoot])
         return await PilotUpdate.RunBridgeAsync(legacyRoot);
     if (args is ["--resolve-bridge", var install] && Console.IsOutputRedirected)

@@ -4,6 +4,7 @@ Unicode True
 !include "LogicLib.nsh"
 !include "Sections.nsh"
 !include "InstalledProcesses.nsh"
+!include "InstallationGate.nsh"
 !include "SetupOwnership.nsh"
 
 !ifndef PAYLOAD
@@ -81,13 +82,18 @@ Var WasRunning
 !define MsiKey "Software\SumaFile\WinUI"
 !insertmacro DefineSetupOwnership ""
 !insertmacro DefineSetupOwnership "un."
+!insertmacro DefineInstallationGate ""
+!insertmacro DefineInstallationGate "un."
 !insertmacro DefineStopInstalledProcesses ""
 !insertmacro DefineStopInstalledProcesses "un."
 
-; The in-app update runs this setup silently, and the setup ends the app that started it. Without this the update
-; finished with nothing on the screen: SumaFile closed and stayed closed. A setup with pages leaves the choice to
-; the user, and a silent install over no running copy (a first deployment, the installer smokes) opens nothing.
+; Release maintenance before relaunch. An in-app handoff exits voluntarily,
+; so the process scan alone cannot tell us whether the user expects a restart.
 Function .onInstSuccess
+  !insertmacro ReleaseInstallationDirectory
+  !insertmacro ReleaseInstallationGate
+  StrCmp $UpdateRequested 1 0 +2
+  StrCpy $WasRunning 1
   ${If} ${Silent}
   ${AndIf} $WasRunning == "1"
   ${AndIf} ${FileExists} "$INSTDIR\SumaFile.exe"
@@ -102,11 +108,20 @@ Section "SumaFile (required)" CoreSection
   ; not an install of SumaFile: a folder typed on the directory page or given with /D= can be the user's own.
   Call SetupOwnership
   ${If} $0 == "registered"
+    Call EnterMaintenance
+    Call SetupOwnership
+    StrCmp $0 "registered" 0 foreign
     Call StopInstalledProcesses
     ; Another setup may have changed ownership while this one waited.
     Call SetupOwnership
     StrCmp $0 "registered" 0 foreign
-  ${ElseIf} $0 != "fresh"
+  ${ElseIf} $0 == "fresh"
+    StrCmp $UpdateRequested 1 foreign
+    CreateDirectory "$INSTDIR"
+    Call EnterMaintenance
+    Call SetupOwnership
+    StrCmp $0 "fresh" 0 foreign
+  ${Else}
     foreign:
     MessageBox MB_OK|MB_ICONSTOP "Use the registered SumaFile setup folder. For a first install, choose an empty local folder. Uninstalling removes the entire installation folder." /SD IDOK
     SetErrorLevel 2
@@ -191,6 +206,7 @@ SectionEnd
 
 Function .onInit
   ${GetParameters} $R0
+  !insertmacro ParseUpdateHandoff
   ReadRegStr $R1 HKCU "${PluginKey}" "InstallLocation"
   !insertmacro LoadPlugin SevenZip
   !insertmacro LoadPlugin Remote
@@ -252,10 +268,14 @@ SectionEnd
 Section "Uninstall"
   Call un.SetupOwnership
   ${If} $0 == "registered"
+    Call un.EnterMaintenance
+    Call un.SetupOwnership
+    StrCmp $0 "registered" 0 invalid
     Call un.StopInstalledProcesses
     Call un.SetupOwnership
   ${EndIf}
   ${If} $0 != "registered"
+    invalid:
     MessageBox MB_OK|MB_ICONSTOP "This folder is not the registered SumaFile installation. No files were removed." /SD IDOK
     SetErrorLevel 2
     Abort "Unrecognized installation folder."
@@ -265,6 +285,7 @@ Section "Uninstall"
   Delete "$SMPROGRAMS\SimpleFile (WinUI).lnk"
   Delete "$DESKTOP\SimpleFile (WinUI).lnk"
   Delete "$INSTDIR\uninstall.exe"
+  !insertmacro ReleaseInstallationDirectory
   RMDir /r "$INSTDIR"
   ; A user plugin's backend can still be exiting after SumaFile's kill-on-close job closed, with its exe or a file in
   ; plugins-data open: try once more after it has had time to go.
@@ -273,4 +294,5 @@ Section "Uninstall"
     RMDir /r "$INSTDIR"
   ${EndIf}
   DeleteRegKey HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\SumaFile-WinUI"
+  !insertmacro ReleaseInstallationGate
 SectionEnd

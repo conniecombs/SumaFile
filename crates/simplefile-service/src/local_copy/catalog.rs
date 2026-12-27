@@ -706,6 +706,14 @@ impl Shared {
         if next != (after + limit).min(high_water) {
             return Err("Incomplete copy page".into());
         }
+        // Capture controls at the very same watermark, even when a paused
+        // job is much older than the visible history. A continuation page
+        // may describe an earlier state and must never carry today's list.
+        let active_operations = if after == 0 && through == 0 {
+            Some(active_operations_at_head(&tx)?)
+        } else {
+            None
+        };
         // A page can observe a committed transaction just before its writer
         // publishes the hint. Allow immediate subscription at that cursor.
         self.changes.publish(current);
@@ -715,8 +723,30 @@ impl Shared {
             next_sequence: next,
             has_more: next < high_water,
             entries,
+            active_operations,
         })
     }
+}
+
+fn active_operations_at_head(db: &Connection) -> Result<Vec<String>, String> {
+    // Pending also retains unresolved terminal reviews. Only a phase-one
+    // operation without a terminal event still has live transfer controls.
+    let mut query = db
+        .prepare(
+            "SELECT p.operation FROM pending p
+         JOIN changes c ON c.operation=p.operation AND c.phase=1
+         WHERE NOT EXISTS(SELECT 1 FROM changes t WHERE t.operation=p.operation AND t.phase=2)
+         ORDER BY c.seq DESC LIMIT ?1",
+        )
+        .map_err(error)?;
+    let rows = query
+        .query_map([MAX_PENDING + 1], |row| row.get::<_, String>(0))
+        .map_err(error)?;
+    let ids = rows.collect::<Result<Vec<_>, _>>().map_err(error)?;
+    if ids.len() > MAX_PENDING as usize || ids.iter().any(|id| !valid_id(id)) {
+        return Err("Inconsistent active copy list".into());
+    }
+    Ok(ids)
 }
 
 pub(super) fn valid_id(value: &str) -> bool {

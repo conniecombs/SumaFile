@@ -35,7 +35,7 @@ internal static class PilotUpdate
         return 0;
     }
 
-    internal static async Task<int> RunAsync()
+    internal static async Task<int> RunAsync(string mode)
     {
         if (!Console.IsInputRedirected || !Console.IsOutputRedirected) return 2;
         using var build = new PilotGeneration(AppContext.BaseDirectory);
@@ -44,8 +44,17 @@ internal static class PilotUpdate
         var count = await Console.OpenStandardInput().ReadAtLeastAsync(input, input.Length,
             throwOnEndOfStream: false, deadline.Token).AsTask().WaitAsync(TimeSpan.FromSeconds(10));
         if (count is 0 or >= 32769) return 2;
+        if (mode == "--prepare-trial")
+        {
+            var stage = JsonSerializer.Deserialize<PilotPreparation>(input.AsSpan(0, count), PilotInstallation.Strict);
+            if (stage is null) return 2;
+            await PilotOfflineFeed.PrepareAsync(build, stage, deadline.Token);
+            return 0;
+        }
+        var recover = mode == "--recover-trial";
         var request = JsonSerializer.Deserialize<Request>(input.AsSpan(0, count), PilotInstallation.Strict);
-        if (request is null || request.Consent.BridgeSignature is not null || Path.GetFullPath(request.Root) != request.Root ||
+        if (request?.Consent is null || request.Target is null || request.Consent.BridgeSignature is not null ||
+            Path.GetFullPath(request.Root) != request.Root ||
             Directory.GetParent(request.Root) is not { } fixture) return 2;
         var portable = PilotPortable.IsFixtureRoot(request.Root);
         if (!portable && (!fixture.Name.StartsWith("sf-managed-", StringComparison.Ordinal) ||
@@ -53,18 +62,35 @@ internal static class PilotUpdate
                 StringComparison.OrdinalIgnoreCase))) return 2;
         var installation = new PilotInstallation(request.Root)
         {
+            InteractiveDrain = request.InterruptAfter is null && !recover,
             ShadowReady = phase =>
             {
                 if (request.InterruptAfter == $"{phase}Shadow") Environment.Exit(73);
             },
         };
-        if (portable != (installation.Read().PortableDigest is not null)) return 2;
-        var result = await installation.ActivateAsync(build, request.Target, request.Consent, deadline.Token,
-            cut: phase =>
-            {
-                // Simulate loss of this process, bypassing managed finally blocks.
-                if (request.InterruptAfter == phase.ToString()) Environment.Exit(73);
-            }, startupMode: request.InterruptAfter is nameof(PilotPhase.RollingBack) or "RollingBackShadow" ? "fail" : "normal");
+        var current = installation.Read();
+        if (portable != (current.PortableDigest is not null)) return 2;
+        if (mode == "--feed-trial" && (portable || current.Registration is not null ||
+            current.Selected.IncludeData != request.Target.IncludeData)) return 2;
+        if (recover)
+        {
+            if (request.InterruptAfter is not null) return 2;
+            var recovered = await installation.RecoverAsync(build, request.Consent);
+            Console.WriteLine(recovered.Phase);
+            return recovered.AllowsLaunch ? 0 : 5;
+        }
+        void Interrupt(PilotPhase phase)
+        {
+            // Simulate loss of this process, bypassing managed finally blocks.
+            if (request.InterruptAfter == phase.ToString()) Environment.Exit(73);
+        }
+        var startup = request.InterruptAfter is nameof(PilotPhase.RollingBack) or "RollingBackShadow" ? "fail" : "normal";
+        using var feed = mode == "--feed-trial" ? await PilotOfflineFeed.OpenAsync(request.Root, deadline.Token) : null;
+        var result = feed is null
+            ? await installation.ActivateAsync(build, request.Target, request.Consent, deadline.Token,
+                cut: Interrupt, startupMode: startup)
+            : await installation.ActivateFeedAsync(build, feed, request.Target, request.Consent, deadline.Token,
+                cut: Interrupt, startupMode: startup);
         Console.WriteLine(result.Phase);
         return result.Phase == PilotPhase.Stable ? 0 : 5;
     }

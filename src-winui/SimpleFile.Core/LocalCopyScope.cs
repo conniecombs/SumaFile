@@ -55,9 +55,31 @@ internal sealed class LocalCopyScope : IDisposable
         if (!name.StartsWith(prefix, StringComparison.OrdinalIgnoreCase)) return false;
         var suffix = Path.GetExtension(name);
         return (suffix.Equals(".undo", StringComparison.OrdinalIgnoreCase) ||
+            suffix.Equals(".original", StringComparison.OrdinalIgnoreCase) ||
             suffix.Equals(".ready", StringComparison.OrdinalIgnoreCase)) &&
             name.Length == prefix.Length + 32 + suffix.Length &&
             name.Substring(prefix.Length, 32).All(char.IsAsciiHexDigit);
+    }
+
+    // Companion to scope::retained. Each rename must stay on its volume.
+    internal enum Retained { Copy, Replaced, Moved }
+
+    internal static bool OutsideProfileVolume(string profile, string item) =>
+        BackgroundTransfers.IsProfile(profile) &&
+        !string.Equals(Path.GetPathRoot(profile), Path.GetPathRoot(item), StringComparison.OrdinalIgnoreCase);
+
+    internal static string RetainedPath(string profile, Guid id, string item, Retained kind)
+    {
+        var (prefix, suffix) = kind switch
+        {
+            Retained.Copy => ("undo", "undo"),
+            Retained.Replaced => ("replace", "original"),
+            Retained.Moved => ("move", "original"),
+            _ => throw new ArgumentOutOfRangeException(nameof(kind)),
+        };
+        return OutsideProfileVolume(profile, item)
+            ? Path.Combine(Path.GetDirectoryName(item)!, $".sumafile-{id:N}.{suffix}")
+            : Path.Combine(profile, $"{prefix}-{id:N}.kept");
     }
 
     internal static void RequireSelectable(string source, string destination)
@@ -232,7 +254,7 @@ internal sealed class LocalCopyScope : IDisposable
         if (background)
         {
             BackgroundTransfers.CheckPath(_root, path, folder: true);
-            BackgroundTransfers.RequireVolume(path);
+            BackgroundTransfers.RequireVolume(path, selectedData: true);
         }
         else if (!IsFolder(Path.Combine(_root, "input"), path) && !IsFolder(_output, path))
             throw new InvalidDataException("The folder is outside the copy workspace.");

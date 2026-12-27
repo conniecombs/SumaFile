@@ -8,5 +8,6 @@
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="../../src-winui/SimpleFile.Core/SimpleFile.Core.csproj" />
+    <Compile Include="../SumaFile.PilotSettings/PilotPreparation.cs" />
   </ItemGroup>
 </Project>

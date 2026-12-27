@@ -58,7 +58,7 @@ async function inventory(root, observed, lists) {
   return inventoryOf(rows);
 }
 
-function inventoryOf(rows) {
+export function inventoryOf(rows) {
   const bytes = rows.reduce((sum, row) => sum + row.bytes, 0);
   if (!Number.isSafeInteger(bytes)) throw new Error('Inventory too large');
   return { sha256: digest().update(JSON.stringify(rows)).digest('hex'), bytes, files: rows };
@@ -100,7 +100,7 @@ async function readTrees(inputs, lists) {
   return trees;
 }
 
-function compare(baseline, candidate) {
+export function compare(baseline, candidate) {
   const prior = new Map(baseline.files.map(file => [file.path, file]));
   const reused = [], changed = [], added = [];
   let identical = 0;

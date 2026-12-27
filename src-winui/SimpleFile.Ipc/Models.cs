@@ -742,6 +742,9 @@ public sealed record LocalCopyPage
     public required bool HasMore { get; init; }
     [JsonPropertyName("entries")]
     public required LocalCopyChange[] Entries { get; init; }
+    [JsonPropertyName("activeOperations")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string[]? ActiveOperations { get; init; }
 }
 
 /// <summary>Latest advisory sample for one copy. Read the durable receipt for its outcome.</summary>

@@ -464,6 +464,10 @@ const changes = [
   { sequence: 2, operationId: operation, state: 'completed', receipt: copy.completed.result },
   { sequence: 3, operationId: operation, state: 'acknowledged', receipt: null },
 ];
+if (!isDeepStrictEqual(pages?.active?.result, {
+  epoch: pages?.first?.result?.epoch, highWater: 1, nextSequence: 1, hasMore: false,
+  entries: [changes[0]], activeOperations: [operation],
+})) fail('local-copy-page golden must expose an active operation at its initial watermark');
 let after = 0;
 for (const key of ['first', 'last', 'empty']) {
   const page = pages?.[key]?.result;
@@ -471,6 +475,7 @@ for (const key of ['first', 'last', 'empty']) {
   after += entries.length;
   if (!page?.epoch || page.epoch !== pages?.first?.result?.epoch || page.highWater !== changes.length
     || page.nextSequence !== after || page.hasMore !== (after < changes.length)
+    || !isDeepStrictEqual(page.activeOperations, key === 'first' ? [] : undefined)
     || !isDeepStrictEqual(page.entries, entries)) {
     fail(`local-copy-page golden has an inconsistent ${key} result`);
   }

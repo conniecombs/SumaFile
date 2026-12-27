@@ -170,12 +170,14 @@ public class NamedPipeJsonClientTests
         }
 
         var first = await ReadAsync("first");
+        Assert.Empty(Assert.IsType<string[]>(first.ActiveOperations));
         Assert.True(first.HasMore);
         Assert.Equal(2L, first.NextSequence);
         Assert.Equal(new[] { (1L, "accepted"), (2L, "completed") }, first.Entries.Select(e => (e.Sequence, e.State)));
         Assert.Null(first.Entries[0].Receipt);
         Assert.Equal(receipt, first.Entries[1].Receipt);
         var last = await ReadAsync("last", first);
+        Assert.Null(last.ActiveOperations);
         Assert.False(last.HasMore);
         Assert.Equal(3L, last.NextSequence);
         var ack = Assert.Single(last.Entries);

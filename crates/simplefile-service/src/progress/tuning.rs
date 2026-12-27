@@ -148,6 +148,9 @@ fn read_history() -> History {
 
 #[cfg(not(test))]
 fn read_history() -> History {
+    if !simplefile_core::settings_store::desktop_metadata_enabled() {
+        return History::default();
+    }
     get_db_setting(HISTORY_KEY.into())
         .ok()
         .flatten()
@@ -156,6 +159,9 @@ fn read_history() -> History {
 }
 
 fn save_history(history: &History) -> Result<(), String> {
+    if !simplefile_core::settings_store::desktop_metadata_enabled() {
+        return Ok(());
+    }
     let json = serde_json::to_string(history).map_err(|e| e.to_string())?;
     #[cfg(test)]
     {

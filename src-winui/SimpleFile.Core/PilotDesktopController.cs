@@ -9,7 +9,7 @@ internal sealed record PilotFile(string Name, string Revision, long Bytes)
 
 internal sealed record PilotFolder(string Path, PilotFile[] Files, bool Available, bool Limited);
 internal sealed record PilotVerifiedMove(PilotFile File, string Source, string Destination, string Epoch);
-internal sealed record PilotMoveReview(PilotVerifiedMove Selection, VerifiedMoveParents Parents);
+internal sealed record PilotMoveReview(PilotVerifiedMove Selection, TransferParents Parents);
 
 internal sealed record PilotCopy(Guid Id, string Epoch, string Name, string Status, LocalCopyProgress? Progress,
     LocalCopyPause? Pause, bool Active, bool CanControl, bool UndoEligible,
@@ -54,6 +54,7 @@ internal sealed partial class PilotDesktopController(string root, string profile
 {
     private readonly bool _background = BackgroundTransfers.IsProfile(profile);
     private readonly List<Guid> _recent = [];
+    private Guid[] _active = [];
     private readonly Dictionary<Guid, LocalCopyMonitor> _monitors = [];
     private readonly Dictionary<Guid, string> _names = [];
     private PilotWorkspaceCheckpoint? _workspace;
@@ -123,6 +124,7 @@ internal sealed partial class PilotDesktopController(string root, string profile
         var changed = page.HighWater != _water;
         if (changed)
         {
+            _active = await LocalCopyReplay.ActiveAsync(client, page, ct).ConfigureAwait(false);
             var recent = await RecentOperationsAsync(client, page, ct).ConfigureAwait(false);
             if (!safeMode)
                 await LocalCopyReplay.CatchUpAsync(client, profile, 64, ct).ConfigureAwait(false);
@@ -143,7 +145,11 @@ internal sealed partial class PilotDesktopController(string root, string profile
         _historyProbe = (_historyProbe + 1) % HistoryLimit;
         var historyChanged = false;
         var copies = new List<PilotCopy>();
-        foreach (var id in _recent)
+        // Unresolved rows have their own limits. Newer completions cannot
+        // evict a paused job, and reviews cannot consume all the Undo rows.
+        var visible = _active.Concat(reviews).Concat(_recent).Distinct().ToArray();
+        foreach (var old in _monitors.Keys.Except(visible).ToArray()) _monitors.Remove(old);
+        foreach (var id in visible)
         {
             if (!_monitors.TryGetValue(id, out var monitor)) _monitors.Add(id, monitor = new(id));
             var previous = _state?.Copies.FirstOrDefault(c => c.Id == id);
@@ -255,7 +261,6 @@ internal sealed partial class PilotDesktopController(string root, string profile
         _recent.Insert(0, id);
         if (_recent.Count <= HistoryLimit) return;
         var old = _recent[^1];
-        _monitors.Remove(old);
         _names.Remove(old);
         _recent.RemoveAt(HistoryLimit);
     }
@@ -269,7 +274,7 @@ internal sealed partial class PilotDesktopController(string root, string profile
             throw new InvalidOperationException("Choose an available verified move.");
         using var registration = PilotInstallation.Enter(profile, minimum: PilotSelection.VerifiedMoves);
         using var parents = LocalCopyScope.HoldVerifiedMove(profile, selection.Source, selection.Destination);
-        return new(selection, VerifiedMoveParents.Read(selection.Source, selection.Destination));
+        return new(selection, TransferParents.Read(selection.Source, selection.Destination));
     }
 
     internal Task StartVerifiedMoveAsync(PilotMoveReview review, CancellationToken ct) =>
@@ -383,7 +388,8 @@ internal sealed partial class PilotDesktopController(string root, string profile
             if (!move && !replace && FileRevision.Read(receipt.Source) != receipt.SourceRevision) return false;
             // Undo a move to its vacant original name. Redo requires the
             // same verified file there and a still vacant output name.
-            var kept = move ? receipt.Source : Path.Combine(profile, $"undo-{id:N}.kept");
+            var kept = move ? receipt.Source :
+                LocalCopyScope.RetainedPath(profile, id, receipt.Destination, LocalCopyScope.Retained.Copy);
             var redo = history.State == "undone";
             using var owned = FileRevision.OpenOrdinaryFile(redo ? kept : receipt.Destination);
             if (FileRevision.ViewerVersion(owned) != history.Revision ||
@@ -395,7 +401,7 @@ internal sealed partial class PilotDesktopController(string root, string profile
                 // original again before putting the new file back in Output.
                 var original = LocalCopyPilot.PublishedOriginal(profile, id, history, ct);
                 if (original is null) return false;
-                var retained = Path.Combine(profile, $"replace-{id:N}.kept");
+                var retained = LocalCopyScope.RetainedPath(profile, id, receipt.Destination, LocalCopyScope.Retained.Replaced);
                 using var previous = FileRevision.OpenOrdinaryFile(redo ? receipt.Destination : retained);
                 using var source = FileRevision.OpenOrdinaryFile(receipt.Source);
                 if (FileRevision.ViewerVersion(previous) != original || !FileRevision.IsPlainInventoryFile(previous.SafeFileHandle)

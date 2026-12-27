@@ -1,6 +1,6 @@
 #requires -Version 5.1
 # Operate only on the control window of the precise disposable test process.
-param([Parameter(Mandatory)][int]$OwnerId, [switch]$Open, [switch]$Restored, [switch]$Safe)
+param([Parameter(Mandatory)][int]$OwnerId, [switch]$Open, [switch]$Restored, [switch]$Safe, [switch]$Conflict)
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
 $process = Get-Process -Id $OwnerId
@@ -11,6 +11,18 @@ $scope = [System.Windows.Automation.TreeScope]::Descendants
 function Find-BackgroundControl([string]$Id) {
     $match = [System.Windows.Automation.PropertyCondition]::new($element::AutomationIdProperty, $Id)
     return $window.FindFirst($scope, $match)
+}
+function Invoke-ReviewButton([string]$Caption) {
+    $match = [System.Windows.Automation.PropertyCondition]::new($element::NameProperty, $Caption)
+    do {
+        $button = $window.FindFirst($scope, $match)
+        if ($button -and $button.Current.IsEnabled -and $button.Current.ProcessId -eq $OwnerId) {
+            $button.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
+            return
+        }
+        Start-Sleep -Milliseconds 100
+    } while (!$process.HasExited -and $watch.Elapsed.TotalSeconds -lt 25)
+    throw "The review did not offer $Caption."
 }
 $watch = [Diagnostics.Stopwatch]::StartNew()
 do {
@@ -26,6 +38,22 @@ do {
         }
         if ($control -and $control.Current.IsEnabled -and $control.Current.ProcessId -eq $OwnerId) {
             if ($Safe) { throw 'Safe mode unexpectedly enabled the transfer controls.' }
+            if ($Conflict) {
+                $resume = Find-BackgroundControl 'BackgroundInterrupted'
+                if ($resume -and $resume.Current.IsEnabled -and $resume.Current.ProcessId -eq $OwnerId) {
+                    $resume.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
+                    Invoke-ReviewButton 'Recheck'
+                    Invoke-ReviewButton 'Keep both'
+                    do {
+                        Start-Sleep -Milliseconds 100
+                        $stop = Find-BackgroundControl 'BackgroundStop'
+                        if ($stop -and $stop.Current.IsEnabled -and !(Find-BackgroundControl 'BackgroundInterrupted')) { return }
+                    } while (!$process.HasExited -and $watch.Elapsed.TotalSeconds -lt 25)
+                    throw 'The reviewed copies did not finish.'
+                }
+                Start-Sleep -Milliseconds 100
+                continue
+            }
             if ($Restored) {
                 $note = Find-BackgroundControl 'BackgroundRecoveryNote'
                 if ($note.Current.Name -notmatch 'from backup' -or $control.Current.Name -ne 'Open Explorer') {

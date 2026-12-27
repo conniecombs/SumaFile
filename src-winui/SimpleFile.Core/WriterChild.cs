@@ -15,6 +15,7 @@ internal static class WriterChild
             throw new InvalidOperationException("A writer must be launched directly.");
 
         using var gate = WriterModeGate.EnterOrdinary();
+        using var installation = WriterModeGate.EnterInstallation();
         if (!process.Start())
             throw new IOException($"Could not launch {process.StartInfo.FileName}.");
 
@@ -22,7 +23,8 @@ internal static class WriterChild
         // valid only in the child and Windows closes it on process exit.
         // Do not enable ambient inheritance or pass gate modification rights.
         const uint synchronize = 0x00100000;
-        if (DuplicateHandle(GetCurrentProcess(), gate, process.SafeHandle, out _, synchronize, false, 0))
+        if (DuplicateHandle(GetCurrentProcess(), gate, process.SafeHandle, out _, synchronize, false, 0)
+            && DuplicateHandle(GetCurrentProcess(), installation, process.SafeHandle, out _, synchronize, false, 0))
             return;
 
         var error = Marshal.GetLastWin32Error();

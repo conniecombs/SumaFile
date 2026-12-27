@@ -39,9 +39,64 @@ pub(super) fn validate_scope(root: &Path, source: &str, destination: &str) -> Re
     Ok(())
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Creation {
+    Local,
+    CrossVolume,
+}
+
+impl Creation {
+    pub(super) fn proposal_tag(self) -> &'static str {
+        match self {
+            Self::Local => "folder-proposal-v1",
+            Self::CrossVolume => "cross-folder-proposal-v1",
+        }
+    }
+
+    pub(super) fn intent_tag(self) -> &'static str {
+        match self {
+            Self::Local => "local-folder-v1:create-only",
+            Self::CrossVolume => "cross-folder-v1:create-only",
+        }
+    }
+
+    // Preserve the existing v11 reader. Only a product profile may accept
+    // v12 and its two distinct, checksum-bound parent volumes.
+    pub(super) fn valid_selection(self, root: &Path, from: &str, to: &str, source: &str) -> bool {
+        valid_revision(source)
+            && (self == Self::Local
+                || scope::background(root)
+                    && valid_fields(from, 4)
+                    && valid_fields(to, 4)
+                    && volume(from) == volume(source)
+                    && volume(to) != volume(source))
+    }
+
+    pub(super) fn matches(self, source: &str, to: &str, created: &str) -> bool {
+        match self {
+            Self::Local => matches_creation(source, created),
+            Self::CrossVolume => {
+                valid_revision(source)
+                    && valid_revision(created)
+                    && volume(created) == volume(to)
+                    && volume(source) != volume(created)
+                    && catalog::identity(created) != catalog::identity(to)
+            }
+        }
+    }
+}
+
+fn volume(stamp: &str) -> Option<&str> {
+    stamp.split_once('.').map(|pair| pair.0)
+}
+
 pub(super) fn valid_revision(stamp: &str) -> bool {
+    valid_fields(stamp, 6)
+}
+
+fn valid_fields(stamp: &str, count: usize) -> bool {
     let mut fields = stamp.split('.');
-    (0..6).all(|slot| {
+    (0..count).all(|slot| {
         fields.next().is_some_and(|field| {
             !field.is_empty()
                 && field.len() <= if slot == 1 { 32 } else { 16 }
@@ -89,10 +144,9 @@ pub(crate) fn submit_folder(request: SubmitFolder) -> Result<LocalCopyReceipt, S
     let input = Path::new(&request.source);
     let output = Path::new(&request.destination);
     let reservation = shared.admission.try_reserve(id, &[input], &[output])?;
-    job.check_parents(&reservation)?;
     let source = directory(input)?;
     let parent = directory(output.parent().ok_or("Expected an output parent")?)?;
-    reservation.require_folder(&source)?;
+    job.check_folder(&reservation, &source)?;
     verify_source(input, &source, stamp)?;
     boundary(fixture, id, "before-acceptance");
     // Keep the enrollment marker pinned through creation and receipt commit.
@@ -114,7 +168,7 @@ pub(crate) fn submit_folder(request: SubmitFolder) -> Result<LocalCopyReceipt, S
             boundary(fixture, id, "after-folder-create");
             // Retain the exclusive directory handle through receipt commit.
             match staging::published_revision(&folder) {
-                Some(revision) if matches_creation(stamp, &revision) => {
+                Some(revision) if job.matches_creation(&revision) => {
                     job.finish("completed", "folderCreated", Some(revision))?
                 }
                 _ => job.finish("needsReview", "ownershipUncertain", None)?,

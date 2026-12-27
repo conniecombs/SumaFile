@@ -43,7 +43,11 @@ pub(super) struct Reservation {
 pub(super) struct Freeze(Admission);
 
 impl Reservation {
-    pub(super) fn require_folder(&self, source: &File) -> Result<(), String> {
+    pub(super) fn require_folder(
+        &self,
+        source: &File,
+        kind: super::folder::Creation,
+    ) -> Result<(), String> {
         let identity = file_id_from_handle(source).ok_or("Cannot identify the source directory")?;
         let state = self.admission.state()?;
         let Some([from, to]) = state.active.get(&self.id).map(Vec::as_slice) else {
@@ -53,7 +57,8 @@ impl Reservation {
             || !to.write
             || identity.1 == 0
             || from.leaf.object != Some(identity)
-            || identity.0 != to.leaf.parent.0
+            || identity.0 != from.leaf.parent.0
+            || (identity.0 != to.leaf.parent.0) != (kind == super::folder::Creation::CrossVolume)
             || to.leaf.object.is_some()
         {
             return Err("The directory selection changed or the destination is occupied".into());
@@ -429,14 +434,19 @@ fn inspect(path: &Path, write: bool, pins: &mut Vec<File>) -> Result<Scope, Stri
     }
     let mut at = PathBuf::from(&raw[..3]);
     let wide: Vec<_> = raw[..3].encode_utf16().chain([0]).collect();
-    if !volume::is_local_fixed_volume(&at)
+    let local = if super::BACKGROUND {
+        volume::is_local_data_volume(&at)
+    } else {
+        volume::is_local_fixed_volume(&at)
+    };
+    if !local
         || volume::windows_volume_file_system(&wide).as_deref() != Some("NTFS")
         || fs::canonicalize(&at)
             .map_err(|e| e.to_string())?
             .parent()
             .is_some()
     {
-        return Err("Expected an ordinary fixed NTFS drive".into());
+        return Err("Expected a supported local NTFS drive".into());
     }
     let mut parent = pin(&at, true, false, pins)?.ok_or("Missing volume root")?;
     let mut ancestors = Vec::new();

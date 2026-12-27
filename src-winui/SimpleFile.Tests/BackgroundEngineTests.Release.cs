@@ -7,15 +7,49 @@ namespace SimpleFile.Tests;
 public sealed partial class BackgroundEngineTests
 {
     [StagedFact]
+    public async Task NewLoginRecoversOnlyAfterBothProtectedIdentitiesAreGone()
+    {
+        var root = Environment.GetEnvironmentVariable("SUMAFILE_BACKGROUND_TEST_ROOT")!;
+        using (new TestProfile(root, "new-login"))
+        {
+            using var mode = WriterModeGate.EnterBackground();
+            using var containment = JobObject.CreateKillOnCloseOnly();
+            using var build = new PilotGeneration(BackgroundTransfers.Install, background: true);
+            var profile = BackgroundTransfers.OpenOrCreate();
+            using var current = Process.GetCurrentProcess();
+            var created = current.StartTime.ToFileTimeUtc();
+            // Reuse the test runner's PID for the *later*, unrelated occupant.
+            // Keep a real protected record and never touch another process.
+            void Previous(long engineTime, long supervisorTime) => new PilotEndpoint
+            {
+                ProfileId = PilotEndpoint.Identity(profile), Generation = new string('b', 64),
+                Session = current.SessionId + 1, Pid = current.Id, Created = engineTime,
+                Supervisor = current.Id, SupervisorCreated = supervisorTime,
+                Token = new string('a', 64), Pipe = Guid.NewGuid().ToString("N"),
+            }.Save(profile);
+            Previous(created, created - 1);
+            Assert.Throws<InvalidDataException>(() => PilotEndpoint.Read(profile, build.Digest));
+            Previous(created - 1, created);
+            Assert.Throws<InvalidDataException>(() => PilotEndpoint.Read(profile, build.Digest));
+            Previous(created + 1, created - 1);
+            Assert.Throws<InvalidDataException>(() => PilotEndpoint.Read(profile, build.Digest));
+            Previous(created - 1, created - 1);
+            using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(40));
+            await using var session = await BackgroundRuntime.OpenAsync(deadline.Token, containment);
+            var active = PilotEndpoint.Read(profile, build.Digest)!;
+            Assert.NotEqual(current.Id, active.Pid);
+            Assert.Equal(current.SessionId, active.Session);
+            Assert.Equal(build.Digest, active.Generation);
+            Assert.Single(active.Failures);
+            Assert.True(await BackgroundRuntime.StopAsync(deadline.Token));
+        }
+    }
+
+    [StagedFact]
     public async Task LossOfEveryParticipantDoesNotReleaseOrdinaryWriters()
     {
         var root = Environment.GetEnvironmentVariable("SUMAFILE_BACKGROUND_TEST_ROOT")!;
-        Assert.True(Guid.TryParseExact(Path.GetFileName(root), "N", out _));
-        Assert.Equal(Path.Combine(root, "app"), BackgroundTransfers.Install, ignoreCase: true);
-        var initial = Environment.GetEnvironmentVariable("SIMPLEFILE_APP_DATA_DIR");
-        var state = Path.Combine(root, "all-interrupted");
-        Environment.SetEnvironmentVariable("SIMPLEFILE_APP_DATA_DIR", state);
-        try
+        using (new TestProfile(root, "all-interrupted"))
         {
             using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(60));
             var ct = deadline.Token;
@@ -70,6 +104,5 @@ public sealed partial class BackgroundEngineTests
                 Assert.NotNull(service.Handshake);
             }
         }
-        finally { Environment.SetEnvironmentVariable("SIMPLEFILE_APP_DATA_DIR", initial); }
     }
 }

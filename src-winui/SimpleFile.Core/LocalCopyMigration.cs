@@ -145,7 +145,7 @@ internal static class LocalCopyMigration
         }
     }
 
-    private static FileStream OpenTicket(string path)
+    internal static FileStream OpenTicket(string path)
     {
         var file = FileRevision.OpenOrdinaryFile(path);
         try
@@ -172,7 +172,7 @@ internal static class LocalCopyMigration
         }
     }
 
-    private static (string Revision, string Hash) Inspect(TransferTicket ticket, string path,
+    internal static (string Revision, string Hash) Inspect(TransferTicket ticket, string path,
         string source, string destination, TransferTarget folder)
     {
         using var file = OpenTicket(path);

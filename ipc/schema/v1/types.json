@@ -365,8 +365,8 @@
     },
     "LocalCopyPage": {
       "source": "crates/simplefile-service/src/local_copy/mod.rs",
-      "fields": ["epoch", "highWater", "nextSequence", "hasMore", "entries"],
-      "notes": "Contiguous LocalCopyChange entries in profile sequence order. The service epoch and captured highWater stay fixed across pages. nextSequence is the last delivered sequence or the requested afterSequence on an empty page. hasMore means nextSequence is below highWater."
+      "fields": ["epoch", "highWater", "nextSequence", "hasMore", "entries", "activeOperations"],
+      "notes": "Contiguous LocalCopyChange entries in profile sequence order. The service epoch and captured highWater stay fixed across pages. nextSequence is the last delivered sequence or the requested afterSequence on an empty page. hasMore means nextSequence is below highWater. When afterSequence and throughSequence are both zero, activeOperations lists at most 64 accepted operation IDs without a terminal event at that highWater, newest first. Absent on continuations and older peers. A control still requires a fresh versioned job snapshot."
     },
     "LocalCopyProgress": {
       "source": "crates/simplefile-service/src/local_copy/live.rs",

@@ -109,7 +109,7 @@ internal static partial class FileRevision
 {
     // Publish the same handle we wrote, even during a concurrent reattachment.
     // On failure, discard only that handle and preserve the last good record.
-    internal static void PublishPilotRecord(string path, byte[] data)
+    internal static void PublishPilotRecord(string path, byte[] data, bool overwrite = true)
     {
         var pending = path + "." + Guid.NewGuid().ToString("N");
         using var file = CreateReport(pending);
@@ -119,7 +119,7 @@ internal static partial class FileRevision
             file.Flush(flushToDisk: true);
             for (var attempt = 0; ; attempt++)
             {
-                try { RenameHeld(file.SafeFileHandle, pending, path, overwrite: true); return; }
+                try { RenameHeld(file.SafeFileHandle, pending, path, overwrite); return; }
                 catch (IOException e) when (attempt < 25 &&
                     e.InnerException is System.ComponentModel.Win32Exception { NativeErrorCode: 5 or 32 })
                 {
@@ -176,6 +176,7 @@ internal sealed class PilotEndpoint
     public long[] Failures { get; set; } = [];
     public bool Retired { get; set; }
     public int? LastExitCode { get; set; }
+    private bool _background;
 
     internal long[] RecentFailures(long now) => Failures.Where(t => t > now - CrashWindowSeconds).ToArray();
 
@@ -217,32 +218,74 @@ internal sealed class PilotEndpoint
         if (registration is not { Token.Length: 64, Pipe.Length: 32, Epoch.Length: <= 128, Failures.Length: <= CrashLimit }
             || registration.Failures.Any(t => t <= 0)
             || registration.Generation is not { Length: 64 } || !registration.Generation.All(char.IsAsciiHexDigit)
-            || registration.Generation != generation && !(registration.Retired && BackgroundTransfers.IsProfile(profile))
             || registration.ProfileId != Identity(profile)
-            || registration.Session < 0 || (!registration.Retired && registration.Session != current.SessionId)
+            || registration.Session < 0 || registration.Supervisor < 0 || registration.SupervisorCreated < 0
+            || (registration.Supervisor == 0) != (registration.SupervisorCreated == 0)
             || registration.Pid <= 0 || registration.Created <= 0
             || !Guid.TryParseExact(registration.Pipe, "N", out _)
             || !registration.Token.All(char.IsAsciiHexDigit))
             throw new InvalidDataException("Incompatible engine registration.");
+        registration._background = BackgroundTransfers.IsProfile(profile);
+        if (registration.Generation != generation ||
+            (!registration.Retired && registration.Session != current.SessionId))
+        {
+            // A reboot can change both the session and the occupant of a PID.
+            // Never adopt across a session/build boundary. Only a protected
+            // background record with no surviving participant can be retired.
+            if (!registration._background || !registration.Retired && registration.HasParticipant())
+                throw new InvalidDataException("Incompatible engine registration.");
+        }
         return registration;
     }
 
-    // An inaccessible or mismatched process is never evidence that the
-    // profile is idle. Keep the process handle until peer verification ends.
-    internal Process? OpenEngine(string root)
+    private bool HasParticipant()
     {
+        using var engine = OpenProcess(Pid, Created);
+        using var supervisor = OpenProcess(Supervisor, SupervisorCreated);
+        return engine is not null || supervisor is not null;
+    }
+
+    // Never terminate or send credentials to a new occupant of a saved PID.
+    // A later creation time proves reuse. An inaccessible process, an older
+    // creation time or a live identity in the wrong session is ambiguous.
+    private Process? OpenProcess(int id, long created)
+    {
+        if (id == 0) return null;
         Process process;
-        try { process = Process.GetProcessById(Pid); }
+        try { process = Process.GetProcessById(id); }
         catch (ArgumentException) { return null; }
         try
         {
             _ = process.SafeHandle;
             if (process.HasExited) { process.Dispose(); return null; }
-            if (process.StartTime.ToFileTimeUtc() != Created || process.SessionId != Session ||
-                !string.Equals(process.MainModule?.FileName, Path.Combine(root, PilotGeneration.Engine),
-                    StringComparison.OrdinalIgnoreCase))
-                throw new InvalidDataException("The engine identity has changed.");
+            var observed = process.StartTime.ToFileTimeUtc();
+            if (_background && observed > created) { process.Dispose(); return null; }
+            if (observed != created || process.SessionId != Session)
+                throw new InvalidDataException("The transfer process identity has changed.");
             return process;
+        }
+        catch { process.Dispose(); throw; }
+    }
+
+    internal bool HasBackgroundSupervisor()
+    {
+        using var supervisor = OpenProcess(Supervisor, SupervisorCreated);
+        if (supervisor is null) return false;
+        if (!string.Equals(supervisor.MainModule?.FileName,
+            Path.Combine(BackgroundTransfers.Install, BackgroundTransfers.Supervisor), StringComparison.OrdinalIgnoreCase))
+            throw new InvalidDataException("Unexpected transfer supervisor.");
+        return true;
+    }
+
+    internal Process? OpenEngine(string root)
+    {
+        var process = OpenProcess(Pid, Created);
+        if (process is null) return null;
+        try
+        {
+            if (string.Equals(process.MainModule?.FileName, Path.Combine(root, PilotGeneration.Engine),
+                StringComparison.OrdinalIgnoreCase)) return process;
+            throw new InvalidDataException("The engine identity has changed.");
         }
         catch { process.Dispose(); throw; }
     }

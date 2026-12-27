@@ -18,7 +18,7 @@ npm run dev
 
 ### Build the plugins
 
-`npm run dev:winui` and `npm run build:winui` run `npm run build:plugins`.
+`npm run dev:winui` and `npm run build:winui` call the Debug plugin preparation script directly.
 This imports the Debug ZIP from [plugins.lock.json](../../plugins.lock.json),
 checking its SHA-256 even when cached in `target/plugin-archives/<sha256>.zip`.
 If the archive is unavailable or invalid, the build stops. The three bundled
@@ -147,6 +147,7 @@ and [release runbook](../../.github/RELEASE.md).
 - [Plugin development](../PLUGINS.md) covers the SDK, example project and package layout.
 - [Plugin repository plan](PLUGIN_REPOSITORY_PLAN.md) describes the two repositories, source pins, backups and release checks.
 - [Transfer engine](TRANSFER_ENGINE.md) details copy strategies, retries and recovery. [Route calibration](TRANSFER_CALIBRATION.md) explains how to inspect routing decisions.
+- [Background transfers](BACKGROUND_TRANSFERS.md) describes the opt-in desktop workspace, queue migration, local NTFS support, review and restart checks.
 - [Isolated local copy engine](ENGINE_PILOT.md) covers the offline Windows harness, handoff, process failures and receipt recovery.
 
 ## Validate a change

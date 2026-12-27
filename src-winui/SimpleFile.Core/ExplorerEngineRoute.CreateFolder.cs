@@ -76,6 +76,12 @@ internal sealed partial class ExplorerEngineRoute
         deadline.CancelAfter(TimeSpan.FromSeconds(15));
         var token = deadline.Token;
         await using var session = await PilotRuntime.ConnectAsync(_build.Root, _profile, token);
+        return await SubmitReviewedFolderAsync(session, review, token);
+    }
+
+    private async Task<LocalCopyReceipt> SubmitReviewedFolderAsync(PilotSession session, EngineFolderReview review,
+        CancellationToken token)
+    {
         var admission = await session.Client.GetLocalCopyAdmissionAsync(token);
         if (session.EngineId != _engine || session.Epoch != _epoch || admission.Epoch != _epoch ||
             admission.Frozen || admission.CapacityBlock is not null)

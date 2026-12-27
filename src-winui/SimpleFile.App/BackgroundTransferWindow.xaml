@@ -17,7 +17,7 @@
             </Grid>
             <TextBlock x:Name="RecoveryNote" TextWrapping="Wrap" Visibility="Collapsed"
                        AutomationProperties.LiveSetting="Polite" AutomationProperties.AutomationId="BackgroundRecoveryNote"/>
-            <TextBlock TextWrapping="Wrap" Text="Choose two separate folders on fixed NTFS drives. Open Explorer to select files and review changes."/>
+            <TextBlock TextWrapping="Wrap" Text="Choose separate folders on local NTFS drives. Keep both drives connected during transfers and preserve .sumafile-* files for Undo."/>
         </StackPanel>
         <Grid Grid.Row="1" ColumnSpacing="10" RowSpacing="8">
             <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
@@ -30,9 +30,13 @@
                     AutomationProperties.Name="Browse for destination folder"/>
         </Grid>
         <Grid Grid.Row="2" ColumnSpacing="12">
-            <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
-            <TextBlock Text="Recent transfers" FontSize="16" FontWeight="SemiBold" VerticalAlignment="Bottom"/>
-            <Button x:Name="Open" Grid.Column="1" Content="Open Explorer" Style="{StaticResource AccentButtonStyle}"
+            <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+            <TextBlock Text="Recent transfers" TextWrapping="Wrap" FontSize="16" FontWeight="SemiBold" VerticalAlignment="Bottom"/>
+            <Button x:Name="Interrupted" Grid.Column="1" Content="Interrupted copy…" Click="InterruptedClick"
+                    Visibility="Collapsed" IsEnabled="False" AutomationProperties.AutomationId="BackgroundInterrupted"/>
+            <Button x:Name="Import" Grid.Column="2" Content="Saved copies…" Click="ImportClick" IsEnabled="False"
+                    AutomationProperties.AutomationId="BackgroundImport"/>
+            <Button x:Name="Open" Grid.Column="3" Content="Open Explorer" Style="{StaticResource AccentButtonStyle}"
                     Click="OpenExplorer" IsEnabled="False" AutomationProperties.AutomationId="BackgroundOpen"/>
         </Grid>
         <Grid Grid.Row="3" BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" BorderThickness="1" CornerRadius="6">

@@ -26,6 +26,9 @@
   <PropertyGroup Condition="'$(SumaFilePilotDesktop)' == 'true'">
     <DefineConstants>$(DefineConstants);SUMAFILE_PILOT_DESKTOP</DefineConstants>
   </PropertyGroup>
+  <ItemGroup Condition="'$(SumaFilePilotDesktop)' == 'true'">
+    <Compile Include="..\..\tools\SumaFile.PilotSettings\*.cs" />
+  </ItemGroup>
   <ItemGroup Condition="'$(SumaFilePilotDesktop)' != 'true'">
     <Compile Remove="PilotWindow.cs;PilotActivation.cs" />
   </ItemGroup>

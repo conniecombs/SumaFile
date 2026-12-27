@@ -37,6 +37,20 @@ public sealed class LocalCopyReplayTests
     };
 
     [Fact]
+    public void ActiveListBelongsOnlyToTheInitialSnapshotAndExcludesCompletedWork()
+    {
+        var active = Page with { HighWater = 1, NextSequence = 1, HasMore = false, Entries = [Accepted], ActiveOperations = [Id] };
+        LocalCopyReplay.ValidatePage(active, "", 0, 0, 64);
+        LocalCopyReplay.ValidatePage(Page with { ActiveOperations = [] }, "", 0, 0, 2);
+        foreach (var list in new string[][] { [], [Other], [Id, Id], [Id.ToUpperInvariant()], [new string('0', 32)] })
+            Assert.Throws<InvalidDataException>(() => LocalCopyReplay.ValidatePage(active with { ActiveOperations = list }, "", 0, 0, 64));
+        Assert.Throws<InvalidDataException>(() => LocalCopyReplay.ValidatePage(Page with { ActiveOperations = [Id] }, "", 0, 0, 2));
+        Assert.Throws<InvalidDataException>(() => LocalCopyReplay.ValidatePage(active, "service", 0, 1, 64));
+        var overflow = Page with { HighWater = 66, ActiveOperations = Enumerable.Range(0, 65).Select(_ => Guid.NewGuid().ToString("N")).ToArray() };
+        Assert.Throws<InvalidDataException>(() => LocalCopyReplay.ValidatePage(overflow, "", 0, 0, 2));
+    }
+
+    [Fact]
     public void AcceptsContiguousFrozenPagesAndEmptyScans()
     {
         LocalCopyReplay.ValidatePage(Page, "", 0, 0, 2);

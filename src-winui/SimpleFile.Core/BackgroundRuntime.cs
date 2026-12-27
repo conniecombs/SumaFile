@@ -1,5 +1,3 @@
-using System.Diagnostics;
-
 namespace SimpleFile.Core;
 
 // The desktop can disappear without owning or killing either process.
@@ -15,7 +13,7 @@ internal static class BackgroundRuntime
         using var startup = FileRevision.AcquirePilotTransitionLock(profile, "background-start.lock");
         var previous = PilotEndpoint.Read(profile, build.Digest);
         var resume = previous is { Retired: true, LastExitCode: 0 };
-        if (previous is not { Retired: false } || !HasSupervisor(previous))
+        if (previous is not { Retired: false } || !previous.HasBackgroundSupervisor())
         {
             // The supervisor lock closes the race with a process which is
             // still starting or already restarting its child.
@@ -58,24 +56,6 @@ internal static class BackgroundRuntime
             return true;
         }
         catch (IOException) { return false; }
-    }
-
-    private static bool HasSupervisor(PilotEndpoint owner)
-    {
-        if (owner.Supervisor <= 0) return false;
-        Process supervisor;
-        try { supervisor = Process.GetProcessById(owner.Supervisor); }
-        catch (ArgumentException) { return false; }
-        using (supervisor)
-        {
-            _ = supervisor.SafeHandle;
-            if (supervisor.HasExited || supervisor.StartTime.ToFileTimeUtc() != owner.SupervisorCreated) return false;
-            if (supervisor.SessionId != owner.Session ||
-                !string.Equals(supervisor.MainModule?.FileName,
-                    Path.Combine(BackgroundTransfers.Install, BackgroundTransfers.Supervisor), StringComparison.OrdinalIgnoreCase))
-                throw new InvalidDataException("Unexpected transfer supervisor.");
-            return true;
-        }
     }
 
     internal static async Task<bool> StopAsync(CancellationToken ct)

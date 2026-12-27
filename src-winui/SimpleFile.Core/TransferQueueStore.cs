@@ -297,7 +297,7 @@ public sealed class TransferTicket : IDisposable
         ReadHeader(db);
     }
 
-    private void ReadHeader(LocalDatabase db)
+    internal void ReadHeader(LocalDatabase db)
     {
         var version = db.Scalar("PRAGMA user_version");
         if (version is not (1 or 2 or 3)) throw new InvalidDataException("Unknown transfer queue version.");

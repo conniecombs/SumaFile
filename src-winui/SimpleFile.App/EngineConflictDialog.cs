@@ -72,7 +72,10 @@ internal static class EngineConflictDialog
             XamlRoot = root,
             Title = "Replace the existing file?",
             Content = ReviewContent(
-                "The new copy will take the existing file’s name. The engine keeps the original in the profile for Undo. " +
+                "The new copy will take the existing file’s name. " +
+                (LocalCopyScope.OutsideProfileVolume(BackgroundTransfers.Profile, destination)
+                    ? "Keep the .sumafile-*.original file in the destination folder for Undo. "
+                    : "The engine keeps the original in the profile for Undo. ") +
                 "If interrupted, keep the profile and both folders together. Review the transfer before trying again.",
                 [$"Copy from\n{source}", $"Replace\n{destination}"]),
             PrimaryButtonText = "Replace file",

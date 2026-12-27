@@ -47,9 +47,9 @@ pub(super) struct Paths {
 }
 
 impl Paths {
-    pub(super) fn new(profile: &Path, id: &str, target: &Path) -> Self {
+    pub(super) fn new(profile: &Path, id: &str, source: &Path, target: &Path) -> Self {
         Self {
-            retained: profile.join(format!("move-{id}.kept")),
+            retained: scope::retained(profile, id, source, scope::Retained::Moved),
             undo: target.with_file_name(format!(".sumafile-{id}.undo")),
         }
     }

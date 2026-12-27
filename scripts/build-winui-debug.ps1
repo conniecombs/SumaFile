@@ -13,7 +13,7 @@ $engine = Build-ServiceExecutable -Configuration Debug -Engine
 $supervisor = Build-TransferSupervisor -Configuration Debug
 $project = if ($Run) { 'src-winui/SimpleFile.App/SimpleFile.App.csproj' } else { 'src-winui/SimpleFile.sln' }
 Invoke-Native dotnet @('build', $project, '-c', 'Debug')
-$desktop = Join-Path $root 'src-winui\SimpleFile.App\bin\Debug\net10.0-windows10.0.19041.0\win-x64'
+$desktop = Get-DebugDesktopDirectory -SolutionDirectory (Join-Path $root 'src-winui') -ProjectBuild:$Run
 if (!(Test-Path -LiteralPath "$desktop\SumaFile.exe" -PathType Leaf)) { throw 'Missing Debug desktop.' }
 Copy-TransferRuntime -Destination $desktop -ServiceExe $service -EngineExe $engine -Supervisor $supervisor
 if ($Run) { Invoke-Native dotnet @('run', '--no-build', '--project', $project, '-c', 'Debug') }

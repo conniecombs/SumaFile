@@ -69,10 +69,11 @@ function selectionProbe(script) {
 
   const init = body('Function .onInit', 'FunctionEnd');
   assert.deepEqual(init, [
-    '${GetParameters} $R0', 'ReadRegStr $R1 HKCU "${PluginKey}" "InstallLocation"',
+    '${GetParameters} $R0', '!insertmacro ParseUpdateHandoff', 'ReadRegStr $R1 HKCU "${PluginKey}" "InstallLocation"',
     ...plugins.map(name => '!insertmacro LoadPlugin ' + name), 'ClearErrors',
   ]);
-  init.splice(1, 1, 'StrCpy $INSTDIR "fixture"', 'ReadEnvStr $R1 SF_LOCATION');
+  // The separate handle-only installation probe executes the handoff parser.
+  init.splice(1, 2, 'StrCpy $INSTDIR "fixture"', 'ReadEnvStr $R1 SF_LOCATION');
   const registration = body('Section -Register', 'SectionEnd');
   const saves = registration.slice(1, 1 + plugins.length);
   assert.equal(registration[0], 'SetOutPath "$INSTDIR"');

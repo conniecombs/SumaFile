@@ -9,10 +9,12 @@ public sealed partial class LocalCopyPilotTests
 {
     private sealed class DesktopSmokeAttribute : FactAttribute
     {
-        public DesktopSmokeAttribute()
+        public DesktopSmokeAttribute(bool delta = false)
         {
             if (Environment.GetEnvironmentVariable("SUMAFILE_ENGINE_DESKTOP_SMOKE") != "1")
                 Skip = "Use test-engine-pilot.ps1 -DesktopSmoke for offscreen WinUI tests.";
+            if (delta && Environment.GetEnvironmentVariable("SUMAFILE_DELTA_PILOT") != "1")
+                Skip = "Use test-engine-pilot.ps1 -DesktopSmoke -Delta for signed preparation.";
         }
     }
 

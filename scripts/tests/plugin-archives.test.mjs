@@ -31,6 +31,7 @@ function releaseFixture(t) {
     'scripts/build-winui-release.cmd', 'scripts/build-winui-release.ps1',
     'scripts/check-plugin-archives.mjs', 'scripts/prepare-plugins.mjs', 'scripts/lib/plugin-archives.mjs',
     'scripts/lib/plugin-inputs.mjs', 'scripts/lib/plugin-set.mjs', 'scripts/lib/smoke-common.ps1',
+    'scripts/lib/transfer-runtime.ps1',
     'scripts/lib/plugin-staging.ps1', 'scripts/lib/payload-ownership.ps1', 'scripts/lib/wix-msi.ps1',
     'crates/simplefile-core/Cargo.toml', 'crates/simplefile-ipc/Cargo.toml', 'crates/simplefile-service/Cargo.toml',
   ]) cpSync(join(root, path), join(work, path));

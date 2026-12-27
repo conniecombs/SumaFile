@@ -37,11 +37,22 @@ pub fn file_system_is_remote_like(file_system: &str) -> bool {
 /// filesystem is not a virtual/cloud mount. UNC paths, removable, remote and
 /// unknown volumes are false, so callers fall back to sequential I/O.
 pub fn is_local_fixed_volume(path: &Path) -> bool {
+    is_local_disk(path, false)
+}
+
+/// An explicitly selected data location, never the queue, log, installer
+/// or an authorization to use parallel I/O. Callers still check the exact
+/// filesystem format and bind both parents before admitting any mutation.
+pub fn is_local_data_volume(path: &Path) -> bool {
+    is_local_disk(path, true)
+}
+
+fn is_local_disk(path: &Path, allow_removable: bool) -> bool {
     #[cfg(windows)]
     {
         use std::os::windows::ffi::OsStrExt;
         use windows_sys::Win32::Storage::FileSystem::GetDriveTypeW;
-        use windows_sys::Win32::System::WindowsProgramming::DRIVE_FIXED;
+        use windows_sys::Win32::System::WindowsProgramming::{DRIVE_FIXED, DRIVE_REMOVABLE};
 
         let raw = path.to_string_lossy();
         let trimmed = raw.trim().trim_start_matches("\\\\?\\");
@@ -59,7 +70,7 @@ pub fn is_local_fixed_volume(path: &Path) -> bool {
             .chain(std::iter::once(0))
             .collect();
         let drive_type = unsafe { GetDriveTypeW(wide.as_ptr()) };
-        if drive_type != DRIVE_FIXED {
+        if drive_type != DRIVE_FIXED && !(allow_removable && drive_type == DRIVE_REMOVABLE) {
             return false;
         }
         !windows_volume_file_system(&wide)
@@ -68,7 +79,7 @@ pub fn is_local_fixed_volume(path: &Path) -> bool {
     }
     #[cfg(not(windows))]
     {
-        let _ = path;
+        let _ = (path, allow_removable);
         false
     }
 }

@@ -193,8 +193,7 @@ public sealed partial class MainWindow : Window
         _settingsHost.PluginContextMenus = () => _pluginIntegration.Menus;
         _settingsHost.ManageMemory = ShowMemoryAsync;
         _settingsHost.ManageIndex = (root, choose) => FindEverywhereAsync("", root, choose, showLocations: true);
-        _settingsHost.UnfinishedTransfers = () => (_transfer?.ActiveCount ?? 0, _transfer?.QueuedCount ?? 0);
-        _settingsHost.SaveBeforeUpdate = SaveBeforeUpdateAsync;
+        _settingsHost.CreateUpdateHandoff = operation => CreateHandoff(HandoffTarget.Update, operation);
 
         if (_engineRoute is null) InstallClassicMenu();
         RootGrid.ActualThemeChanged += OnRootActualThemeChanged;
@@ -1382,10 +1381,21 @@ public sealed partial class MainWindow : Window
             : [path, parent];
     }
 
-    /// <summary>
-    /// Save before launching Setup because it can end this process without a close event.
-    /// </summary>
-    private async Task SaveBeforeUpdateAsync()
+    private WindowHandoff CreateHandoff(HandoffTarget target, CancellationTokenSource? settings = null)
+    {
+        var workspace = _workspace;
+        var client = _wiredBackendClient;
+        var transfers = _transfer;
+        return new(target,
+            () => (transfers?.ActiveCount ?? -1, transfers?.QueuedCount ?? -1),
+            () => workspace is null || client is null || !ReferenceEquals(workspace, _workspace)
+                || !ReferenceEquals(client, _wiredBackendClient) || !ReferenceEquals(transfers, _transfer)
+                || _pluginIntegration.IsClosing || _engineRoute is not null || settings?.IsCancellationRequested == true
+                || _archiveCts is not null || _queueWrites.Count != 0 || _utilityOperations.HasOtherOperations(settings),
+            SaveBeforeHandoffAsync, Close);
+    }
+
+    private async Task SaveBeforeHandoffAsync()
     {
         if (_engineRoute is null) SaveWindowPlacement();
         if (_workspace is { IsIndependentWindow: false } workspace)

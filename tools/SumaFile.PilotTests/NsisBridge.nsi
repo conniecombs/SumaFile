@@ -7,6 +7,8 @@ SilentInstall silent
 AutoCloseWindow true
 !include "FileFunc.nsh"
 !include "..\..\packaging\winui\InstalledProcesses.nsh"
+!include "..\..\packaging\winui\InstallationGate.nsh"
+!insertmacro DefineInstallationGate ""
 
 ; Signal only the test that supplied this nonce, after matching the exact
 ; image and before waiting on its handle. The scan owns all its registers.
@@ -95,11 +97,15 @@ Section
   IntCmp $4 0 0 refuse refuse
   ; Only after validating the fixture path. The supervisor independently
   ; pins the signed inventory and checks all managed owners under its gate.
+  StrCpy $UpdateRequested 0
+  Call EnterMaintenance
   Call WaitForInstalledProcesses
   ClearErrors
   ExecWait '"$EXEDIR\SumaFile.PilotSupervisor.exe" --bridge-trial "$INSTDIR"' $0
   IfErrors refuse
   SetErrorLevel $0
+  !insertmacro ReleaseInstallationDirectory
+  !insertmacro ReleaseInstallationGate
   Goto done
   refuse:
   SetErrorLevel 2

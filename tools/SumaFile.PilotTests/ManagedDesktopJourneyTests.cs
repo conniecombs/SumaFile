@@ -6,6 +6,52 @@ namespace SimpleFile.Tests;
 public sealed partial class LocalCopyPilotTests
 {
     [Fact]
+    public async Task ManagedTransactionJourneyKeepsPausedCopyBeyondRecentHistory()
+    {
+        using var setup = new ManagedSetup();
+        await PauseManagedCopyAsync(setup);
+        var f = Assert.Single(setup.Profiles);
+        var ct = setup.Ct;
+        var root = setup.Build.Root;
+        await using var peer = await PilotRuntime.ConnectAsync(root, f.Profile, ct);
+        var operation = setup.Held.ToString("N");
+        var old = await peer.Client.GetLocalCopyPageAsync("", 0, 0, 1, ct);
+        Assert.Equal(operation, Assert.Single(old.ActiveOperations!));
+        for (var i = 0; i < 65; i++)
+        {
+            var name = $"later-{i}.txt";
+            var receipt = await LocalCopyPilot.SubmitAsync(peer.Client, f.Profile, f.Reserve(name), ct);
+            Assert.Equal("published", receipt.Reason);
+        }
+        var cursor = await peer.Client.GetLocalCopyPageAsync("", 0, 0, 1, ct);
+        Assert.Equal(196, cursor.HighWater);
+        Assert.Equal(operation, Assert.Single(cursor.ActiveOperations!));
+        var prior = await peer.Client.GetLocalCopyPageAsync(peer.Epoch, 0, old.HighWater, 1, ct);
+        Assert.Null(prior.ActiveOperations);
+
+        await using (var safe = new PilotDesktopController(root, f.Profile, safeMode: true))
+        {
+            var before = await safe.RefreshAsync(true, ct);
+            var paused = Assert.Single(before.Copies, row => row.Id == setup.Held);
+            Assert.True(paused.Pause?.Paused);
+            Assert.False(paused.CanControl);
+        }
+        await using var reopened = new PilotDesktopController(root, f.Profile, safeMode: false);
+        var state = await reopened.RefreshAsync(true, ct);
+        Assert.Equal(64, state.Copies.Count(row => row.UndoEligible));
+        var running = Assert.Single(state.Copies, row => row.Active);
+        Assert.Equal(setup.Held, running.Id);
+        Assert.True(running.Pause?.Paused);
+        await reopened.ControlAsync(running, false, ct);
+        while ((await reopened.RefreshAsync(false, ct)).Copies.Any(row => row.Active)) await Task.Delay(20, ct);
+        Assert.Equal(Hash(f.Input("active.txt")), Hash(f.Output("active.txt")));
+        var settled = await peer.Client.GetLocalCopyPageAsync("", 0, 0, 64, ct);
+        Assert.Empty(settled.ActiveOperations!);
+        Assert.Equal(198, settled.HighWater);
+        f.CheckHistory(66, 66);
+    }
+
+    [Fact]
     public async Task ManagedTransactionJourneyRestoresPinnedPanesAndFencesDesktopCommands()
     {
         using var setup = new ManagedSetup();
@@ -21,6 +67,7 @@ public sealed partial class LocalCopyPilotTests
             await LocalCopyPilot.SubmitAsync(owner.Client, f.Profile, first, ct);
         }
         SeedPinnedBackup(f, first);
+        var commands = new SavedCommands(f);
         var workspace = Path.Combine(f.Profile, PilotWorkspaceCheckpoint.FileName);
         var damaged = Hash(workspace);
         var backup = Hash(workspace + ".bak");
@@ -53,6 +100,7 @@ public sealed partial class LocalCopyPilotTests
         var state = await setup.Install.ActivateAsync(setup.Build, setup.Candidate, setup.Request(), ct);
         Assert.True(state.Phase == PilotPhase.Stable, state.Result);
         Assert.Equal(setup.Candidate.Digest, state.Selected.Digest);
+        commands.Check();
         await setup.LaunchAsync(f);
         await using (var owner = await PilotRuntime.ConnectAsync(root, f.Profile, ct))
             await OpenManagedAdmission(owner.Client, ct);
@@ -81,6 +129,7 @@ public sealed partial class LocalCopyPilotTests
         Assert.Equal(Hash(f.Input("first.txt")), Hash(f.Output("first.txt")));
         f.CheckHistory(2, 2);
         CheckPinnedPanes(f, saved);
+        commands.Check();
     }
 
     private static async Task CheckReadOnlyDesktopAsync(ManagedSetup setup, ProfileFixture f,

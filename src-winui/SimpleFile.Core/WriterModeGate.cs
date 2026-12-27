@@ -12,7 +12,8 @@ internal static class WriterModeGate
 {
     private const uint Synchronize = 0x00100000;
     private enum Mode { Ordinary, Fixture, Background }
-    private static SafeWaitHandle? _process;
+    private sealed record ProcessLease(SafeWaitHandle Mode, SafeWaitHandle Installation);
+    private static ProcessLease? _process;
 
     // The last window can close before background work ends. Keep the
     // process handle rooted until Windows closes it on normal exit or crash.
@@ -21,9 +22,26 @@ internal static class WriterModeGate
 
     private static void Protect(SafeWaitHandle lease)
     {
-        if (Interlocked.CompareExchange(ref _process, lease, null) is null) return;
+        try
+        {
+            var installation = EnterInstallation();
+            if (Interlocked.CompareExchange(ref _process, new(lease, installation), null) is null) return;
+            installation.Dispose();
+            throw new InvalidOperationException("SumaFile writer mode was already selected.");
+        }
+        catch { lease.Dispose(); throw; }
+    }
+
+    internal static SafeWaitHandle EnterInstallation() => EnterInstallation(AppContext.BaseDirectory);
+
+    internal static SafeWaitHandle EnterInstallation(string directory)
+    {
+        var key = FileRevision.InstallationKey(directory);
+        var lease = CreateEventExW(IntPtr.Zero, key, 0, Synchronize);
+        if (!lease.IsInvalid) return lease;
+        var error = new Win32Exception(Marshal.GetLastPInvokeError());
         lease.Dispose();
-        throw new InvalidOperationException("SumaFile writer mode was already selected.");
+        throw new IOException("Cannot open this installation. Wait for SumaFile maintenance to finish.", error);
     }
 
     internal static SafeWaitHandle EnterOrdinary()

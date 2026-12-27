@@ -17,7 +17,7 @@ public sealed partial class LocalCopyPilotTests
             var saved = folder + ".saved";
             File.WriteAllText(source, "approved contents");
             var revision = FileRevision.Read(source);
-            var parents = VerifiedMoveParents.Read(source, target);
+            var parents = TransferParents.Read(source, target);
             Guid Reserve() => LocalCopyPilot.ReserveVerifiedMove(f.Profile, source, target, revision, parents);
 
             // No service is running, so the fixture can really lose its output folder.
@@ -81,7 +81,7 @@ public sealed partial class LocalCopyPilotTests
                     // The running service pins the local output root. Use a real
                     // second folder's stamp and keep every displayed field identical.
                     var other = Directory.CreateDirectory(Path.Combine(f.Root, "previous-output"));
-                    var stale = review with { Parents = VerifiedMoveParents.Read(source, Path.Combine(other.FullName, "sample.txt")) };
+                    var stale = review with { Parents = TransferParents.Read(source, Path.Combine(other.FullName, "sample.txt")) };
                     Assert.NotEqual(review.Parents.Destination, stale.Parents.Destination);
                     await Assert.ThrowsAsync<IOException>(() => desktop.StartVerifiedMoveAsync(stale, ct));
                     Assert.False(File.Exists(target));

@@ -1,4 +1,13 @@
 #requires -Version 5.1
+# A solution build maps the app to x64. A project build (dotnet run)
+# has no platform segment. Both directories may exist after a rebuild.
+function Get-DebugDesktopDirectory {
+    param([Parameter(Mandatory)][string]$SolutionDirectory, [switch]$ProjectBuild)
+    $bin = Join-Path $SolutionDirectory 'SimpleFile.App\bin'
+    if (!$ProjectBuild) { $bin = Join-Path $bin 'x64' }
+    return Join-Path $bin 'Debug\net10.0-windows10.0.19041.0\win-x64'
+}
+
 # Invoke-Native and $root are supplied by the calling build. Build each
 # binary separately so Cargo feature unification never enables the adapter.
 function Build-ServiceExecutable {

@@ -48,11 +48,7 @@ public sealed partial class SettingsWindow
 
     public Func<XamlRoot, Func<Task<string?>>, Task>? ManageIndex { get; set; }
 
-    /// <summary>The transfers that are running and waiting, for the question "Download and install" asks.</summary>
-    public Func<(int Active, int Queued)>? UnfinishedTransfers { get; set; }
-
-    /// <summary>Saves the layout, settings and window placement before launching Setup.</summary>
-    public Func<Task>? SaveBeforeUpdateAction { get; set; }
+    internal WindowHandoff? UpdateHandoff { get; set; }
 
     // No settings field stores this yet, so it lasts for the session (across Settings reopenings).
     private static DateTimeOffset? s_lastUpdateCheck;
@@ -220,7 +216,13 @@ public sealed partial class SettingsWindow
         {
             if (offer is not null)
             {
-                if (!await ConfirmUpdateOverTransfersAsync(offer) || IsClosed) return;
+                var handoff = UpdateHandoff ?? throw new InvalidOperationException("The update handoff is unavailable.");
+                if (handoff.Blocked() is { } blocked) { UpdateStatusText.Text = blocked; return; }
+                if (!await ConfirmUpdateAsync(offer) || IsClosed) return;
+                UpdateStatusText.Text = "Saving your workspace…";
+                var reason = await handoff.PrepareAsync();
+                if (IsClosed) return;
+                if (reason is not null) { UpdateStatusText.Text = reason; return; }
                 UpdateStatusText.Text = "Downloading and verifying the installer…";
                 var progress = new Progress<long[]>(values =>
                 {
@@ -234,27 +236,13 @@ public sealed partial class SettingsWindow
                             : $"Downloading update: {downloaded:N0} bytes";
                     }
                 });
-                // Legacy Setup can terminate the app without a close event.
-                if (SaveBeforeUpdateAction is { } save)
-                {
-                    try
-                    {
-                        await save().ConfigureAwait(true);
-                    }
-                    catch (Exception saveError) when (saveError is not OperationCanceledException)
-                    {
-                        // An update is not held back by a layout that could not be saved.
-                    }
-                }
-
-                if (IsClosed) return;
                 downloading = true;
                 await fileOps.InstallUpdateAsync(offer, progress).ConfigureAwait(true);
-                // Setup may refuse the folder or find another writer after launch.
-                // Keep transfer cancellation available until the window actually closes.
                 installerStarted = true;
-                if (!IsClosed)
-                    UpdateStatusText.Text = "Setup started. If SumaFile stays open, restart it before checking for updates again.";
+                downloading = false;
+                if (!IsClosed && handoff.CloseAfterLaunch() is { } deferred)
+                    UpdateStatusText.Text = deferred + " Setup will wait up to 30 seconds for SumaFile to close. " +
+                        "If it times out, restart SumaFile before checking again.";
             }
             else
             {
@@ -284,19 +272,14 @@ public sealed partial class SettingsWindow
         }
     }
 
-    private async Task<bool> ConfirmUpdateOverTransfersAsync(UpdateOffer offer)
+    private async Task<bool> ConfirmUpdateAsync(UpdateOffer offer)
     {
-        var (active, queued) = UnfinishedTransfers?.Invoke() ?? (0, 0);
-        if (UpdateInstallGuard.ConfirmText(active, queued) is not { } question)
-        {
-            return true;
-        }
-
         var dialog = new ContentDialog
         {
             Title = $"Install version {ReleaseText.DisplayVersion(offer.Version)} now?",
-            Content = question,
-            PrimaryButtonText = "Install and stop transfers",
+            Content = "Close other SumaFile windows and save any pending Settings edits first. After verification, " +
+                "this window will close if idle. Setup will reopen SumaFile on success.",
+            PrimaryButtonText = "Install and restart",
             CloseButtonText = "Not now",
             DefaultButton = ContentDialogButton.Close,
             XamlRoot = Content.XamlRoot,

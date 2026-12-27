@@ -20,6 +20,32 @@ const missing = version.error || version.status !== 0 || Number(version.stdout.t
   ? 'PowerShell 7 (pwsh) is not installed'
   : false;
 
+test('Debug staging keeps solution and direct project builds distinct', { skip: missing }, () => {
+  const run = pwsh(['-Command', String.raw`
+    $ErrorActionPreference = 'Stop'
+    . ./scripts/lib/transfer-runtime.ps1
+    $solution = Join-Path $PWD 'src-winui'
+    Get-DebugDesktopDirectory -SolutionDirectory $solution
+    Get-DebugDesktopDirectory -SolutionDirectory $solution -ProjectBuild
+  `]);
+  assert.equal(run.status, 0, run.stderr);
+  const paths = run.stdout.trim().split(/\r?\n/u);
+  const bin = path.join(root, 'src-winui', 'SimpleFile.App', 'bin');
+  const suffix = ['Debug', 'net10.0-windows10.0.19041.0', 'win-x64'];
+  assert.deepEqual(paths, [path.join(bin, 'x64', ...suffix), path.join(bin, ...suffix)]);
+  const build = readText(path.join(root, 'scripts', 'build-winui-debug.ps1'));
+  const testRunner = readText(path.join(root, 'scripts', 'test-background-transfers.ps1'));
+  assert.match(build, /Get-DebugDesktopDirectory .* -ProjectBuild:\$Run/u);
+  assert.match(testRunner, /Get-DebugDesktopDirectory -SolutionDirectory \$solution/u);
+});
+
+test('Release packaging uses only the selected publish output', () => {
+  const release = readText(path.join(root, 'scripts', 'build-winui-release.ps1'));
+  assert.match(release, /"publish", \$appProject,[\s\S]*?"--output", \$publishDir,/u);
+  assert.match(release, /New-WinUIPayload -PublishDir \$publishDir/u);
+  assert.doesNotMatch(release, /Find-PublishDirectory|Get-ChildItem .* -Filter publish/u);
+});
+
 test('Windows Search requires all four distinct live results even when the runner reports success', { skip: missing }, () => {
   const run = pwsh(['-Command', String.raw`
     $ErrorActionPreference = 'Stop'
@@ -131,14 +157,23 @@ test('pilot evidence requires distinct passing rows for every requested suite', 
     ${pilotTrx}
     $minimal = @{delta=$true; maintenanceOnly=$true}
     $proof = Get-PilotTestSummary (New-TestTrx $minimal) $minimal
-    if (($proof.scenarios.Keys -join ',') -cne 'Publisher,Journey,Feed,Delta,Portable,Retention' -or
+    if (($proof.scenarios.Keys -join ',') -cne 'Publisher,Journey,Settings,Feed,Delta,Portable,Retention' -or
         $proof.counts.skipped -ne 1) { throw 'Unexpected core suites' }
     $all = @{delta=$true; bridge=$true; desktopSmoke=$true; soak=$true; msi=$true}
     $proof = Get-PilotTestSummary (New-TestTrx $all) $all
-    if ($proof.scenarios.DesktopSmoke -ne 19 -or $proof.scenarios.Journey -lt 10) { throw 'Missing requested suites' }
+    if ($proof.scenarios.DesktopSmoke -ne 21 -or $proof.scenarios.Journey -ne 17 -or
+        $proof.scenarios.Settings -ne 14) { throw 'Missing requested suites' }
     foreach ($method in @(
       'ManagedTransactionJourneySignedPreparationSurvivesLostCopyAndConflictClient'
+      'ManagedTransactionJourneyFencesSettingsAndWorkspaceBackup'
+      'ManagedTransactionJourneyKeepsPausedCopyBeyondRecentHistory'
       'ManagedTransactionJourneyJ5RepairsBaseBeforeRecoveringActivation'
+      'ManagedTransactionSettingsRecoversOnlyTheObservedWorker'
+      'ManagedTransactionSettingsPreparesSignedBundlesBeforeRequestingApproval'
+      'ManagedTransactionSettingsChecksFreshHeadAndNeverInstallsAnUnverifiedStage'
+      'ManagedTransactionSettingsRejectsUnownedOrStalePreparation'
+      'ManagedTransactionSettingsSurvivesWindowLossDuringSignedPreparationAndCopy'
+      'ManagedTransactionSettingsWindowClosesAndReopensOnTheSameDrain'
       'ManagedTransactionFeedMeasuresEachDirectUpdateAgainstItsOwnFullDownload'
       'ManagedTransactionDeltaFeedMatchesFull'
       'ManagedTransactionPublisherRejectsInvalidTransition'
@@ -282,7 +317,8 @@ test('pilot evidence separates reports and detects a same-size build change', { 
   assert.equal(record.comparisons.length, 2);
   assert.deepEqual(record.bundleFeed.map(row => row.kind), ['full', 'delta', 'delta', 'delta']);
   assert.equal(record.combinedLoad.samples.length, 80);
-  assert.equal(record.scenarios.DesktopSmoke, 19);
+  assert.equal(record.scenarios.DesktopSmoke, 21);
+  assert.equal(record.scenarios.Settings, 11);
   assert.equal(record.pilotTests.skipped, 1);
 });
 

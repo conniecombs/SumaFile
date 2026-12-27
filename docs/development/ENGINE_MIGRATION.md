@@ -1,5 +1,9 @@
 # Hand off one queued copy to the isolated engine
 
+For the desktop's explicit **Saved copies…** handoff, see
+[Background transfers](BACKGROUND_TRANSFERS.md#scope-and-recovery).
+The developer command below applies only to a disposable fixture.
+
 Use this developer command with an offline, disposable fixture on a fixed
 NTFS drive. Keep the installed app and normal user profiles out of the
 fixture. Nothing runs at application startup. The handoff prepares a

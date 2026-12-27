@@ -15,8 +15,18 @@ function Get-PilotScenarioRequirements($Modes) {
             ManagedTransactionJourneySignedPreparationSurvivesLostCopyAndConflictClient = 1
             ManagedTransactionJourneyProtectsUnfinishedWorkUndoAndWorkspaceAcrossFailedTrial = 1
             ManagedTransactionJourneyRestoresPinnedPanesAndFencesDesktopCommands = 1
+            ManagedTransactionJourneyFencesSettingsAndWorkspaceBackup = 6
+            ManagedTransactionJourneyKeepsPausedCopyBeyondRecentHistory = 1
             ManagedTransactionJourneyUncertainPublicationBlocksRivalWriterAndMaintenance = 1
             ManagedTransactionJourneyJ5RepairsBaseBeforeRecoveringActivation = 6
+        }
+        Settings = @{
+            ManagedTransactionSettingsBindsApprovalAndRejectsStaleOrDamagedRequests = 1
+            ManagedTransactionSettingsRecoversOnlyTheObservedWorker = 3
+            ManagedTransactionSettingsReattachesToOnlyTheCapturedPause = 1
+            ManagedTransactionSettingsPreparesSignedBundlesBeforeRequestingApproval = 3
+            ManagedTransactionSettingsChecksFreshHeadAndNeverInstallsAnUnverifiedStage = 3
+            ManagedTransactionSettingsRejectsUnownedOrStalePreparation = 3
         }
         Feed = @{
             ManagedTransactionFeedMeasuresEachDirectUpdateAgainstItsOwnFullDownload = 1
@@ -108,6 +118,8 @@ function Get-PilotScenarioRequirements($Modes) {
     }
     if ($Modes.desktopSmoke) {
         $required.DesktopSmoke = @{
+            ManagedTransactionSettingsWindowClosesAndReopensOnTheSameDrain = 1
+            ManagedTransactionSettingsSurvivesWindowLossDuringSignedPreparationAndCopy = 1
             WriterModeRejectsConflictingWindowsBeforeStartup = 1
             ClassicWindowShowsNativeMenusAtBothWidths = 1
             ExplorerWindowSubmitsThroughTheRunningEngineExactlyOnce = 1

@@ -4,6 +4,10 @@ namespace SimpleFile.Core;
 
 internal sealed partial class PilotInstallation
 {
+    // An interactive request leaves time to act on a captured pause. The
+    // original consent deadline still bounds the entire transaction.
+    internal bool InteractiveDrain { get; init; }
+
     private PilotEvidence[] Owners(PilotSelection state)
     {
         if (!PilotRoutes.CoversEngineScope(Protocol.PilotDomainMethods))
@@ -77,7 +81,7 @@ internal sealed partial class PilotInstallation
             RequireFrozen(evidence[i], frozen);
             for (var wait = 0; !frozen.Drained; wait++)
             {
-                if (wait == 20) throw new IOException("The captured work has not drained.");
+                if (wait == (InteractiveDrain ? 200 : 20)) throw new IOException("The captured work has not drained.");
                 await Task.Delay(100, ct);
                 frozen = await client.GetLocalCopyAdmissionAsync(ct);
                 RequireFrozen(evidence[i], frozen);
@@ -116,6 +120,7 @@ internal sealed partial class PilotInstallation
         var catalog = atFreeze ? null : CatalogDigest(profile);
         var page = await client.GetLocalCopyPageAsync("", 0, 0, 64, ct);
         LocalCopyReplay.ValidatePage(page, "", 0, 0, 64);
+        var capturedActive = page.ActiveOperations;
         if (page.Epoch != owner.Epoch || page.HighWater > 65536) throw new InvalidDataException("Invalid catalog prefix.");
         long receipt = 0;
         while (true)
@@ -143,6 +148,9 @@ internal sealed partial class PilotInstallation
             LocalCopyReplay.ValidatePage(page, owner.Epoch, after, through, 64);
         }
         var accepted = Fingerprint(operations.Keys.Order(StringComparer.Ordinal).ToArray());
+        if (capturedActive is not null && !capturedActive.ToHashSet(StringComparer.Ordinal)
+            .SetEquals(operations.Where(entry => entry.Value == "accepted").Select(entry => entry.Key)))
+            throw new InvalidDataException("Active operations disagree with the frozen history.");
         if (atFreeze)
         {
             var pending = operations.Where(item => item.Value == "accepted").Select(item => item.Key).ToArray();

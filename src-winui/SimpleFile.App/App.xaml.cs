@@ -103,7 +103,8 @@ public partial class App : Application
             if (Environment.GetCommandLineArgs().Contains("--copy-pilot"))
             {
 #if SUMAFILE_PILOT_DESKTOP
-                _window = PilotActivation.Open();
+                _window = arguments is [_, "--copy-pilot", "--update-settings"]
+                    ? PilotUpdateWindow.Open() : PilotActivation.Open();
                 _window.Activate();
 #else
                 Exit();

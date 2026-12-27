@@ -155,7 +155,8 @@ cannot silently fall back to installing a different package.
    public key and checks the executable version.
 7. It fetches the manifest once more and checks the offer, signature and
    installation ownership. It holds the verified file open through process
-   creation. Setup starts silently (`/S`).
+   creation. Setup starts silently (`/S /SumaFileUpdate`) with the registered
+   installation folder last.
 
 The [transport](../../crates/simplefile-core/src/updater/transport.rs)
 limits decoded UTF-8 manifests to 256 KiB, including local overrides.
@@ -172,13 +173,16 @@ update actions disabled for that app session. If Setup refuses the upgrade
 and leaves SumaFile open, transfer cancellation and kept-file cleanup remain
 available. Wait for Setup to exit and restart SumaFile before retrying.
 
-Setup and Uninstall check the registered folder before and after closing
-processes. A first install needs an empty or missing local folder. A new
-folder cannot take over another NSIS registration. Setup still forcibly
-ends matching processes in the registered installation. An incomplete scan,
-an unresolved candidate or a detected relaunch blocks replacement. On
-silent success Setup relaunches SumaFile if it stopped the running app
-and the new executable exists. This launch does not confirm startup health.
+Setup and Uninstall check ownership again under an exclusive installation
+gate. A first install needs an empty or missing local folder. A new folder
+cannot take over another NSIS registration. The desktop hands off only
+after checking active work and saving its workspace. It closes voluntarily
+if still idle after verification. An in-app update waits up to 30 seconds
+for shared launch handles to close. An incomplete process scan, a live
+participant of a transfer-capable installation or an observed relaunch
+blocks replacement. Legacy installs retain their separate shutdown path.
+Silent success relaunches the app for the in-app handoff or a stopped
+legacy window. This launch does not confirm startup health.
 See the [managed bridge preflight](MANAGED_BRIDGE_PREFLIGHT.md) for the
 remaining ownership and shutdown checks.
 

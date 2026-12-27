@@ -9,6 +9,7 @@ use std::os::windows::io::OwnedHandle;
 #[cfg(windows)]
 struct Mode {
     gate: OwnedHandle,
+    installation: OwnedHandle,
     engine: bool,
 }
 
@@ -18,9 +19,13 @@ static PROCESS: std::sync::OnceLock<Mode> = std::sync::OnceLock::new();
 /// Consume the non-inheritable gate once. Closing a service connection cannot
 /// release it while a worker is still running. Windows closes it on exit.
 #[cfg(windows)]
-pub fn protect(gate: OwnedHandle, engine: bool) -> Result<(), String> {
+pub fn protect(gate: OwnedHandle, installation: OwnedHandle, engine: bool) -> Result<(), String> {
     PROCESS
-        .set(Mode { gate, engine })
+        .set(Mode {
+            gate,
+            installation,
+            engine,
+        })
         .map_err(|_| "SumaFile writer mode was already selected".to_owned())
 }
 
@@ -32,21 +37,34 @@ pub(crate) struct Launch {
 }
 
 #[cfg(windows)]
-fn ordinary_gate(mode: Option<&Mode>) -> Result<&OwnedHandle, String> {
+fn ordinary_gate(mode: Option<&Mode>) -> Result<&Mode, String> {
     match mode {
-        Some(mode) if !mode.engine => Ok(&mode.gate),
+        Some(mode) if !mode.engine => Ok(mode),
         _ => Err("Only an ordinary SumaFile service can launch another writer.".into()),
     }
 }
 
 pub(crate) fn spawn(command: &mut Command, label: &str) -> Result<Launch, String> {
+    launch(command, label, true)
+}
+
+/// Setup must retain the account writer lease but take the exclusive
+/// installation gate itself after the requesting process shuts down.
+#[cfg(windows)]
+pub(crate) fn spawn_installer(command: &mut Command) -> Result<Launch, String> {
+    launch(command, "verified SumaFile installer", false)
+}
+
+fn launch(command: &mut Command, label: &str, _uses_installation: bool) -> Result<Launch, String> {
     #[cfg(windows)]
-    let gate = ordinary_gate(PROCESS.get())?;
+    let mode = ordinary_gate(PROCESS.get())?;
     let child = command
         .spawn()
         .map_err(|error| format!("Failed to launch {label}: {error}"))?;
     #[cfg(windows)]
-    let registration = attach(gate, &child).map_err(|error| {
+    let registration = attach(&mode.gate, &child).and_then(|()| {
+        if _uses_installation { attach(&mode.installation, &child) } else { Ok(()) }
+    }).map_err(|error| {
         format!("Started {label} but could not register it as a writer. Close it before switching transfer modes. {error}")
     });
     #[cfg(not(windows))]
@@ -110,9 +128,11 @@ mod tests {
         // SAFETY: terminated name and default, non-inheritable attributes.
         let raw = unsafe { CreateEventExW(std::ptr::null(), name.as_ptr(), 0, access) };
         assert!(!raw.is_null());
+        // SAFETY: CreateEventExW returned one owned, valid handle.
+        let gate = unsafe { OwnedHandle::from_raw_handle(raw) };
         let mut mode = Mode {
-            // SAFETY: CreateEventExW returned one owned, valid handle.
-            gate: unsafe { OwnedHandle::from_raw_handle(raw) },
+            installation: gate.try_clone().unwrap(),
+            gate,
             engine: true,
         };
         assert!(ordinary_gate(None).is_err());
@@ -138,7 +158,7 @@ mod tests {
             .stdout(Stdio::null())
             .spawn()
             .unwrap();
-        attach(gate, &child).unwrap();
+        attach(&gate.gate, &child).unwrap();
         drop(mode);
         assert!(live());
         drop(child.stdin.take());

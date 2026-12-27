@@ -55,6 +55,19 @@ public sealed partial class LocalCopyPilotTests
         Assert.NotNull(abandoned);
         Assert.Equal(setup.Baseline.Digest, setup.Install.Read().Selected.Digest);
 
+        var (copied, skipped) = await SettleLostCopyAsync(setup, f, conflict, abandoned);
+        var consent = setup.Install.Consent(release, DateTimeOffset.UtcNow.AddMinutes(2));
+        var state = await setup.Install.ActivateFeedAsync(setup.Build, feed, release, consent, ct);
+        Assert.True(state.Phase == PilotPhase.Stable, state.Result);
+        Assert.Equal(release.Digest, state.Selected.Digest);
+        await VerifyReactivatedCopyAsync(setup, f, state, conflict, copied, skipped);
+    }
+
+    private static async Task<(LocalCopyReceipt, LocalCopyReceipt)> SettleLostCopyAsync(
+        ManagedSetup setup, ProfileFixture f, Guid conflict, LocalCopyConflict abandoned)
+    {
+        var ct = setup.Ct;
+        var operation = conflict.ToString("N");
         LocalCopyReceipt copied, skipped;
         await using (var session = await PilotRuntime.ConnectAsync(setup.Build.Root, f.Profile, ct))
         {
@@ -76,11 +89,13 @@ public sealed partial class LocalCopyPilotTests
             Assert.Equal("destinationExists", skipped.Reason);
             Assert.Equal(5, await LocalCopyReplay.CatchUpAsync(client, f.Profile, 1, ct));
         }
+        return (copied, skipped);
+    }
 
-        var consent = setup.Install.Consent(release, DateTimeOffset.UtcNow.AddMinutes(2));
-        var state = await setup.Install.ActivateFeedAsync(setup.Build, feed, release, consent, ct);
-        Assert.True(state.Phase == PilotPhase.Stable, state.Result);
-        Assert.Equal(release.Digest, state.Selected.Digest);
+    private static async Task VerifyReactivatedCopyAsync(ManagedSetup setup, ProfileFixture f,
+        PilotSelection state, Guid conflict, LocalCopyReceipt copied, LocalCopyReceipt skipped)
+    {
+        var ct = setup.Ct;
         var owner = Assert.Single(state.Evidence);
         Assert.True(owner.Exited);
         Assert.Equal(6, owner.FrozenThrough);
@@ -97,7 +112,7 @@ public sealed partial class LocalCopyPilotTests
         f.CheckHistory(2, 1);
         Assert.Equal(copied.Revision, FileRevision.Read(f.Output("active.txt")));
         Assert.Equal(Hash(f.Input("active.txt")), Hash(f.Output("active.txt")));
-        Assert.Equal("edited during download", File.ReadAllText(occupied));
+        Assert.Equal("edited during download", File.ReadAllText(f.Output("occupied.txt")));
     }
 
     [Fact]
@@ -108,6 +123,7 @@ public sealed partial class LocalCopyPilotTests
         var f = Assert.Single(setup.Profiles);
         var ct = setup.Ct;
         var (pair, replacement, receipt) = await PublishReplacementAsync(setup);
+        var commands = new SavedCommands(f);
         var unacknowledged = f.Reserve("unread.txt");
         Guid[] jobs = [replacement, unacknowledged, setup.Held];
         PilotWorkspaceCheckpoint.Save(f.Profile, new WorkspaceLayout
@@ -151,7 +167,7 @@ public sealed partial class LocalCopyPilotTests
         var queue = Path.Combine(f.Profile, "transfer-queue");
         var catalog = Path.Combine(queue, "copy-index.db");
         string[] Snapshot() => Directory.GetFiles(queue, "*.queue").Order(StringComparer.Ordinal)
-            .Concat([catalog, Path.Combine(f.Profile, "copy-history.db"), workspace,
+            .Concat([catalog, Path.Combine(f.Profile, "copy-history.db"), workspace, commands.Database,
                 pair.Retained(replacement, false), pair.Occupied, f.Output("unread.txt"), f.Output("active.txt")])
             .Select(Hash).ToArray();
         string[]? ready = null;
@@ -167,6 +183,7 @@ public sealed partial class LocalCopyPilotTests
         Assert.Equal(jobs, restored.OperationIds);
         Assert.Equal(PaneId.Secondary, restored.Layout?.ActivePane);
         Assert.Equal("tiles", restored.Layout?.Primary.View);
+        commands.Check();
 
         await setup.LaunchAsync(f);
         await using (var next = await PilotRuntime.ConnectAsync(setup.Build.Root, f.Profile, ct))
@@ -177,6 +194,7 @@ public sealed partial class LocalCopyPilotTests
             pair.CheckReplacement(receipt, undone: true);
         }
         await AssertRescueAfterCatalogUpgradeAsync(setup, catalog);
+        commands.Check();
         pair.CheckReplacement(receipt, undone: true);
         Assert.Equal(saved, Hash(workspace));
     }

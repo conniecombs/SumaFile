@@ -19,13 +19,31 @@ internal sealed class LocalDatabase : SafeHandleZeroOrMinusOneIsInvalid
     private CancellationTokenRegistration _registration;
 
     public LocalDatabase(string path, CancellationToken token = default, bool readOnly = false)
+        : this(path, token, readOnly, immutable: false) { }
+
+    // A clean WAL-mode database can still acquire -shm and -wal files on
+    // read-only open. Only use this while the caller pins the actual file
+    // against write and rename and has excluded outstanding journals.
+    internal static LocalDatabase OpenCheckpoint(string path, CancellationToken ct) =>
+        new(path, ct, readOnly: true, immutable: true);
+
+    private LocalDatabase(string path, CancellationToken token, bool readOnly, bool immutable)
         : base(true)
     {
         _token = token;
         token.ThrowIfCancellationRequested();
         if (!Path.IsPathFullyQualified(path)) throw new ArgumentException("Expected an absolute database path.", nameof(path));
         if (!readOnly) Directory.CreateDirectory(Path.GetDirectoryName(path)!);
-        var status = sqlite3_open_v2(path, out var address, (readOnly ? 1 : 6) | 0x10000, IntPtr.Zero);
+        var flags = (readOnly ? 1 : 6) | 0x10000;
+        if (immutable)
+        {
+            var location = new Uri(path, UriKind.Absolute);
+            if (!location.IsFile || location.IsUnc || location.LocalPath != path)
+                throw new InvalidDataException("Expected a local checkpoint path.");
+            path = location.AbsoluteUri + "?immutable=1";
+            flags |= 0x40; // SQLITE_OPEN_URI
+        }
+        var status = sqlite3_open_v2(path, out var address, flags, IntPtr.Zero);
         SetHandle(address);
         try
         {

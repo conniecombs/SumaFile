@@ -1,0 +1,85 @@
+using System.Diagnostics;
+using SimpleFile.Core;
+using Xunit;
+
+namespace SimpleFile.Tests;
+
+public sealed partial class BackgroundEngineTests
+{
+    [StagedFact]
+    public async Task InstallationExcludesMaintenanceAndWaitsForVoluntaryExit()
+    {
+        if (Environment.GetEnvironmentVariable("SUMAFILE_BACKGROUND_GATE_PROBE") != "1") return;
+        var root = Environment.GetEnvironmentVariable("SUMAFILE_BACKGROUND_TEST_ROOT")!;
+        var app = BackgroundTransfers.Install;
+        using var profile = new TestProfile(root, "installation-gate");
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(40));
+        using var containment = JobObject.CreateKillOnCloseOnly();
+        var ct = timeout.Token;
+        var key = @"Local\SumaFile.Probe." + Guid.NewGuid().ToString("N");
+        using var ready = new EventWaitHandle(false, EventResetMode.ManualReset, key + ".ready");
+        using var stop = new EventWaitHandle(false, EventResetMode.ManualReset, key + ".stop");
+
+        Process StartProbe(bool update = false)
+        {
+            var start = new ProcessStartInfo(Path.Combine(app, "installation-probe.exe"))
+            {
+                UseShellExecute = false, CreateNoWindow = true, WorkingDirectory = app,
+            };
+            if (update) start.Arguments = "/S /SumaFileUpdate /D=" + app;
+            start.Environment["SUMAFILE_PROBE_EVENTS"] = update ? key : "";
+            return Process.Start(start)!;
+        }
+
+        async Task Probe(int expected)
+        {
+            using var probe = StartProbe();
+            await probe.WaitForExitAsync(ct);
+            Assert.Equal(expected, probe.ExitCode);
+        }
+
+        Assert.Equal(FileRevision.InstallationKey(app), FileRevision.InstallationKey(Path.Combine(app, "..", "APP")));
+        Assert.NotEqual(FileRevision.InstallationKey(app), FileRevision.InstallationKey(root));
+        await Probe(0);
+        using (WriterModeGate.EnterInstallation()) await Probe(3);
+        // The ordinary Rust service opens the same shared event itself.
+        using var handoff = WriterModeGate.EnterInstallation();
+        await using (var session = new BackendSession())
+        {
+            await session.StartAsync(ct);
+            handoff.Dispose();
+            await Probe(3);
+            using var another = WriterModeGate.EnterInstallation();
+            using var setup = StartProbe(update: true);
+            try
+            {
+                Assert.False(ready.WaitOne(500));
+                Assert.False(setup.HasExited);
+                await session.DisposeAsync();
+                Assert.False(ready.WaitOne(350));
+                another.Dispose();
+                Assert.True(ready.WaitOne(5000));
+                Assert.Throws<IOException>(WriterModeGate.EnterInstallation);
+                await Probe(3);
+                using var service = Process.Start(new ProcessStartInfo(Path.Combine(app, "simplefile-service.exe"))
+                {
+                    UseShellExecute = false, CreateNoWindow = true, RedirectStandardInput = true, RedirectStandardError = true,
+                    ArgumentList = { "--pipe-name", "SumaFile.Test." + Guid.NewGuid().ToString("N") },
+                })!;
+                containment.Assign(service);
+                service.StandardInput.Close();
+                await service.WaitForExitAsync(ct);
+                Assert.NotEqual(0, service.ExitCode);
+                Assert.Contains("maintenance", await service.StandardError.ReadToEndAsync(ct));
+            }
+            finally
+            {
+                stop.Set();
+                await setup.WaitForExitAsync(ct);
+            }
+            Assert.Equal(0, setup.ExitCode);
+        }
+        await Probe(0);
+        using (WriterModeGate.EnterInstallation()) { }
+    }
+}

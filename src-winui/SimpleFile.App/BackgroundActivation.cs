@@ -40,37 +40,30 @@ internal static class BackgroundActivation
         return false;
     }
 
-    internal static async Task SwitchAsync(MainWindow window, ExplorerWorkspace? workspace, TransferManagerViewModel? manager)
+    internal static async Task SwitchAsync(MainWindow window, ExplorerWorkspace workspace, WindowHandoff handoff)
     {
-        static void RequireIdle(TransferManagerViewModel? transfers)
-        {
-            if (transfers is { ActiveCount: > 0 } or { QueuedCount: > 0 })
-                throw new InvalidOperationException("Finish the current transfers before changing modes.");
-        }
-
-        RequireIdle(manager);
+        if (handoff.Blocked() is { } blocked) throw new InvalidOperationException(blocked);
         using var runtime = await Task.Run(() => new PilotGeneration(BackgroundTransfers.Install, background: true));
+        if (handoff.Blocked() is { } changed) throw new InvalidOperationException(changed);
         var dialog = new ContentDialog
         {
             XamlRoot = window.Content.XamlRoot,
             Title = "Switch to background transfers?",
-            Content = "SumaFile will close this window and open a two-pane workspace for fixed NTFS drives. " +
+            Content = "SumaFile will close this window and open a two-pane workspace for local NTFS drives. " +
                 "Close other SumaFile windows first. Plugins and ordinary commands stay off until you stop background mode.",
             PrimaryButtonText = "Switch",
             CloseButtonText = "Keep this window",
             DefaultButton = ContentDialogButton.Close,
         };
         if (await DialogHost.ShowAsync(dialog) != ContentDialogResult.Primary) return;
-        RequireIdle(manager);
+        if (await handoff.PrepareAsync() is { } reason) throw new InvalidOperationException(reason);
         var start = new ProcessStartInfo(Path.Combine(runtime.Root, "SumaFile.exe"), Flag)
             { UseShellExecute = false, WorkingDirectory = runtime.Root };
         start.Environment[Switching] = "1";
-        if (workspace is not null)
-        {
-            start.Environment["SUMAFILE_BACKGROUND_INPUT"] = workspace.Primary.Path;
-            if (workspace.DualPaneEnabled) start.Environment["SUMAFILE_BACKGROUND_OUTPUT"] = workspace.Secondary.Path;
-        }
+        start.Environment["SUMAFILE_BACKGROUND_INPUT"] = workspace.Primary.Path;
+        start.Environment.Remove("SUMAFILE_BACKGROUND_OUTPUT");
+        if (workspace.DualPaneEnabled) start.Environment["SUMAFILE_BACKGROUND_OUTPUT"] = workspace.Secondary.Path;
         using var child = Process.Start(start) ?? throw new IOException("Cannot start background transfers.");
-        window.Close();
+        if (handoff.CloseAfterLaunch() is { } deferred) throw new InvalidOperationException(deferred);
     }
 }

@@ -93,6 +93,7 @@ public sealed partial class BackgroundTransferWindow : Window
             }
             if (action is not null) await Task.Run(() => action(_controller, ct), ct);
             var next = await Task.Run(() => _controller.RefreshAsync(manual, ct), ct);
+            _hasReminder = await Task.Run(() => BackgroundConflict.Pending, ct);
             if (_closed) return;
             Render(next);
             _windowSession?.Ready();
@@ -135,6 +136,7 @@ public sealed partial class BackgroundTransferWindow : Window
             finally { _rendering = false; }
         }
         Empty.Visibility = next.Copies.Length == 0 ? Visibility.Visible : Visibility.Collapsed;
+        if (next.LostReply) _warning = "The reply was lost. Check the job’s status before trying again.";
         Notice.Text = _warning ?? next.CapacityBlock ?? (next.Frozen ? "New transfers are paused." :
             next.Copies.Any(c => c.Active) ? "Transfers are running." : "Connected. Ready for transfers.");
     }
@@ -146,9 +148,12 @@ public sealed partial class BackgroundTransferWindow : Window
         Recover.Visibility = _safeMode || _state is { Frozen: true } ? Visibility.Visible : Visibility.Collapsed;
         Recover.Content = _safeMode ? "Enable transfer controls" : "Resume accepting transfers";
         Recover.IsEnabled = ready;
-        Open.IsEnabled = ready && _explorer is not null || writable && _state!.CapacityBlock is null;
+        Open.IsEnabled = !_reviewing && (ready && _explorer is not null || writable && _state!.CapacityBlock is null);
+        Import.IsEnabled = writable && !_reviewing && _state is { Submitting: false };
+        Interrupted.Visibility = _hasReminder && _explorer is null ? Visibility.Visible : Visibility.Collapsed;
+        Interrupted.IsEnabled = writable && !_reviewing;
         Refresh.IsEnabled = !_busy;
-        Stop.IsEnabled = ready && !_safeMode && _explorer is null && !_state!.Copies.Any(c => c.Active);
+        Stop.IsEnabled = ready && !_safeMode && !_reviewing && _explorer is null && !_state!.Copies.Any(c => c.Active);
         Pause.IsEnabled = writable && copy?.CanPauseOrResume == true;
         Pause.Content = copy?.Pause?.Requested == true ? "Resume" : "Pause";
         CancelJob.IsEnabled = writable && copy?.CanControl == true;

@@ -49,6 +49,7 @@ internal sealed class SettingsWindowHost(
             _current = editor;
             editor.OwnerHwnd = ownerHwnd();
             Configure(editor, operation.Token);
+            editor.UpdateHandoff = CreateUpdateHandoff?.Invoke(operation);
             await editor.LoadSettingsAsync(fileOps, workspace.Settings, plugins(), operation.Token);
             if (editor.IsClosed || operation.IsCancellationRequested || !ReferenceEquals(workspaceNow(), workspace)
                 || !ReferenceEquals(_current, editor)) return;
@@ -78,11 +79,9 @@ internal sealed class SettingsWindowHost(
         settingsWindow.ClearRecentHistoryAction = () => clearRecentHistory(token);
         settingsWindow.StartedWithoutPlugins = StartedWithoutPlugins;
         settingsWindow.RestartWithoutPluginsAction = RestartWithoutPlugins;
-        settingsWindow.UnfinishedTransfers = UnfinishedTransfers;
         settingsWindow.ManageMemory = ManageMemory;
         settingsWindow.ManageIndex = ManageIndex;
         settingsWindow.PluginContextMenus = PluginContextMenus?.Invoke() ?? [];
-        settingsWindow.SaveBeforeUpdateAction = SaveBeforeUpdate;
         settingsWindow.CurrentSettings = () => workspaceNow()?.Settings;
         settingsWindow.ExportSettingsAction = async () =>
         {
@@ -169,14 +168,10 @@ internal sealed class SettingsWindowHost(
 
     public Func<XamlRoot, Task>? ManageMemory { get; set; }
     public Func<XamlRoot, Func<Task<string?>>, Task>? ManageIndex { get; set; }
-    /// <summary>Settings checks for running and waiting transfers before installing an update.</summary>
-    public Func<(int Active, int Queued)>? UnfinishedTransfers { get; set; }
+    internal Func<CancellationTokenSource, WindowHandoff>? CreateUpdateHandoff { get; set; }
 
     /// <summary>The plugins' right-click menu groups, for the Context menus page of Settings.</summary>
     public Func<IReadOnlyList<PluginContextMenuGroup>>? PluginContextMenus { get; set; }
-
-    /// <summary>Saves the layout, settings and window placement before launching Setup.</summary>
-    public Func<Task>? SaveBeforeUpdate { get; set; }
 
     /// <summary>What follows every change of the settings the app runs with: a Save in Settings, an import, an undo.</summary>
     /// <param name="current">The workspace whose settings changed.</param>

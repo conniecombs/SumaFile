@@ -38,10 +38,6 @@ pub(crate) fn submit_replace(request: SubmitReplace) -> Result<LocalCopyReceipt,
     run_copy(fixture, &copy, job)
 }
 
-pub(super) fn retained(profile: &Path, id: &str) -> PathBuf {
-    profile.join(format!("replace-{id}.kept"))
-}
-
 pub(super) struct Paths {
     pub ready: PathBuf,
     pub original: PathBuf,
@@ -54,7 +50,12 @@ impl Paths {
         let id = &request.operation_id;
         Self {
             ready: destination.with_file_name(format!(".sumafile-{id}.ready")),
-            original: retained(&fixture.profile, id),
+            original: scope::retained(
+                &fixture.profile,
+                id,
+                &destination,
+                scope::Retained::Replaced,
+            ),
             destination,
         }
     }

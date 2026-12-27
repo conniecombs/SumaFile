@@ -118,12 +118,14 @@ internal sealed partial class PilotInstallation
 
     // A resumed coordinator never infers success from the existence of
     // candidate bytes. It returns to the last verified graph or stays closed.
-    internal async Task<PilotSelection> RecoverAsync(PilotGeneration build)
+    internal async Task<PilotSelection> RecoverAsync(PilotGeneration build, PilotConsent? expected = null)
     {
         using var writer = FileRevision.AcquirePilotTransitionLock(_root, "selection.lock");
         var state = Read();
         using var portable = PilotPortable.Validate(_root, state);
         if (state.Runtime != build.Digest) throw new InvalidDataException("Wrong recovery runtime.");
+        if (expected is not null && state.Consent != expected)
+            throw new InvalidOperationException("The observed update transaction changed.");
         if (state.AllowsLaunch || state.Phase == PilotPhase.Rescue) return state;
         try
         {

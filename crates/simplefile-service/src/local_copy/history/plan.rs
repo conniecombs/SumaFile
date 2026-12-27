@@ -68,8 +68,8 @@ impl Plan {
         };
         let input = Path::new(&receipt.source);
         let output = Path::new(&receipt.destination);
-        let kept = fixture.profile.join(format!("undo-{id}.kept"));
-        let retained = replacement::retained(&fixture.profile, id);
+        let kept = scope::retained(&fixture.profile, id, output, scope::Retained::Copy);
+        let retained = scope::retained(&fixture.profile, id, output, scope::Retained::Replaced);
         let other = if moving { input } else { &kept };
         let (from, to) = if undo {
             (output, other)
@@ -158,7 +158,7 @@ impl Plan {
         let membership = verified_move::authorize(&fixture.profile, &receipt.destination)?;
         let input = Path::new(&receipt.source);
         let output = Path::new(&receipt.destination);
-        let paths = verified_move::Paths::new(&fixture.profile, job.operation_id(), output);
+        let paths = verified_move::Paths::new(&fixture.profile, job.operation_id(), input, output);
         let reservation = shared_session()?.0.admission.try_reserve(
             job.operation_id(),
             &[],

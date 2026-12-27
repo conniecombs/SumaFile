@@ -119,9 +119,15 @@ fn same_session(server: &NamedPipeServer) -> bool {
 }
 
 pub async fn run() -> Result<(), String> {
-    let startup = launch()?;
+    // Join the mode and installation before reading even the launcher pipe.
+    // Only a verified supervisor may reserve singleton transfer authority.
     if handoff::BACKGROUND {
         crate::writer_mode::protect_background()?;
+    } else {
+        crate::writer_mode::protect_process(true)?;
+    }
+    let startup = launch()?;
+    if handoff::BACKGROUND {
         // Do not relinquish authority during Tokio shutdown. Blocking jobs
         // can still be settling their receipts after run() has returned.
         static OWNER: std::sync::OnceLock<std::os::windows::io::OwnedHandle> =
@@ -129,8 +135,6 @@ pub async fn run() -> Result<(), String> {
         OWNER
             .set(crate::writer_mode::claim_engine()?)
             .map_err(|_| "Transfer authority already claimed")?;
-    } else {
-        crate::writer_mode::protect_process(true)?;
     }
     let path = pipe_path(&format!("SumaFile.Engine.{}", startup.pipe));
     let mut server = listener(&path, true)?;

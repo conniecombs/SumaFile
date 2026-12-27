@@ -110,7 +110,10 @@ internal sealed partial class ExplorerEngineRoute : IDisposable
                 var skip = !selected.Replace && selected.Alternate is null && selected.ExistingRevision is { } reviewed
                     ? new LocalCopyPilot.SkipChoice(Guid.NewGuid().ToString("N"), selected.Revision, reviewed)
                     : null;
-                operation = row.Move
+                operation = row.Move && selected.AcrossVolumes
+                    ? LocalCopyPilot.ReserveVerifiedMove(_profile, source, destination, selected.Revision,
+                        new(selected.From, selected.To))
+                    : row.Move
                     ? LocalCopyPilot.ReserveMove(_profile, source, destination, selected.Revision)
                     : selected.Replace
                     ? LocalCopyPilot.ReserveReplace(_profile, source, destination, selected.Revision, selected.ExistingRevision!)
@@ -203,9 +206,11 @@ internal sealed partial class ExplorerEngineRoute : IDisposable
         return TransferOperationStatus.Failed;
     }
 
+    internal void Detach() => _detached.Cancel();
+
     public void Dispose()
     {
-        _detached.Cancel();
+        Detach();
         Browser?.Dispose();
         _participant.Dispose();
     }

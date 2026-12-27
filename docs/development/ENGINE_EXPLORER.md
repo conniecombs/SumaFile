@@ -1,5 +1,11 @@
 # Test the engine from the regular Explorer window
 
+This page covers the isolated test build. For ordinary user-selected
+folders in a matching desktop build, see [Background transfers](BACKGROUND_TRANSFERS.md).
+That desktop route also supports reviewed creation of missing branches,
+interrupted copy decisions and two selected local NTFS volumes. The fixed
+input and output fixture here keeps the narrower compatibility checks.
+
 This opt-in route connects WinUI copy and move commands and the transfer queue
 to an already running local copy engine. Use a disposable Windows stage on
 a fixed NTFS volume. Ordinary launches keep their existing transfer path.

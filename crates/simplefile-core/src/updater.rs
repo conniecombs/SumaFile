@@ -586,11 +586,11 @@ fn launch_installer(path: &Path, folder: &Path) -> Result<StartedSetup, String> 
     // Use the running folder after rechecking its registration.
     // `/D=` must be the last argument and must not be quoted,
     // spaces in the path included: the setup takes the rest of the line.
-    crate::writer_child::spawn(
+    crate::writer_child::spawn_installer(
         std::process::Command::new(path)
             .arg("/S")
+            .arg("/SumaFileUpdate")
             .raw_arg(format!("/D={}", folder.display())),
-        "verified SumaFile installer",
     )
     .map(|launch| StartedSetup {
         registration: launch.registration,

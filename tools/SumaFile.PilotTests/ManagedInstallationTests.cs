@@ -100,13 +100,8 @@ public sealed partial class LocalCopyPilotTests
         }
     }
 
-    [Theory]
-    [InlineData("defer")]
-    [InlineData("resume")]
-    [InlineData("cancel")]
-    public async Task ManagedTransactionControlsOnlyTheCapturedParkedCopy(string result)
+    private static async Task PauseManagedCopyAsync(ManagedSetup setup)
     {
-        using var setup = new ManagedSetup();
         await setup.StartAsync(hold: true);
         var f = setup.Profiles.Single();
         var ct = setup.Ct;
@@ -129,6 +124,19 @@ public sealed partial class LocalCopyPilotTests
             File.Delete(ready);
             while (!(await control.Client.GetLocalCopyPauseAsync(control.Epoch, op, ct)).Paused) await Task.Delay(10, ct);
         }
+    }
+
+    [Theory]
+    [InlineData("defer")]
+    [InlineData("resume")]
+    [InlineData("cancel")]
+    public async Task ManagedTransactionControlsOnlyTheCapturedParkedCopy(string result)
+    {
+        using var setup = new ManagedSetup();
+        await PauseManagedCopyAsync(setup);
+        var f = setup.Profiles.Single();
+        var ct = setup.Ct;
+        var op = setup.Held.ToString("N");
         var request = setup.Request();
         var draining = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var update = setup.Install.ActivateAsync(setup.Build, setup.Candidate, request, ct,
@@ -393,18 +401,20 @@ public sealed partial class LocalCopyPilotTests
         Assert.True(recovered.AllowsLaunch);
     }
 
-    private static async Task InterruptAsync(ManagedSetup setup, PilotConsent consent, string phase)
+    private static async Task InterruptAsync(ManagedSetup setup, PilotConsent consent, string phase,
+        PilotRelease? feedTarget = null)
     {
         var start = new ProcessStartInfo(Path.Combine(setup.Build.Root, PilotGeneration.Launcher))
         {
             WorkingDirectory = setup.Build.Root, UseShellExecute = false, CreateNoWindow = true,
-            ArgumentList = { "--update-trial" }, RedirectStandardInput = true, RedirectStandardOutput = true,
+            ArgumentList = { feedTarget is null ? "--update-trial" : "--feed-trial" },
+            RedirectStandardInput = true, RedirectStandardOutput = true,
         };
         using var bootstrap = Process.Start(start)!;
         setup.Job.Assign(bootstrap);
         var bytes = JsonSerializer.SerializeToUtf8Bytes(new
         {
-            setup.Root, Consent = consent, Target = setup.Candidate, InterruptAfter = phase,
+            setup.Root, Consent = consent, Target = feedTarget ?? setup.Candidate, InterruptAfter = phase,
         });
         await bootstrap.StandardInput.BaseStream.WriteAsync(bytes, setup.Ct);
         bootstrap.StandardInput.Close();

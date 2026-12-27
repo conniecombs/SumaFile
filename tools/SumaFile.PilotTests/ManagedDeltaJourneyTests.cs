@@ -41,10 +41,6 @@ public sealed partial class LocalCopyPilotTests
         Assert.Single(handler.Requested);
     }
 
-    // Simulate losing the coordinator just after a durable phase transition.
-    // The separate supervisor interruption tests exercise real process exits.
-    private sealed class LostFeedCoordinator : Exception;
-
     [DeltaTheory]
     [InlineData("Quiescing", PilotInventory.DataFile)]
     [InlineData("Draining", PilotInventory.Executable)]
@@ -77,16 +73,21 @@ public sealed partial class LocalCopyPilotTests
         // exact predecessor independently before allowing rollback or consent.
         File.WriteAllBytes(damaged, original);
         var consent = Consent();
-        await Assert.ThrowsAsync<LostFeedCoordinator>(() => setup.Install.ActivateFeedAsync(
-            setup.Build, feed, stage.Release, consent, setup.Ct,
-            startupMode: at == "RollingBack" ? "fail" : "normal",
-            cut: phase => { if (phase.ToString() == at) throw new LostFeedCoordinator(); }));
+        // The fresh coordinator rereads the signed head, persists the phase
+        // and exits without running its finally blocks or returning a result.
+        var settings = setup.SettingsFeed();
+        await InterruptAsync(setup, consent, at, stage.Release);
         var pending = setup.Install.Read();
         Assert.Equal(at, pending.Phase.ToString());
         Assert.False(pending.AllowsLaunch);
         Assert.Throws<IOException>(() => profile.Reserve("late.txt"));
 
-        var recovered = await new PilotInstallation(setup.Root).RecoverAsync(setup.Build);
+        var recovery = settings.ReviewRecovery(consent.Transaction);
+        var status = await settings.ExecuteAsync(recovery, setup.Job);
+        var recovered = setup.Install.Read();
+        Assert.Equal(recovered.Phase, status.Phase);
+        Assert.Equal(consent.Transaction, status.Transaction);
+        Assert.False(status.CanRecover);
         Assert.Equal(at is "Quiescing" or "Draining" ? PilotPhase.Deferred : PilotPhase.RolledBack, recovered.Phase);
         Assert.True(recovered.AllowsLaunch);
         Assert.Equal(setup.Baseline.Digest, recovered.Selected.Digest);

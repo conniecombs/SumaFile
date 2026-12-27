@@ -9,13 +9,47 @@ internal sealed partial class PilotDesktopController
     internal async Task ResumeAdmissionAsync(PilotDesktopState shown, CancellationToken ct)
     {
         if (!_background || safeMode || _session is null || !shown.Frozen || shown.Epoch != _session.Epoch
-            || _state?.Epoch != shown.Epoch || _state.AdmissionVersion != shown.AdmissionVersion)
+            || _state is null || _state.Epoch != shown.Epoch || _state.AdmissionVersion != shown.AdmissionVersion)
             throw new InvalidOperationException("Refresh before resuming background transfers.");
         using var lease = FileRevision.AcquirePilotTransitionLock(profile, "background-start.lock");
         var result = await _session.Client.SetLocalCopyAdmissionAsync(_session.Epoch, Guid.NewGuid().ToString("N"),
             shown.AdmissionVersion, false, ct).ConfigureAwait(false);
         if (result.Frozen || result.Epoch != _session.Epoch || result.Version != shown.AdmissionVersion + 1)
             throw new IOException("The engine did not confirm the change. Refresh to check the current state.");
+    }
+
+    internal async Task<Guid> ImportAsync(BackgroundQueue.Review review, string epoch, CancellationToken ct)
+    {
+        using var transition = FileRevision.AcquirePilotTransitionLock(profile, "background-start.lock");
+        await RequireQueueChangeAsync(epoch, ct).ConfigureAwait(false);
+        var id = BackgroundQueue.TransferOwnership(review, ct);
+        Remember(id);
+        _names[id] = review.Copy.Job.FirstSource;
+        ct.ThrowIfCancellationRequested();
+        // Do not wait for a long copy on the dialog. Only the first explicit
+        // command can submit. A reconnect obtains the receipt through replay.
+        _submission = SubmitOnceAsync(_session!.Client, id, null, ct);
+        return id;
+    }
+
+    internal async Task ReturnSavedCopyAsync(BackgroundQueue.Candidate job, string epoch, CancellationToken ct)
+    {
+        using var transition = FileRevision.AcquirePilotTransitionLock(profile, "background-start.lock");
+        await RequireQueueChangeAsync(epoch, ct, returning: true).ConfigureAwait(false);
+        var id = BackgroundQueue.ReturnUnaccepted(job, ct);
+        _recent.Remove(id);
+        _names.Remove(id);
+        _monitors.Remove(id);
+    }
+
+    private async Task RequireQueueChangeAsync(string epoch, CancellationToken ct, bool returning = false)
+    {
+        if (!_background || safeMode || _session is null || _session.Epoch != epoch || _submission is not null
+            || _state is not { Frozen: false } || !returning && _state.CapacityBlock is not null)
+            throw new InvalidOperationException("Refresh and review the saved job again.");
+        var admission = await _session.Client.GetLocalCopyAdmissionAsync(ct).ConfigureAwait(false);
+        if (admission.Epoch != epoch || admission.Frozen || !returning && admission.CapacityBlock is not null)
+            throw new InvalidOperationException("The engine is not accepting new transfers.");
     }
 
     // Reviews must not disappear when subsequent work fills the recent list.
@@ -26,12 +60,11 @@ internal sealed partial class PilotDesktopController
         var operations = await client.GetLocalCopyReviewsAsync(epoch, ct).ConfigureAwait(false);
         if (operations.Length > HistoryLimit) throw new InvalidDataException("Invalid review list.");
         var reviews = new HashSet<Guid>();
-        foreach (var operation in operations.Reverse())
+        foreach (var operation in operations)
         {
             if (!Guid.TryParseExact(operation, "N", out var id) || id == Guid.Empty ||
                 id.ToString("N") != operation || !reviews.Add(id))
                 throw new InvalidDataException("Invalid review operation.");
-            Remember(id);
         }
         return reviews;
     }

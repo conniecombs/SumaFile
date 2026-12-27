@@ -9,6 +9,29 @@ namespace SimpleFile.Tests;
 // supervisor and production Rust binaries. Never resolve an installed copy.
 public sealed partial class BackgroundEngineTests
 {
+    private sealed class TestProfile : IDisposable
+    {
+        private const string Home = "SIMPLEFILE_APP_DATA_DIR", Database = "SIMPLEFILE_METADATA_DB";
+        private readonly string? _home = Environment.GetEnvironmentVariable(Home);
+        private readonly string? _database = Environment.GetEnvironmentVariable(Database);
+
+        public TestProfile(string root, string name)
+        {
+            Assert.True(Guid.TryParseExact(Path.GetFileName(root), "N", out _));
+            Assert.Equal(Path.Combine(root, "app"), BackgroundTransfers.Install, ignoreCase: true);
+            var state = Path.Combine(root, name);
+            Assert.False(Directory.Exists(state));
+            Environment.SetEnvironmentVariable(Home, state);
+            Environment.SetEnvironmentVariable(Database, Path.Combine(state, "metadata.db"));
+        }
+
+        public void Dispose()
+        {
+            Environment.SetEnvironmentVariable(Home, _home);
+            Environment.SetEnvironmentVariable(Database, _database);
+        }
+    }
+
     private sealed class StagedFactAttribute : FactAttribute
     {
         public StagedFactAttribute()
@@ -66,6 +89,7 @@ public sealed partial class BackgroundEngineTests
         // Leave an accepted, published receipt without a client projection.
         var saved = await first.Client.SubmitLocalCopyAsync(id, source, target, ct);
         Assert.Equal("completed", saved.Status);
+        Assert.Empty(Directory.EnumerateFiles(profile, "metadata.db*"));
         Assert.False((await first.Client.GetLocalCopySnapshotAsync(id, ct)).Acknowledged);
 
         using var supervisor = Process.GetProcessById(original.Supervisor);
@@ -90,6 +114,9 @@ public sealed partial class BackgroundEngineTests
         Assert.Equal("original transfer", File.ReadAllText(target));
         await TestExplorerAsync(build.Root, profile, Path.GetDirectoryName(source)!, Path.GetDirectoryName(target)!,
             recovered, ct);
+        Assert.Empty(Directory.EnumerateFiles(profile, "metadata.db*"));
+        if (Environment.GetEnvironmentVariable("SUMAFILE_BACKGROUND_SECOND_DRIVE") is { Length: 1 } second)
+            await QualifyVolumesAsync(build.Root, profile, root, second[0], recovered, ct);
         if (Environment.GetEnvironmentVariable("SUMAFILE_BACKGROUND_DESKTOP_SMOKE") == "1")
             await TestDesktopAsync(build, profile, Path.GetDirectoryName(source)!, Path.GetDirectoryName(target)!,
                 recovered, containment, ct);

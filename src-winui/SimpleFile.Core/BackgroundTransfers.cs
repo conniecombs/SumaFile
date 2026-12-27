@@ -48,12 +48,14 @@ internal static class BackgroundTransfers
         return Profile;
     }
 
-    internal static void RequireVolume(string path)
+    internal static void RequireVolume(string path, bool selectedData = false)
     {
         if (!DrivePath(path)) throw new InvalidDataException("Choose a local drive.");
         var drive = new DriveInfo(path[..3]);
-        if (drive.DriveType != DriveType.Fixed || drive.DriveFormat != "NTFS")
-            throw new InvalidDataException("Background transfers require a fixed NTFS drive.");
+        var kind = drive.DriveType;
+        if ((kind != DriveType.Fixed && !(selectedData && kind == DriveType.Removable)) || drive.DriveFormat != "NTFS")
+            throw new InvalidDataException(selectedData ? "Choose a local NTFS drive." :
+                "The background queue must be on a fixed NTFS drive.");
     }
 
     internal static void RequireSeparateFolders(string input, string output)

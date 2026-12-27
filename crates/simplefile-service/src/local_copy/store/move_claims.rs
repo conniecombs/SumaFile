@@ -145,7 +145,7 @@ impl Claim {
         }
         // A mirror only reserves a directory name. It never owns a staged
         // file or moves an existing object, even after an interruption.
-        if proposal.action == super::Action::CreateFolder {
+        if proposal.folder().is_some() {
             return Ok(());
         }
         let source = catalog::identity(&receipt.source_revision)

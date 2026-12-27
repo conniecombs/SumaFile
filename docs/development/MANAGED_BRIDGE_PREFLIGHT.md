@@ -31,8 +31,10 @@ verified path. A scan alone cannot fence legacy clients on a shared profile.
 ## What closes today
 
 * [Settings](../../src-winui/SimpleFile.App/SettingsWindow.Tools.cs#L185-L269)
-  asks about this window's active and queued counts. Zero skips the warning.
-  Placement, layout and settings saves are best effort. Starting Setup
+  defers for active or queued transfers, other utility work, archive tasks
+  or pending queue writes. The user confirms restart. A failed workspace
+  save prevents launch. Recheck after saving and again before voluntary
+  shutdown. Starting Setup
   blocks duplicate launches for this session. Users can still cancel a
   transfer if Setup refuses the upgrade. Only actual window closure
   [suppresses cancellation during cleanup](../../src-winui/SimpleFile.Core/FileOperationService.cs#L475-L480).
@@ -47,8 +49,15 @@ verified path. A scan alone cannot fence legacy clients on a shared profile.
   clients, rejects explicit `install_ready=false` and checks the release URL
   and filename. It checks declared size, SHA-256, detached Ed25519 signature
   and numeric PE product version. [Launch](../../crates/simplefile-core/src/updater.rs#L513-L620)
-  returns after spawning setup with `/S` and a final unquoted `/D=<running service folder>`.
+  returns after spawning setup with `/S /SumaFileUpdate` and a final unquoted `/D=<running service folder>`.
   The caller gets no setup completion or health result.
+* The [installation gate](../../packaging/winui/InstallationGate.nsh)
+  uses the same volume serial and directory file index as both launchers.
+  The service gives Setup its account mode handle. Setup needs to claim
+  the installation separately, so it waits up to 30 seconds on an in-app
+  update. Manual Setup and uninstall refuse a busy gate immediately.
+  An existing mutex, unknown object type or inaccessible folder cannot
+  authorize maintenance. Only the successful creator proceeds.
 * [Setup and Uninstall](../../packaging/winui/sumafile-winui.nsi) share a
   [folder check](../../packaging/winui/SetupOwnership.nsh) before and after
   process shutdown. A first install needs a missing or empty local folder.
@@ -62,8 +71,10 @@ verified path. A scan alone cannot fence legacy clients on a shared profile.
   used for termination, wait up to five seconds per match and scan again.
   An incomplete snapshot, unresolved process or observed relaunch blocks
   file replacement. A process that already exited or a verified unrelated
-  copy can be skipped. Silent success relaunches the app only if Setup
-  terminated its `SumaFile.exe`. See the [release guide](UPDATER_RELEASE.md).
+  copy can be skipped. Transfer-capable installations require every
+  participant to exit voluntarily. The legacy shutdown path remains for
+  older setups. Silent success relaunches a stopped legacy window or a
+  requested in-app update. See the [release guide](UPDATER_RELEASE.md).
 * Setup replaces bundled and optional setup-owned plugin directories in place.
   [Six selection flags](../../packaging/winui/sumafile-winui.nsi#L166-L228)
   load for the registered path, with explicit switches taking precedence.

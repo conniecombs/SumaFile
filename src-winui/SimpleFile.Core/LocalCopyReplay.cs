@@ -111,6 +111,43 @@ internal static class LocalCopyReplay
             else if (phase == 2 || change.Receipt is not null)
                 throw new InvalidDataException("Missing or unexpected local copy receipt.");
         }
+        if (page.ActiveOperations is not { } active) return;
+        if (after != 0 || through != 0 || active.Length > 64 || active.Length > page.HighWater)
+            throw new InvalidDataException("Unexpected active copy list.");
+        var seen = new HashSet<Guid>();
+        foreach (var operation in active)
+            if (!Guid.TryParseExact(operation, "N", out var id) || id == Guid.Empty || operation != id.ToString("N")
+                || !seen.Add(id) || phases.GetValueOrDefault(id) > 1)
+                throw new InvalidDataException("Invalid active copy identity.");
+        if (!page.HasMore && !seen.SetEquals(phases.Where(entry => entry.Value == 1).Select(entry => entry.Key)))
+            throw new InvalidDataException("The active copy list disagrees with its history.");
+    }
+
+    // The caller has already checked the initial page and its epoch. Older
+    // peers omit the active list, so replay only to that original watermark.
+    internal static async Task<Guid[]> ActiveAsync(NamedPipeJsonClient client, LocalCopyPage first, CancellationToken ct)
+    {
+        if (first.ActiveOperations is { } live) return live.Select(id => Guid.ParseExact(id, "N")).ToArray();
+        var states = new Dictionary<string, int>(StringComparer.Ordinal);
+        var page = first;
+        while (true)
+        {
+            foreach (var change in page.Entries)
+            {
+                var phase = Phase(change.State);
+                if (phase != states.GetValueOrDefault(change.OperationId) + 1)
+                    throw new InvalidDataException("The copy history is inconsistent.");
+                states[change.OperationId] = phase;
+            }
+            if (!page.HasMore) break;
+            var after = page.NextSequence;
+            page = await client.GetLocalCopyPageAsync(first.Epoch, after, first.HighWater, 64, ct).ConfigureAwait(false);
+            ValidatePage(page, first.Epoch, after, first.HighWater, 64);
+        }
+        var active = states.Where(entry => entry.Value == 1).Select(entry => Guid.ParseExact(entry.Key, "N")).ToArray();
+        if (active.Length > 64) throw new InvalidDataException("Too many outstanding copies.");
+        Array.Reverse(active);
+        return active;
     }
 
     private static int Phase(string state) => state switch

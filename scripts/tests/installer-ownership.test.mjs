@@ -66,9 +66,9 @@ test('Setup requires ownership before stopping processes or writing to an existi
   const install = section('SumaFile (required)');
   const check = install.indexOf('Call SetupOwnership');
   assert.ok(check >= 0);
-  assert.match(install, /Call SetupOwnership\s+\$\{If\} \$0 == "registered"\s+Call StopInstalledProcesses/u);
+  assert.match(install, /Call SetupOwnership\s+\$\{If\} \$0 == "registered"\s+Call EnterMaintenance\s+Call SetupOwnership\s+StrCmp \$0 "registered" 0 foreign\s+Call StopInstalledProcesses/u);
   assert.match(install, /Call StopInstalledProcesses[\s\S]*?Call SetupOwnership\s+StrCmp \$0 "registered" 0 foreign/u);
-  assert.match(install, /\$\{ElseIf\} \$0 != "fresh"\s+foreign:\s+MessageBox .*\/SD IDOK\s+SetErrorLevel 2\s+Abort/u);
+  assert.match(install, /\$\{ElseIf\} \$0 == "fresh"\s+StrCmp \$UpdateRequested 1 foreign\s+CreateDirectory "\$INSTDIR"\s+Call EnterMaintenance\s+Call SetupOwnership\s+StrCmp \$0 "fresh" 0 foreign\s+\$\{Else\}\s+foreign:\s+MessageBox .*\/SD IDOK\s+SetErrorLevel 2\s+Abort/u);
   for (const prefix of ['', 'un.']) {
     assert.ok(nsis.includes('!insertmacro DefineSetupOwnership "' + prefix + '"'));
   }
@@ -87,7 +87,7 @@ test('Setup requires ownership before stopping processes or writing to an existi
 
 test('the uninstaller removes its folder whole only because of that check, and the script says so', () => {
   const uninstall = section('Uninstall');
-  assert.match(uninstall, /Call un\.SetupOwnership\s+\$\{If\} \$0 == "registered"\s+Call un\.StopInstalledProcesses/u);
+  assert.match(uninstall, /Call un\.SetupOwnership\s+\$\{If\} \$0 == "registered"\s+Call un\.EnterMaintenance\s+Call un\.SetupOwnership\s+StrCmp \$0 "registered" 0 invalid\s+Call un\.StopInstalledProcesses/u);
   assert.match(uninstall, /Call un\.StopInstalledProcesses\s+Call un\.SetupOwnership[\s\S]*?\$\{If\} \$0 != "registered"[\s\S]*?Abort[\s\S]*?DeleteShortcut/u);
   assert.match(uninstall, /RMDir \/r "\$INSTDIR"/u);
   assert.match(nsis, /; The uninstaller removes \$INSTDIR whole[^\n]*\n(?:\s*;[^\n]*\n)*/u);

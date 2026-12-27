@@ -16,6 +16,9 @@
     <Compile Remove="Measurements/**/*.cs" Condition="'$(SumaFileDeltaMeasurements)' != 'true'" />
     <ProjectReference Include="../../src-winui/SimpleFile.Core/SimpleFile.Core.csproj" />
     <Compile Include="../../src-winui/SimpleFile.Tests/LocalCopy*Tests.cs" />
+    <Compile Include="../SumaFile.PilotSettings/PilotSettingsSession.cs" />
+    <Compile Include="../SumaFile.PilotSettings/PilotPreparation.cs" />
+    <None Update="smoke-update-settings.ps1" CopyToOutputDirectory="PreserveNewest" />
     <Compile Include="../../src-winui/SimpleFile.Tests/LocalEngineTheoryAttribute.cs" />
     <PackageReference Include="Microsoft.NET.Test.Sdk" Version="18.13.0" />
     <PackageReference Include="xunit" Version="2.9.3" />

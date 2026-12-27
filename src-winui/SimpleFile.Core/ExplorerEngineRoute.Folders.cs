@@ -4,26 +4,29 @@ internal sealed partial class ExplorerEngineRoute
 {
     internal const int FolderLimit = 64;
 
-    // This command selects files. It never creates directories or claims
-    // that a directory tree has been committed as one operation.
+    // The original files-only command still requires existing directories.
+    // Creating a tree requires a separate, explicit review of every new name.
     internal Task<TransferOperationViewModel[]> EnqueueFolderAsync(TransferManagerViewModel manager,
         string sourceFolder, string destinationParent, TransferTarget? chosen,
-        Func<EngineConflictReview, Task<bool>>? review = null) =>
-        PrepareFolderAsync(manager, sourceFolder, destinationParent, chosen, review, null, null);
+        Func<EngineConflictReview, Task<bool>>? review = null, EngineFolderRequest? folders = null,
+        Func<bool>? stillCurrent = null) =>
+        PrepareFolderAsync(manager, sourceFolder, destinationParent, chosen, new(review, null, stillCurrent, folders));
 
     internal Task<TransferOperationViewModel[]> EnqueueMoveFolderAsync(TransferManagerViewModel manager,
         string sourceFolder, string destinationParent, Func<IReadOnlyList<EngineMoveItem>, Task<bool>> confirm,
-        Func<bool>? stillCurrent = null)
+        Func<bool>? stillCurrent = null, EngineFolderRequest? folders = null)
     {
         ArgumentNullException.ThrowIfNull(confirm);
-        return PrepareFolderAsync(manager, sourceFolder, destinationParent, null, null, confirm, stillCurrent);
+        return PrepareFolderAsync(manager, sourceFolder, destinationParent, null, new(null, confirm, stillCurrent, folders));
     }
 
     private Task<TransferOperationViewModel[]> PrepareFolderAsync(TransferManagerViewModel manager,
         string sourceFolder, string destinationParent, TransferTarget? chosen,
-        Func<EngineConflictReview, Task<bool>>? review, Func<IReadOnlyList<EngineMoveItem>, Task<bool>>? confirmMove,
-        Func<bool>? stillCurrent)
+        SelectionReview decisions)
     {
+        var folders = decisions.Folders;
+        if (folders is not null && (Browser is null || decisions.Current is null))
+            throw new InvalidOperationException("Creating a tree requires a reviewed background transfer.");
         if (sourceFolder == Input || !LocalCopyScope.IsFolder(Input, sourceFolder) ||
             !LocalCopyScope.IsFolder(Output, destinationParent) ||
             chosen is not null && chosen.Path != destinationParent)
@@ -32,18 +35,15 @@ internal sealed partial class ExplorerEngineRoute
         var target = Path.Combine(destinationParent, Path.GetFileName(sourceFolder));
         if (!LocalCopyScope.IsFolder(Output, target))
             throw new InvalidOperationException("The matching output folder is outside the supported path depth.");
-        // File selections bind their immediate parents. Also compare branches
-        // with no direct files, in case a subtree was reattached during review.
-        Dictionary<string, string>? reviewedFolders = confirmMove is null ? null : new(StringComparer.Ordinal);
-        return PrepareAsync(manager, chosen, sourceFolder, destinationParent, 1, review,
-            (pins, ct) => InspectFolderTree(sourceFolder, target, pins, ct, reviewedFolders), confirmMove, stillCurrent);
+        return PrepareAsync(manager, chosen, sourceFolder, destinationParent, folders is null ? 1 : 0, decisions,
+            (pins, ct) => InspectFolderTree(sourceFolder, target, pins, ct, decisions.Move is not null, folders is not null));
     }
 
-    private List<Selection> InspectFolderTree(string source, string target, LocalCopyScope pins, CancellationToken ct,
-        Dictionary<string, string>? reviewedFolders)
+    private SelectionBatch InspectFolderTree(string source, string target, LocalCopyScope pins, CancellationToken ct,
+        bool move, bool allowCreation)
     {
         var files = new List<Selection>();
-        var folders = new List<(string Path, string Revision)>();
+        var folders = new List<Branch>();
         var options = new EnumerationOptions
         {
             AttributesToSkip = 0, IgnoreInaccessible = false, RecurseSubdirectories = false,
@@ -55,12 +55,10 @@ internal sealed partial class ExplorerEngineRoute
                 throw new IOException($"Cannot transfer through a link, offline folder or device. Check {path}.");
             var version = FileRevision.Read(path);
             if (version.Length == 0) throw new IOException($"Cannot identify the folder {path}.");
-            if (reviewedFolders is not null && !reviewedFolders.TryAdd(path, version) && reviewedFolders[path] != version)
-                throw new IOException($"A folder changed during move review. Check {path}.");
             return version;
         }
 
-        void Walk(string from, string to)
+        void Walk(string from, string to, bool parentMissing = false)
         {
             ct.ThrowIfCancellationRequested();
             if (folders.Count >= FolderLimit)
@@ -69,9 +67,11 @@ internal sealed partial class ExplorerEngineRoute
                 throw new InvalidOperationException("A folder name or path depth is unsupported.");
 
             pins.Pin(from);
-            pins.Pin(to);
-            folders.Add((from, CheckFolder(from)));
-            CheckFolder(to);
+            var missing = parentMissing || allowCreation && LocalCopyScope.Vacant(to);
+            if (missing) LocalCopyPilot.RequireFolderPair(_profile, from, to);
+            else pins.Pin(to);
+            folders.Add(new(from, to, CheckFolder(from), missing ? null : CheckFolder(to),
+                LocalCopyScope.Identity(from), parentMissing ? null : LocalCopyScope.Identity(to)));
             int before = files.Count;
             // One level at a time. Check each child before it can become
             // an enumeration root. Do not hide inaccessible or system items.
@@ -82,29 +82,37 @@ internal sealed partial class ExplorerEngineRoute
                     throw new IOException($"Cannot transfer a link, offline item or device. Check {entry.FullName}.");
                 if (entry is DirectoryInfo)
                 {
-                    Walk(entry.FullName, Path.Combine(to, entry.Name));
+                    Walk(entry.FullName, Path.Combine(to, entry.Name), missing);
                     continue;
                 }
                 if (files.Count >= SelectionLimit)
                     throw new InvalidOperationException($"Choose a tree containing at most {SelectionLimit} files.");
                 if (!LocalCopyScope.Accepts(Input, Output, entry.FullName, to))
                     throw new IOException($"Cannot transfer this file name. Check {entry.FullName}.");
-                files.Add(InspectFile(entry.FullName, to, move: reviewedFolders is not null));
+                if (allowCreation)
+                    BackgroundTransfers.CheckPair(Path.GetDirectoryName(_profile)!, entry.FullName, Path.Combine(to, entry.Name));
+                files.Add(missing ? InspectPendingFile(entry.FullName, to, move) : InspectFile(entry.FullName, to, move));
             }
-            if (files.Count == before)
+            if (!allowCreation && files.Count == before)
                 throw new InvalidOperationException($"This command transfers files only. The folder {from} is empty.");
         }
 
         Walk(source, target);
         // Directory pins prevent alias swaps, but do not stop changes to
         // membership. Reject observed drift before submitting the first row.
-        foreach (var (path, revision) in folders)
+        foreach (var branch in folders)
         {
             ct.ThrowIfCancellationRequested();
-            if (FileRevision.Read(path) != revision)
-                throw new IOException($"The input folder changed during selection. Check {path}.");
+            if (FileRevision.Read(branch.Source) != branch.Revision)
+                throw new IOException($"The input folder changed during selection. Check {branch.Source}.");
         }
         files.Sort((a, b) => StringComparer.OrdinalIgnoreCase.Compare(a.Source, b.Source));
-        return files;
+        if (move && files.Count == 0)
+            throw new InvalidOperationException("There are no files to move. Use Copy folder contents to create empty folders.");
+        if (files.Count == 0 && folders.All(branch => !branch.Missing))
+            throw new InvalidOperationException("The matching folders already exist and there are no files to copy.");
+        if (folders.Any(branch => branch.Missing) && !PilotInstallation.SupportsFolderCreation(_profile))
+            throw new InvalidDataException("This installation cannot read folder creation tickets.");
+        return new(files, [.. folders.OrderBy(branch => branch.Source, StringComparer.Ordinal)]);
     }
 }

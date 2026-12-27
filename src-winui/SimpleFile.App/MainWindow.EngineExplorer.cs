@@ -58,29 +58,24 @@ public sealed partial class MainWindow
         var destination = workspace.Secondary.Path;
         var captured = CaptureEngineReview(workspace);
         bool Current() => captured() && CanCopyEngineSelection(workspace, ActiveSelectedRows, folderContents);
-        async Task<bool> ConfirmAsync(IReadOnlyList<EngineMoveItem> files)
+        Task<bool> ConfirmAsync(IReadOnlyList<EngineMoveItem> files)
         {
             if (!Current()) throw new InvalidOperationException("The selection changed. Select the files again.");
-            var warning = (folderContents ? "This includes hidden and system files. All source folders stay in place. " : "") +
-                "Each successful move removes the file from input. No existing file will be replaced. " +
-                (files.Count > 1 ? "Files move independently. Some may move even if others fail or are cancelled. " : "") +
-                "Once a file starts moving, it cannot be paused or cancelled.";
-            var dialog = new ContentDialog
-            {
-                XamlRoot = Content.XamlRoot,
-                Title = files.Count == 1 ? "Move one file?" : $"Move {files.Count} files?",
-                Content = EngineConflictDialog.ReviewContent(warning, files.Select(file => $"From {file.Source}\nTo {file.Destination}")),
-                PrimaryButtonText = files.Count == 1 ? "Move file" : $"Move {files.Count} files",
-                CloseButtonText = "Cancel",
-                DefaultButton = ContentDialogButton.Close,
-            };
-            return await DialogHost.ShowIfFreeAsync(dialog) == ContentDialogResult.Primary;
+            return EngineMoveDialog.ConfirmAsync(Content.XamlRoot, files, folderContents);
         }
         if (folderContents) SetStatusText($"Checking {rows[0].Name} and its matching output folders…");
+        var folders = folderContents && engine.Browser is not null ? ReviewFolders(workspace, move: true) : null;
         await QueueEngineCopiesAsync(workspace, destination, _ => folderContents
-            ? engine.EnqueueMoveFolderAsync(manager, sources[0], destination, ConfirmAsync, Current)
-            : engine.EnqueueMoveAsync(manager, sources, destination, ConfirmAsync, Current), move: true);
+            ? engine.EnqueueMoveFolderAsync(manager, sources[0], destination, ConfirmAsync, Current, folders)
+            : engine.EnqueueMoveAsync(manager, sources, destination, ConfirmAsync, Current), move: true, folders: folders);
     }
+
+    private EngineFolderRequest ReviewFolders(ExplorerWorkspace workspace, bool move) =>
+        new(plan => EngineFolderDialog.ConfirmTreeAsync(Content.XamlRoot, plan, move), new Progress<int>(count =>
+        {
+            if (!_engineBrowserClosed && ReferenceEquals(workspace, _workspace))
+                SetStatusText($"Created {count} matching folders…");
+        }));
 
     private async Task CreateEngineFolderAsync(ExplorerEngineRoute engine, ExplorerWorkspace workspace)
     {
@@ -112,19 +107,10 @@ public sealed partial class MainWindow
             return;
         }
 
-        var review = new ContentDialog
-        {
-            XamlRoot = Content.XamlRoot,
-            Title = "Copy folder contents?",
-            Content = $"From input{source[engine.Input.Length..]}\nTo output{target[engine.Output.Length..]}\n\n" +
-                "This includes hidden files. All matching folders must already exist. Folder settings stay unchanged.\n\n" +
-                $"Copy up to {ExplorerEngineRoute.SelectionLimit} files across up to {ExplorerEngineRoute.FolderLimit} folders. " +
-                "Empty branches and links are unsupported. Existing files stay untouched. Only new copies can be undone.",
-            PrimaryButtonText = "Copy files",
-            CloseButtonText = "Cancel",
-            DefaultButton = ContentDialogButton.Close,
-        };
-        if (await DialogHost.ShowIfFreeAsync(review) != ContentDialogResult.Primary || _engineBrowserClosed) return;
+        EngineFolderRequest? folders = null;
+        if (engine.Browser is not null) folders = ReviewFolders(workspace, move: false);
+        else if (!await EngineFolderDialog.ConfirmFilesAsync(Content.XamlRoot, engine, source, target)) return;
+        if (_engineBrowserClosed) return;
         if (!stillCurrent() || !CanCopyEngineSelection(workspace, ActiveSelectedRows, folderContents: true))
         {
             SetStatusText("The selection or destination changed. Select the folder again.");
@@ -132,13 +118,14 @@ public sealed partial class MainWindow
         }
         SetStatusText($"Checking {rows[0].Name} and its matching output folders…");
         await QueueEngineCopiesAsync(workspace, destination,
-            reviewConflicts => engine.EnqueueFolderAsync(manager, source, destination, null, reviewConflicts));
+            reviewConflicts => engine.EnqueueFolderAsync(manager, source, destination, null, reviewConflicts,
+                folders, stillCurrent), folders: folders);
     }
 
     private delegate Task<TransferOperationViewModel[]> EnqueueReviewedCopies(Func<EngineConflictReview, Task<bool>> review);
 
     private async Task<TransferRunStatus> QueueEngineCopiesAsync(ExplorerWorkspace workspace, string destination,
-        EnqueueReviewedCopies enqueue, bool move = false)
+        EnqueueReviewedCopies enqueue, bool move = false, EngineFolderRequest? folders = null)
     {
         if (!EngineFoldersReady(workspace)) return TransferRunStatus.NoOp;
         if (destination != workspace.Secondary.Path)
@@ -165,7 +152,17 @@ public sealed partial class MainWindow
             return TransferRunStatus.NoOp;
         }
 
+        finally
+        {
+            if (folders is { Created: > 0 } && !_engineBrowserClosed && ReferenceEquals(_workspace, workspace))
+                await workspace.RefreshAffectedPanesAsync([destination], CancellationToken.None);
+        }
         if (_engineBrowserClosed) return TransferRunStatus.NoOp;
+        if (rows.Length == 0 && folders is { Created: > 0 })
+        {
+            SetStatusText($"Created {folders.Created} matching folders.");
+            return TransferRunStatus.Completed;
+        }
         if (rows.Length == 0)
         {
             SetStatusText(move ? "Move cancelled. No files were queued." : "Copy cancelled. No files were queued.");
@@ -180,8 +177,8 @@ public sealed partial class MainWindow
         var outcomes = await Task.WhenAll(rows.Select(row => row.CompletionTask));
         if (_engineBrowserClosed || rows.Any(row => row.EndedByReset) || !ReferenceEquals(_workspace, workspace))
             return TransferRunStatus.NoOp;
-        var completed = outcomes.Count(status => status == TransferOperationStatus.Completed);
-        if (completed > 0 || move || replace)
+        var result = EngineTransferResult.Summarize(outcomes, rows[0].Sources[0], move, replace);
+        if (result.AnyCompleted || move || replace)
         {
             // A lost move reply can still mean the input name disappeared.
             var affected = rows.Select(row => row.Destination).Append(destination);
@@ -196,29 +193,9 @@ public sealed partial class MainWindow
             try { await workspace.RefreshAffectedPanesAsync(affected.Distinct(StringComparer.OrdinalIgnoreCase), CancellationToken.None); }
             catch (Exception error) { ShowMessage("Refresh the affected folders", error.Message, InfoBarSeverity.Warning); }
         }
-        if (completed == rows.Length)
-        {
-            var label = completed == 1 ? Path.GetFileName(rows[0].Sources[0]) : $"{completed} files";
-            SetStatusText(replace ? $"Replaced {label}. The original is retained for Undo in the copy window."
-                : move ? $"Moved {label}. Check the copy window for Undo."
-                : $"Copied {label}. Undo is available in the copy window.");
-            return TransferRunStatus.Completed;
-        }
-        var failed = outcomes.Count(status => status == TransferOperationStatus.Failed);
-        var cancelled = outcomes.Count(status => status == TransferOperationStatus.Cancelled);
-        var skipped = outcomes.Count(status => status == TransferOperationStatus.Skipped);
-        if (skipped == rows.Length)
-        {
-            SetStatusText(skipped == 1 ? "Skipped one existing file. Nothing was replaced."
-                : $"Skipped {skipped} existing files. Nothing was replaced.");
-            return TransferRunStatus.Skipped;
-        }
-        if (rows.Length == 1 && failed == 1)
+        if (rows.Length == 1 && result.Status == TransferOperationStatus.Failed)
             ShowMessage(move ? "Engine move" : "Engine copy", rows[0].ErrorMessage, InfoBarSeverity.Warning);
-        else if (move && rows.Length == 1) SetStatusText("Move cancelled before starting.");
-        else if (move) SetStatusText($"{completed} moved, {cancelled} cancelled, {failed} failed or unconfirmed. Check Transfers and both folders.");
-        else SetStatusText($"{completed} copied, {skipped} skipped, {cancelled} cancelled, {failed} failed or unconfirmed. Check Transfers for details.");
-        return failed > 0 ? TransferRunStatus.Failed :
-            cancelled > 0 ? TransferRunStatus.Cancelled : TransferRunStatus.Completed;
+        else SetStatusText(result.Message);
+        return TransferStatusToRunStatus(result.Status);
     }
 }

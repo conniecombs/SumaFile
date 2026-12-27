@@ -24,6 +24,11 @@ public sealed partial class LocalCopyPilotTests
         var approval = setup.ApproveBridge();
         var before = setup.SelectionBytes();
 
+        // New participants fence the whole tree, including writers with
+        // names a legacy process scan cannot recognize.
+        using (WriterModeGate.EnterInstallation(setup.Legacy))
+            Assert.Equal(3, await setup.LaunchBridgeAsync(approval));
+        Assert.Equal(before, setup.SelectionBytes());
         var nonce = Guid.NewGuid().ToString("N");
         using var waiting = new EventWaitHandle(false, EventResetMode.ManualReset, @"Local\SumaFile.Bridge.Waiting." + nonce);
         using var release = new EventWaitHandle(false, EventResetMode.ManualReset, @"Local\SumaFile.Bridge.Release." + nonce);
@@ -46,6 +51,8 @@ public sealed partial class LocalCopyPilotTests
             // the handle it will wait on. No sleeps or PID guesses.
             Assert.True(await Task.Run(() => waiting.WaitOne(TimeSpan.FromSeconds(10)), setup.Ct));
             Assert.False(owner.HasExited);
+            Assert.Throws<IOException>(() => WriterModeGate.EnterInstallation(setup.Legacy));
+            using (WriterModeGate.EnterInstallation(setup.Root)) { }
             if (exitInTime) release.Set();
             Assert.Equal(exitInTime ? 0 : 3, await bridge);
             if (!exitInTime)
@@ -61,6 +68,7 @@ public sealed partial class LocalCopyPilotTests
             await owner.WaitForExitAsync(setup.Ct);
         }
         Assert.Equal(19, owner.ExitCode);
+        using (WriterModeGate.EnterInstallation(setup.Legacy)) { }
         if (!exitInTime) Assert.Equal(0, await setup.LaunchBridgeAsync(approval));
         Assert.Equal(setup.Candidate.Digest, setup.Install.Read().Selected.Digest);
     }

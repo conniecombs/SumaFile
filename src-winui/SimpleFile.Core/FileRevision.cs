@@ -10,6 +10,19 @@ namespace SimpleFile.Core;
 /// </summary>
 internal static partial class FileRevision
 {
+    // Same BY_HANDLE_FILE_INFORMATION fields as InstallationGate.nsh and
+    // writer_mode.rs. A short name or directory alias must join the same gate.
+    internal static string InstallationKey(string directory)
+    {
+        var path = NativePath.Win32Path(Path.TrimEndingDirectorySeparator(Path.GetFullPath(directory)))
+            ?? throw new IOException("Cannot identify the SumaFile installation path.");
+        using var handle = CreateFileW(path, 0x80, 7, IntPtr.Zero, 3, 0x02000000, IntPtr.Zero);
+        if (handle.IsInvalid || !GetFileInformationByHandle(handle, out var info)
+            || (info.IndexHigh | info.IndexLow) == 0)
+            throw new IOException("Cannot identify the SumaFile installation folder.");
+        return $@"Global\SumaFile.Install.v1.{info.VolumeSerial:X8}.{info.IndexHigh:X8}.{info.IndexLow:X8}";
+    }
+
     internal static string Read(string path)
     {
         if (string.IsNullOrEmpty(path)) return "";

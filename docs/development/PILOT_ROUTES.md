@@ -1,5 +1,9 @@
 # Maintenance boundary for the local copy pilot
 
+For the packaged product supervisor and its distinct queue binding, see
+[Background transfers](BACKGROUND_TRANSFERS.md). The fixture commands and
+its managed installation certificates apply only to the fixture.
+
 The [opt-in Explorer client](ENGINE_EXPLORER.md) submits the qualified
 copy over the existing engine connection. Its separate browser service
 enforces a restricted handshake and an explicit method list on both ends.
@@ -11,9 +15,10 @@ Ordinary processes in this build participate in the Windows gate below.
 
 The ordinary desktop, shell entry points and ordinary service may address
 arbitrary paths through commands, plugins, Sync, workflows or recovery.
-They can run together. The engine, service adapter, browser, control window,
-Explorer, supervisor and pilot client can also run together. Windows blocks
-mixing those groups for the same account, even across sessions, installations
+They can run together. The fixture and the product background workspace
+each have their own group for the engine, browser, control window,
+Explorer, supervisor and clients. Windows blocks mixing these three
+groups for the same account, even across sessions, installations
 and profile overrides. A blocked launch must exit before opening settings,
 starting helpers or creating work. Close the other group and wait for its
 remaining tasks before retrying.
@@ -21,7 +26,8 @@ remaining tasks before retrying.
 [WriterModeGate.cs](../../src-winui/SimpleFile.Core/WriterModeGate.cs)
 and [writer_mode.rs](../../crates/simplefile-service/src/writer_mode.rs)
 use one account-specific kernel object name. Ordinary processes create
-or join an event, engine participants a semaphore. Windows resolves creation
+or join an event, fixture participants a semaphore and the product
+background participants a mutex. Windows resolves creation
 and type compatibility atomically. Every participant holds its own handle
 until exit. No heartbeat, process scan or stale file can release another
 participant. The engine still checks each profile, operation, destination

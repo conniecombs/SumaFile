@@ -46,32 +46,13 @@ internal sealed partial class ExplorerEngineRoute
 
     private async Task<List<Observed>> DiscoverAsync(NamedPipeJsonClient client, CancellationToken ct)
     {
-        var states = new Dictionary<string, string>(StringComparer.Ordinal);
-        long after = 0, through = 0;
-        do
-        {
-            var epoch = after == 0 ? "" : _epoch;
-            var page = await client.GetLocalCopyPageAsync(epoch, after, through, 64, ct).ConfigureAwait(false);
-            LocalCopyReplay.ValidatePage(page, epoch, after, through, 64);
-            if (page.Epoch != _epoch) throw new InvalidDataException("Unexpected engine restart.");
-            foreach (var change in page.Entries)
-            {
-                var previous = states.GetValueOrDefault(change.OperationId);
-                if ((previous, change.State) is not ((null, "accepted") or
-                    ("accepted", "completed" or "failed" or "needsReview") or
-                    ("completed" or "failed" or "needsReview", "acknowledged")))
-                    throw new InvalidDataException("The copy history is inconsistent.");
-                states[change.OperationId] = change.State;
-            }
-            after = page.NextSequence;
-            through = page.HighWater;
-        } while (after < through);
+        var page = await client.GetLocalCopyPageAsync("", 0, 0, 64, ct).ConfigureAwait(false);
+        LocalCopyReplay.ValidatePage(page, "", 0, 0, 64);
+        if (page.Epoch != _epoch) throw new InvalidDataException("Unexpected engine restart.");
+        var active = await LocalCopyReplay.ActiveAsync(client, page, ct).ConfigureAwait(false);
         var result = new List<Observed>();
-        foreach (var (operation, state) in states)
+        foreach (var id in active)
         {
-            if (state != "accepted") continue;
-            if (result.Count >= 64) throw new InvalidDataException("Too many outstanding copies.");
-            var id = Guid.ParseExact(operation, "N");
             var proposal = LocalCopyPilot.ReadTransfer(_profile, id, ct);
             if (!proposal.Accepted) throw new InvalidDataException("Missing copy acceptance.");
             result.Add(new(id, proposal.Source, proposal.Destination, proposal.Move, proposal.Replace));

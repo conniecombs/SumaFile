@@ -150,21 +150,21 @@ public sealed partial class BackgroundEngineTests
     }
 
     private static async Task<Process> LaunchWindowAsync(string root, string input, string output, bool open,
-        JobObject containment, CancellationToken ct)
+        JobObject containment, CancellationToken ct, bool conflict = false)
     {
         var start = new ProcessStartInfo(Path.Combine(root, "SumaFile.exe"))
         {
             UseShellExecute = false, CreateNoWindow = true, WindowStyle = ProcessWindowStyle.Hidden,
             WorkingDirectory = root,
         };
-        if (open) start.ArgumentList.Add("--background-transfers");
+        if (open || conflict) start.ArgumentList.Add("--background-transfers");
         start.Environment["SUMAFILE_BACKGROUND_INPUT"] = input;
         start.Environment["SUMAFILE_BACKGROUND_OUTPUT"] = output;
         var window = Process.Start(start)!;
         try
         {
             containment.Assign(window);
-            await VerifyWindowAsync(window, root, containment, open ? "-Open" : "-Safe", ct);
+            await VerifyWindowAsync(window, root, containment, conflict ? "-Conflict" : open ? "-Open" : "-Safe", ct);
             return window;
         }
         catch { window.Dispose(); throw; }
