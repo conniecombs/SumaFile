@@ -57,22 +57,39 @@ function New-HistoricalSandboxXml([string]$Run, [string]$Case, [string]$PlanSha2
 "@
 }
 
+function Assert-HistoricalTextFields($Record, [string[]]$Fields) {
+    # PowerShell comparisons coerce the right operand to the left operand's
+    # type. A JSON boolean true could otherwise compare equal to 'Passed'.
+    if ($Record -isnot [System.Management.Automation.PSCustomObject]) {
+        throw 'Expected a JSON object for historical evidence.'
+    }
+    foreach ($field in $Fields) {
+        $property = $Record.PSObject.Properties[$field]
+        if (!$property -or $property.Value -isnot [string] -or [string]::IsNullOrWhiteSpace($property.Value)) {
+            throw "Expected a nonempty string for evidence field $field."
+        }
+    }
+}
+
 function Read-HistoricalResult([string]$Folder, $Plan, [string]$Case, [string]$PlanSha256) {
     Assert-HistoricalDirectory $Folder
     $expected = @(Get-HistoricalEvidence $Plan.Kind $Case)
     $proof = Join-Path $Folder 'result.json'
     if (!(Test-Path -LiteralPath $proof)) { throw "Missing sandbox result for $Case." }
     $null = Get-HistoricalDigest $proof
-    $result = Get-Content -LiteralPath $proof -Raw | ConvertFrom-Json
+    $result = Get-Content -LiteralPath $proof -Raw | ConvertFrom-Json -NoEnumerate
+    Assert-HistoricalTextFields $result @('Status','RunId','Case','PlanSha256','Guest')
     if ($result.Status -cne 'Passed' -or $result.RunId -cne $Plan.Id -or
         $result.Case -cne $Case -or $result.PlanSha256 -ne $PlanSha256 -or
-        !$result.Guest -or $result.Guest -eq $Plan.HostName) {
+        $result.Guest -eq $Plan.HostName) {
         throw "Failed or mismatched sandbox result for $Case."
     }
+    Assert-HistoricalTextFields $result.Evidence $expected
     foreach ($name in $expected) {
         Assert-HistoricalDigest (Join-Path $Folder $name) $result.Evidence.$name
     }
-    $detail = Get-Content -LiteralPath (Join-Path $Folder $expected[0]) -Raw | ConvertFrom-Json
+    $detail = Get-Content -LiteralPath (Join-Path $Folder $expected[0]) -Raw | ConvertFrom-Json -NoEnumerate
+    Assert-HistoricalTextFields $detail @('Status','Location','FromVersion','ToVersion','PreviousSha256','CandidateSha256')
     $location, $route = $Case.Split('-')
     if ($detail.Status -cne 'Passed' -or $detail.Location -cne $location -or
         $detail.FromVersion -cne $Plan.Previous.Version -or $detail.ToVersion -cne $Plan.Candidate.Version -or
@@ -82,13 +99,19 @@ function Read-HistoricalResult([string]$Folder, $Plan, [string]$Case, [string]$P
         throw "Incomplete upgrade or cleanup evidence for $Case."
     }
     if ($Plan.Kind -ceq 'MSI') {
+        Assert-HistoricalTextFields $detail @('UpgradeCode','PreviousProductCode','CandidateProductCode')
         if ($detail.UpgradeCode -ne $script:HistoricalUpgradeCode -or
             $detail.PreviousProductCode -ne $Plan.Previous.ProductCode -or
             $detail.CandidateProductCode -ne $Plan.Candidate.ProductCode -or
+            $detail.SelectedFeatures -isnot [array] -or
+            @($detail.SelectedFeatures | Where-Object { $_ -isnot [string] }).Count -or
             (Compare-Object @(Get-LifecycleFeatures $location) @($detail.SelectedFeatures) -CaseSensitive)) {
             throw "Incorrect MSI products or features for $Case."
         }
-    } elseif ($detail.Route -cne $route) { throw "Incorrect Setup route for $Case." }
+    } else {
+        Assert-HistoricalTextFields $detail @('Route')
+        if ($detail.Route -cne $route) { throw "Incorrect Setup route for $Case." }
+    }
     [pscustomobject]@{
         Source = $Plan.Source; Kind = $Plan.Kind; From = $detail.FromVersion; To = $detail.ToVersion
         Case = $Case; Result = 'Passed'; Directory = $Folder

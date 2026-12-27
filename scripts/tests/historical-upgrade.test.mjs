@@ -51,6 +51,32 @@ test('Windows PowerShell refuses the guest entry point and both helpers on the h
   `);
 });
 
+test('portable rehearsal refuses a wrong digest and duplicate library before launching workers', windows, t => {
+  const version = spawnSync('pwsh.exe', ['-NoProfile', '-NonInteractive', '-Command',
+    '[int]($PSVersionTable.PSVersion -ge [version]"7.6")'], { encoding: 'utf8', windowsHide: true });
+  assert.equal(version.status, 0);
+  if (version.stdout.trim() === '0') return t.skip('Portable readers require .NET 10 or later');
+  check(t, 'pwsh.exe', String.raw`
+    $path = "$work\sample.zip"
+    $zip = [IO.Compression.ZipFile]::Open($path, 'Create')
+    try {
+      foreach ($name in 'SimpleFile.Ipc.dll','simplefile.ipc.dll') {
+        $stream = $zip.CreateEntry($name).Open()
+        try { $stream.WriteByte(42) } finally { $stream.Dispose() }
+      }
+    } finally { $zip.Dispose() }
+    $argsForTest = @{
+      WorkRoot=$work; PreviousZip=$path; CandidateZip=$path
+      PreviousSha256=('0' * 64); CandidateSha256=Get-HistoricalDigest $path
+    }
+    $run = { & ./scripts/test-historical-profile.ps1 @argsForTest }
+    Refuses $run 'SHA-256 mismatch'
+    $argsForTest.PreviousSha256 = $argsForTest.CandidateSha256
+    Refuses $run 'Expected one ordinary library'
+    if (Get-ChildItem -LiteralPath $work -File -Recurse -Filter '*.dll') { throw 'Unexpected extraction.' }
+  `);
+});
+
 test('each Setup and MSI case has isolated output, offline XML and a pinned logon command', windows, t => {
   check(t, 'pwsh.exe', String.raw`
     . ./scripts/lib/historical-host.ps1
@@ -146,14 +172,41 @@ function Get-MsiPropertyValue($path, $name) {
       $status | ConvertTo-Json | Set-Content -LiteralPath "$dir\result.json"
     }
     if (@(& $verify).Count -ne 2) { throw 'Missing case.' }
+    $proof = "$dir\result.json"
+    ConvertTo-Json -InputObject @($status) -Depth 4 | Set-Content -LiteralPath $proof
+    Refuses $verify 'Expected a JSON object'
+    foreach ($field in 'Status','RunId','Case','PlanSha256','Guest') {
+      $bad = $status.Clone()
+      $bad[$field] = $true
+      $bad | ConvertTo-Json | Set-Content -LiteralPath $proof
+      Refuses $verify "string for evidence field $field"
+    }
+    $bad = $status.Clone()
+    $bad.Evidence = $status.Evidence.Clone()
+    $bad.Evidence['repair.log'] = @($status.Evidence['repair.log'])
+    $bad | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath $proof
+    Refuses $verify 'string for evidence field repair.log'
     $status.RunId = 'stale'
-    $status | ConvertTo-Json | Set-Content -LiteralPath "$dir\result.json"
+    $status | ConvertTo-Json | Set-Content -LiteralPath $proof
     Refuses $verify 'mismatched sandbox result'
     $status.RunId = $plan.Id
+    function Write-Detail($value) {
+      $value | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath "$dir\msi-Custom.json"
+      $status.Evidence['msi-Custom.json'] = Get-HistoricalDigest "$dir\msi-Custom.json"
+      $status | ConvertTo-Json | Set-Content -LiteralPath $proof
+    }
+    foreach ($field in 'Location','FromVersion','CandidateSha256','PreviousProductCode') {
+      $bad = $detail.Clone()
+      $bad[$field] = @()
+      Write-Detail $bad
+      Refuses $verify "string for evidence field $field"
+    }
+    $bad = $detail.Clone()
+    $bad.SelectedFeatures = @($true,'TextInspector','FileMix')
+    Write-Detail $bad
+    Refuses $verify 'Incorrect MSI products or features'
     $detail.CleanupVerified = 'false'
-    $detail | ConvertTo-Json | Set-Content -LiteralPath "$dir\msi-Custom.json"
-    $status.Evidence['msi-Custom.json'] = Get-HistoricalDigest "$dir\msi-Custom.json"
-    $status | ConvertTo-Json | Set-Content -LiteralPath "$dir\result.json"
+    Write-Detail $detail
     Refuses $verify 'Incomplete upgrade'
     Add-Content -LiteralPath "$dir\repair.log" -Value 'changed'
     Refuses $verify 'SHA-256 mismatch'

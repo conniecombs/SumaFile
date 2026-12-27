@@ -68,7 +68,8 @@ for fixtures, installed packages and physical storage separate.
   at offer time and again before launch. Exercise a mismatched uninstaller
   command, a missing or partial registration, an overlapping MSI location
   and a registration change during download.
-- **Shared profile** — Start a portable and an installed copy under one
+- **Shared profile** — Run the [portable queue and history handoff](HISTORICAL_UPGRADES.md#portable-queue-and-history-handoff)
+  for both predecessors. Then start a portable and an installed copy under one
   account. Keep one transfer pending. Require deferral while any writer
   is unaccounted for. Verify both copies see the latest queue and plugin
   state after recovery. Preserve unrelated installations and user files.

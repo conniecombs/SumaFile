@@ -99,3 +99,38 @@ silent installer commands. Explicit `/D=` covers the argument passed to
 Setup. The signed in-app handoff, running desktop, shared-profile writers,
 collisions, rollback and full [release checklist](UPDATE_CANDIDATE_CHECKLIST.md)
 still require separate evidence.
+
+## Portable queue and history handoff
+
+Use 64-bit PowerShell 7.6 or later on Windows. Run this separately for
+each trusted portable ZIP pair, 0.8.0 and 0.8.5 to 0.8.6. The script loads
+code from the archives. Verify their origin before supplying the pins.
+It extracts only Core and IPC into a fresh local directory and uses
+generated files and a private profile. Windows Sandbox is unnecessary for
+this library check.
+
+```powershell
+$pair = @{
+    WorkRoot = $scratch
+    PreviousZip = $oldPortablePath
+    PreviousSha256 = $oldPortableDigest
+    CandidateZip = $newPortablePath
+    CandidateSha256 = $newPortableDigest
+}
+$run = & .\scripts\test-historical-profile.ps1 @pair
+Get-Content -LiteralPath "$($run.Directory)\profile-evidence.json"
+```
+
+The earlier reader records a completed copy and pauses a two-item copy.
+A second process must see no available job and must fail to claim the
+leased ticket. The candidate takes over after release, records an
+interruption and tests the lease in the opposite direction. The previous
+reader then reads the changed state, followed by two fresh candidate
+processes. Compare the ticket, paths, source bytes, queue hashes and one
+merged history row across all seven processes. For 0.8.0 a separate move
+awaiting destination review must reject replay without changing its database.
+
+Retain `profile-evidence.json` and record whether these were source builds.
+This checks the saved transfer queue and operation journal. It leaves
+installed desktop concurrency, service receipts, Undo, managed catalog
+migration and rollback qualification open.

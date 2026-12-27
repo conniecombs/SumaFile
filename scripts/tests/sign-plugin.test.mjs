@@ -269,7 +269,7 @@ test('the declared UI assembly and backend must be in the folder (the host rule)
   assert.match(state.error, /"example-backend\.exe" is declared by the manifest but not listed/);
 }));
 
-test('symlinks and paths the host cannot open are refused', { skip: process.platform === 'win32' }, () => withTemp(dir => {
+test('file symlinks and POSIX names incompatible with Windows are refused', { skip: process.platform === 'win32' }, () => withTemp(dir => {
   const { keyPath, publicKey } = keyIn(dir);
   let folder = writePlugin(dir, publicKey);
   symlinkSync(path.join(folder, 'assets', 'Zeta.txt'), path.join(folder, 'link.txt'));
@@ -290,13 +290,22 @@ test('symlinks and paths the host cannot open are refused', { skip: process.plat
   folder = writePlugin(dir, publicKey);
   signPlugin(folder, keyPath);
   symlinkSync(path.join(folder, 'assets', 'Zeta.txt'), path.join(folder, 'late-link.txt'));
-  let state = verifyPlugin(folder);
+  const state = verifyPlugin(folder);
   assert.equal(state.status, 'Invalid');
   assert.match(state.error, /"late-link\.txt" is in the plugin folder/);
-  rmSync(path.join(folder, 'late-link.txt'));
-  // A link to a folder is never followed, and is itself an unlisted entry.
-  symlinkSync(path.join(folder, 'assets'), path.join(folder, 'linked-assets'));
-  state = verifyPlugin(folder);
+}));
+
+test('directory links are refused before signing and reported as unlisted after signing', () => withTemp(dir => {
+  const { keyPath, publicKey } = keyIn(dir);
+  const folder = writePlugin(dir, publicKey);
+  const link = path.join(folder, 'linked-assets');
+  const addLink = () => symlinkSync(path.join(folder, 'assets'), link, process.platform === 'win32' ? 'junction' : 'dir');
+  addLink();
+  assert.throws(() => signPlugin(folder, keyPath), /symbolic link/);
+  rmSync(link);
+  signPlugin(folder, keyPath);
+  addLink();
+  const state = verifyPlugin(folder);
   assert.equal(state.status, 'Invalid');
   assert.deepEqual(state.unlisted, ['linked-assets']);
 }));

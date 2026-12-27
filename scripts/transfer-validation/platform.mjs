@@ -181,7 +181,9 @@ export function checkUi(report, mode, { counts = [10000], extended = true, basel
   expect('transfer-drive-wait', { waitingRendered: true, resumedRendered: true, passed: true });
   expect('storage-pressure-recovery', { waitingRendered: true, originalProtected: true });
   expect('transfer-cancellation', { status: 'Cancelled' });
-  expect('transfer-kept-files', { retryOffered: true, clearCompletedLeftIt: true });
+  expect('transfer-kept-files', {
+    retryOffered: true, clearCompletedLeftIt: true, removed: true, driveCounts: '0 active · 0 paused · 0 queued',
+  });
   expect('dialog-visibility', { failedLooks: 0, findings: [], passed: true });
   expect('conflict-comparison-dialog', { rules: true, choicesInViewInAShortWindow: true, passed: true });
   assert(report.uiHeartbeat?.samples > 0 && Number.isFinite(report.uiHeartbeat.p95GapMs));
@@ -236,8 +238,48 @@ export async function ui(c) {
     });
 }
 
+// The transfer filter includes two real legacy-frame refusal tests. Keep
+// their feature-gated service out of both the ordinary host and release
+// targets. Only this dotnet process should see the disposable executable.
+function buildIpcService(c) {
+  const messages = c.command('cargo', [
+    'build', '--locked', '-p', 'simplefile-service', '--bin', 'simplefile-service',
+    '--features', 'local-copy-pilot', '--target-dir', join(c.dir, 'ipc'),
+    '--message-format=json-render-diagnostics',
+  ]);
+  const binary = messages.trim().split(/\r?\n/).map(line => JSON.parse(line))
+    .find(row => row.target?.name === 'simplefile-service' && row.executable);
+  assert(binary && statSync(binary.executable).isFile(), 'missing local copy IPC service');
+  return binary.executable;
+}
+
+export function checkIpcResults(trx) {
+  const counts = trx.match(/<Counters [^>]+/)?.[0] ?? '';
+  const count = key => Number(counts.match(new RegExp(' ' + key + '="(\\d+)"'))?.[1]);
+  assert(count('total') > 0 && count('total') === count('passed'), 'incomplete or failed .NET transfer tests');
+  const rows = trx.match(/<UnitTestResult\b[^>]+>/g) ?? [];
+  assert(rows.length === count('passed') && rows.every(row => row.includes('outcome="Passed"')),
+    'incomplete or failed .NET result rows');
+  for (const name of [
+    'InterleavedTransfersDoNotConsumeEachOthersReplies',
+    'LateDuplicateAndOutOfOrderUpdatesCannotInflateRetryTotals',
+    'NamedPipeJsonClientTests',
+    'FrameCodecTests',
+  ])
+    assert(rows.some(row => row.includes(name)), 'missing .NET tests ' + name);
+  const refusals = rows.filter(row => row.includes('SharedPilotRejectsLegacyTransferFramesBeforeDispatch('));
+  const methods = refusals.map(row => {
+    const matches = row.match(/\b(?:copy|move)_with_progress\b/g) ?? [];
+    assert.equal(matches.length, 1, 'ambiguous legacy frame method');
+    return matches[0];
+  });
+  assert.deepEqual(methods.sort(), ['copy_with_progress', 'move_with_progress'], 'missing or duplicate legacy frame test');
+  return { passed: count('passed') };
+}
+
 export async function ipc(c) {
   await c.test('framing, named pipes, transfer events, disconnects, policy and retries', () => {
+    const service = buildIpcService(c);
     const filter = ['Transfer', 'NamedPipeJsonClientTests', 'FrameCodecTests', 'IpcTests', 'IpcExceptionTests']
       .map(s => 'FullyQualifiedName~' + s)
       .join('|');
@@ -253,18 +295,7 @@ export async function ipc(c) {
       c.out,
       '--logger',
       'trx;LogFileName=transfers.trx',
-    ]);
-    const trx = readFileSync(join(c.out, 'transfers.trx'), 'utf8');
-    const counts = trx.match(/<Counters [^>]+/)?.[0] ?? '';
-    const count = key => Number(counts.match(new RegExp(' ' + key + '="(\\d+)"'))?.[1]);
-    assert(count('total') > 0 && count('total') === count('passed'), 'incomplete or failed .NET transfer tests');
-    for (const name of [
-      'InterleavedTransfersDoNotConsumeEachOthersReplies',
-      'LateDuplicateAndOutOfOrderUpdatesCannotInflateRetryTotals',
-      'NamedPipeJsonClientTests',
-      'FrameCodecTests',
-    ])
-      assert(trx.includes(name), 'missing .NET tests ' + name);
-    return { passed: count('passed') };
+    ], { SUMAFILE_COPY_TEST_SERVICE: service });
+    return checkIpcResults(readFileSync(join(c.out, 'transfers.trx'), 'utf8'));
   });
 }

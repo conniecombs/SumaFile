@@ -350,6 +350,9 @@ run folder by hand.
 - A row whose task failed and kept a large file to be continued says so
   ("1 file can be continued (3 GB kept)"), and its Retry button is on, found
   by the name a screen reader reads (the `transfer-kept-files` scenario).
+  The capture waits for the row to appear and records the idle meter in
+  `driveCounts`. Check that the row is legible and the meter agrees with
+  the header before using the image in the guide.
   Clear completed leaves the row in the list, and its Remove button, whose
   name says that the kept files are deleted, takes it out.
 - Pane-local filters remain visible across pane/omnibar changes; Clear filter

@@ -52,6 +52,14 @@ internal sealed partial class UiSmokeDriver
         SmokeAssert(operation.RemoveLabel.Contains("delete the kept files", StringComparison.Ordinal),
             $"The Remove button is named \"{operation.RemoveLabel}\"");
         SmokeAssert(RowButton(operation.RemoveLabel) is { IsEnabled: true }, "The row's Remove button is not there under its name");
+
+        // Binding completes before the ListView entrance animation and the next activity sample.
+        var counts = SmokeDescendants<TextBlock>(view).Single(line => line.Name == "DriveCounts");
+        await SmokeWaitAsync(() => counts.Text == "0 active · 0 paused · 0 queued"
+            && RowButton(operation.RetryLabel) is { IsLoaded: true, ActualHeight: > 0 },
+            "the failed row and idle transfer meter");
+        await Task.Delay(350); // Let the row finish fading in, even when the meter was already idle.
+        var driveCounts = counts.Text;
         await SmokeCaptureAsync(view, Path.Combine(root, "transfer-kept-files.png"));
         await SmokeGuideShotAsync("transfers-kept", view);
 
@@ -64,7 +72,8 @@ internal sealed partial class UiSmokeDriver
         SmokeInvoke(RowButton(operation.RemoveLabel)!);
         await SmokeWaitAsync(() => !_transfers.Transfer.Operations.Contains(operation), "the removed row");
 
-        results.Add(new { scenario = "transfer-kept-files", rowText = text, retryOffered = true, clearCompletedLeftIt = true, removed = true, passed = true });
+        results.Add(new { scenario = "transfer-kept-files", rowText = text, driveCounts,
+            retryOffered = true, clearCompletedLeftIt = true, removed = true, passed = true });
     }
 }
 #endif

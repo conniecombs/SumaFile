@@ -9,12 +9,28 @@ import { assess, growth, workloads, corpus, metrics } from '../transfer-validati
 import { execFileSync } from 'node:child_process';
 import { dimensions, pairwise } from '../transfer-validation/policy.mjs';
 import { modules, settings, matrix, parse, planComparison } from '../transfer-validation/options.mjs';
-import { checkSettingsPages, checkUi } from '../transfer-validation/platform.mjs';
+import { checkIpcResults, checkSettingsPages, checkUi } from '../transfer-validation/platform.mjs';
 import {
   filesystem, filesystemCases, physicalMediaResults, rustResults, virtualDiskResults,
 } from '../transfer-validation/filesystem.mjs';
 import { combine, failed, failure, writeReport, schema } from '../transfer-validation/report.mjs';
 import { parseWorkflow } from '../lib/workflow-policy.mjs';
+
+test('IPC evidence requires the two distinct service refusal results and no skips', () => {
+  const row = name => '<UnitTestResult testName="' + name + '" outcome="Passed"/>';
+  const frame = method => row('SharedPilotRejectsLegacyTransferFramesBeforeDispatch(' + method + ')');
+  const copy = frame('copy_with_progress'), move = frame('move_with_progress');
+  const other = ['InterleavedTransfersDoNotConsumeEachOthersReplies',
+    'LateDuplicateAndOutOfOrderUpdatesCannotInflateRetryTotals', 'NamedPipeJsonClientTests', 'FrameCodecTests']
+    .map(row).join('');
+  const report = '<Counters total="6" passed="6"/>' + other + copy + move;
+  assert.deepEqual(checkIpcResults(report), { passed: 6 });
+  assert.throws(() => checkIpcResults(report.replace(move, copy)), /legacy frame/);
+  assert.throws(() => checkIpcResults(report.replace(move, move.replace('Passed', 'NotExecuted'))), /failed .NET result rows/);
+  assert.throws(() => checkIpcResults(report.replaceAll('="6"', '="7"')), /incomplete/);
+  assert.throws(() => checkIpcResults(report.replace(copy, frame('copy_with_progress move_with_progress'))), /ambiguous/);
+  assert.throws(() => checkIpcResults(report.replace('total="6"', 'total="7"')), /incomplete/);
+});
 
 function fixture(t) {
   const dir = sandbox();
@@ -506,12 +522,20 @@ function uiReport(mode, counts = [10000]) {
     { ...passed('transfer-drive-wait'), waitingRendered: true, resumedRendered: true },
     { scenario: 'storage-pressure-recovery', waitingRendered: true, originalProtected: true },
     { ...passed('transfer-cancellation'), status: 'Cancelled' },
-    { ...passed('transfer-kept-files'), retryOffered: true, clearCompletedLeftIt: true },
+    { ...passed('transfer-kept-files'), retryOffered: true, clearCompletedLeftIt: true, removed: true,
+      driveCounts: '0 active · 0 paused · 0 queued' },
     { ...passed('dialog-visibility'), failedLooks: 0, findings: [] },
     { ...passed('conflict-comparison-dialog'), rules: true, choicesInViewInAShortWindow: true },
   );
   return { passed: true, results, uiHeartbeat: { samples: 125, p95GapMs: 8 } };
 }
+
+test('the failed transfer capture cannot carry over activity from the preceding operation', () => {
+  const report = uiReport('plain', [10000]);
+  const row = report.results.find(x => x.scenario === 'transfer-kept-files');
+  row.driveCounts = '1 active · 0 paused · 0 queued';
+  assert.throws(() => checkUi(report, 'plain', { extended: false }), /transfer-kept-files driveCounts/);
+});
 
 test('the normal smoke checks every requested size, optional mouse input and the smallest copy fixture', () => {
   const counts = [100000, 5000];

@@ -1,5 +1,11 @@
 # Transfer Engine Validation
 
+Run the host group separately from the [managed pilot](MANAGED_UPDATE_PILOT.md#g11-local-candidate-check).
+They share the account-wide writer lock even with different test folders.
+The IPC module builds a private service with `local-copy-pilot` under the
+temporary fixture directory. It requires both legacy frame refusals to pass
+and rejects skipped tests. The ordinary service stays separate.
+
 [Workflow](../../.github/workflows/transfer-validation.yml) · [Runner](../../scripts/transfer-validation/run.mjs) · [Windows benchmark kit](TRANSFER_BENCHMARKS.md)
 
 Use **Actions → Transfer Engine Validation → Run workflow** to choose a profile or specific modules. Select the branch to check. A push runs the quick profile independently of the normal CI workflow. GitHub exposes manual dispatch and schedules once the workflow is on the default branch.
