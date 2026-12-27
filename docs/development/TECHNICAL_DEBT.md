@@ -107,10 +107,11 @@ It cannot establish that a real interruption is safe.
 - [The Rust test runner](../../scripts/test-rust.mjs) gives each
   `npm run check:rust` run a temporary settings database and thumbnail
   cache. This keeps the developer's media settings out of the tests.
-- [Windows Search](../../src-winui/SimpleFile.Tests/WindowsSearchServiceTests.cs)
+- [Windows Search](../../src-winui/SimpleFile.Tests/LiveWindowsSearchTests.cs)
   reports four explicit integration skips when the index is unavailable
   or out of scope. A live run must find known files in a disposable folder.
-  See [test setup](../CONTRIBUTING.md#checks) for `SUMAFILE_TEST_INDEXED_ROOT`.
+  See [test setup](../CONTRIBUTING.md#live-windows-search) for the strict
+  `npm run check:windows-search` command.
 - [Late decoration tests](../../src-winui/SimpleFile.Tests/ExplorerWorkspaceTests.cs)
   complete the older request last and wait for its processing with a deadline.
   They verify the displayed folder, badges and content version, including

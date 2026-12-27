@@ -40,6 +40,7 @@
     "build:winui": "npm run build:plugins && dotnet build src-winui/SimpleFile.sln -c Debug",
     "build:winui:release": "npm run release:build",
     "check:winui": "node scripts/prepare-plugins.mjs --checkout-only && npm run check:window-architecture && dotnet test src-winui/SimpleFile.Tests/SimpleFile.Tests.csproj -c Debug --nologo",
+    "check:windows-search": "dotnet test src-winui/SimpleFile.Tests/SimpleFile.Tests.csproj -c Debug --no-restore --nologo --filter FullyQualifiedName~.LiveWindowsSearchTests. -- RunConfiguration.TreatNoTestsAsError=true xUnit.FailSkips=true",
     "check:winui-release-hash": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/check-winui-release-hash.ps1",
     "dev:winui": "cargo build -p simplefile-service && npm run build:plugins && dotnet run --project src-winui/SimpleFile.App/SimpleFile.App.csproj -c Debug",
     "smoke:winui": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/smoke-winui-startup.ps1",

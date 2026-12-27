@@ -109,13 +109,31 @@ npm run build:plugins
 npm run check:winui
 ```
 
-Four live Windows Search tests use the temporary directory by default. To
-run them elsewhere, set `SUMAFILE_TEST_INDEXED_ROOT` to an existing, writable
-local test directory already covered by Windows Search. They create and
-remove a unique subfolder there. An unavailable index or out-of-scope
-directory produces an explicit skip. Once the fixture is accepted, failing
-to find its files within 60 seconds fails the test. The other search tests
-run without an indexed fixture.
+The five .NET checks that read the pinned plugin checkout carry the
+`Category=PluginSource` trait. The host checks for Git UI isolation and
+template consent run independently against the host and staged fixtures.
+The normal WinUI check runs both groups.
+
+### Live Windows Search
+
+The [four integration tests](../src-winui/SimpleFile.Tests/LiveWindowsSearchTests.cs)
+use the temporary directory by default. The ordinary test suite reports skips
+if Windows Search is unavailable or the folder is outside the index. For
+release evidence, run the following after the build above. Point the variable
+at an existing, writable local test folder already indexed by Windows.
+
+```powershell
+$env:SUMAFILE_TEST_INDEXED_ROOT = 'C:\Path\To\IndexedTestFolder'
+npm run check:windows-search
+```
+
+This command fails on skips or an empty selection. Confirm four passes
+covering scoped results, streamed batches, extension filtering and literal
+filenames. The tests reject network drives and redirected folders. They
+create two files in one unique subfolder, wait up to 60 seconds for both
+files and remove the fixture. They never change the machine's index settings.
+
+### UI smoke
 
 For a change to what the window shows or how it performs, also run the UI
 smoke, described in [runtime verification](development/WINUI_RUNTIME_VERIFICATION.md):

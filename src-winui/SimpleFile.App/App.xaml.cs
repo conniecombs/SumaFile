@@ -44,6 +44,9 @@ public partial class App : Application
             Environment.ExitCode = 3;
 #if SUMAFILE_PILOT_DESKTOP
             if (Environment.GetEnvironmentVariable("SUMAFILE_ENGINE_DESKTOP_SMOKE") != "1")
+#elif DEBUG
+            // The unattended UI harness reports exit code 3. A modal warning would block it until timeout.
+            if (string.IsNullOrEmpty(Environment.GetEnvironmentVariable("SIMPLEFILE_UI_SMOKE_ROOT")))
 #endif
                 _ = MessageBoxW(IntPtr.Zero, _writerError, "SumaFile", 0x30);
             Exit();

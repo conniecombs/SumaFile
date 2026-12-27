@@ -32,6 +32,14 @@ public class TemplatePluginTests : IAsyncLifetime
     private string StorePath => Path.Combine(_temp, "approvals.json");
 
     private static string BuiltFolder => Path.Combine(AppContext.BaseDirectory, "Fixtures", "template", PluginId);
+    private static string StagedManifest => Path.Combine(BuiltFolder, "plugin.json");
+
+    private static PluginManifest ReadStagedManifest()
+    {
+        var read = PluginManifestReader.Read(File.ReadAllText(StagedManifest), PluginId);
+        Assert.True(read.IsValid, string.Join("; ", read.Errors));
+        return read.Manifest!;
+    }
 
     public Task InitializeAsync()
     {
@@ -57,11 +65,7 @@ public class TemplatePluginTests : IAsyncLifetime
     [Fact]
     public async Task TemplatePlugin_ManifestIsValidAndNeedsConsent()
     {
-        var manifestPath = Path.Combine(BuiltFolder, "plugin.json");
-        var read = PluginManifestReader.Read(File.ReadAllText(manifestPath), PluginId);
-
-        Assert.True(read.IsValid, string.Join("; ", read.Errors));
-        var m = read.Manifest!;
+        var m = ReadStagedManifest();
         Assert.Equal(PluginId, m.Id);
         Assert.Equal(SimpleFile.PluginSdk.PluginSdk.Version, m.SdkVersion);
         Assert.Null(m.Publisher.PublicKey);
@@ -80,10 +84,6 @@ public class TemplatePluginTests : IAsyncLifetime
         Assert.Empty(m.Contributions.Toolbar);
         Assert.Empty(m.Contributions.ArchiveFormats);
 
-        // The plugin's version is the backend crate's, which the handshake reports.
-        var crate = File.ReadAllText(Path.Combine(TemplateRoot(), "backend", "Cargo.toml")).ReplaceLineEndings("\n");
-        Assert.Matches(new Regex("^version = \"" + Regex.Escape(m.Version) + "\"$", RegexOptions.Multiline), crate);
-
         // The starter belongs only to test fixtures.
         foreach (var script in new[]
                  {
@@ -100,7 +100,7 @@ public class TemplatePluginTests : IAsyncLifetime
         // Discovered through the real host, even in the bundled root, it waits for consent.
         var folder = Path.Combine(Root, PluginId);
         Directory.CreateDirectory(folder);
-        File.Copy(manifestPath, Path.Combine(folder, "plugin.json"));
+        File.Copy(StagedManifest, Path.Combine(folder, "plugin.json"));
         var manager = Manager(new FakeSettings(), new RecordingDialogs(), launcher: null, bundledRoot: Root);
 
         await manager.DiscoverAsync(CancellationToken.None);
@@ -150,6 +150,17 @@ public class TemplatePluginTests : IAsyncLifetime
     }
 
     [Fact]
+    [Trait("Category", "PluginSource")]
+    public void TemplatePlugin_StagedVersionMatchesBackendCrate()
+    {
+        // Only this comparison and the project checks need the pinned source checkout.
+        var manifest = ReadStagedManifest();
+        var crate = File.ReadAllText(Path.Combine(TemplateRoot(), "backend", "Cargo.toml")).ReplaceLineEndings("\n");
+        Assert.Matches(new Regex("^version = \"" + Regex.Escape(manifest.Version) + "\"$", RegexOptions.Multiline), crate);
+    }
+
+    [Fact]
+    [Trait("Category", "PluginSource")]
     public void TemplatePlugin_ProjectsReferenceOnlyTheSdk()
     {
         var template = TemplateRoot();

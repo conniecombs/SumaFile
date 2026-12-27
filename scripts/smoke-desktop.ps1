@@ -267,6 +267,9 @@ function Invoke-DesktopScenario([string]$Name) {
         Write-Host "Running $Name"
         $window = Start-DesktopProbe $program @() (Split-Path -Parent $program) $settings
         if (-not $window.WaitForExit(1000 * $TimeoutSeconds)) { throw "$Name timed out. See $fixture\progress.json" }
+        if ($window.ExitCode -eq 3) {
+            throw "$Name could not join ordinary writer mode. Finish any engine pilot runs before retrying. See $fixture"
+        }
         if (-not (Test-Path -LiteralPath $result)) { throw "$Name exited with $($window.ExitCode) without a report" }
         if (Test-Path -LiteralPath "$fixture\plugins.log") {
             Move-Item -LiteralPath "$fixture\plugins.log" -Destination "$evidence\plugins.log"

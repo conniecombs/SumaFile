@@ -625,6 +625,9 @@ try {
         throw "UI smoke timed out. Evidence: $testRoot"
     }
     $reportPath = Join-Path $testRoot 'report.json'
+    if ($process.ExitCode -eq 3) {
+        throw "SumaFile could not join ordinary writer mode. Finish any engine pilot runs before retrying. Evidence: $testRoot"
+    }
     if (-not (Test-Path -LiteralPath $reportPath)) { throw "App exited ($($process.ExitCode)) without a report. Evidence: $testRoot" }
     $report = Get-Content -LiteralPath $reportPath -Raw | ConvertFrom-Json
     if (-not $report.passed) { throw "UI smoke failed: $($report.failure)`nEvidence: $reportPath" }

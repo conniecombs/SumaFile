@@ -115,6 +115,7 @@ public class UxRecommendationsSettingsGitRemoteTests
     // the remote plugin with core FTP/SFTP (RemotePluginSourceShapeTests, RemoteProfileRowTests). The plain wording of the
     // backend's plain-FTP refusal is pinned here, where the old core text was.
     [Fact]
+    [Trait("Category", "PluginSource")]
     public void RemoteBackendMessages_UsePlainWordingForPlainFtpConsent()
     {
         var backend = Path.Combine(PluginTestInputs.SourceRoot, "plugins", "remote", "backend", "src");

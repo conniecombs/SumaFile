@@ -2,6 +2,45 @@
 
 Keep an independent backup when trying the [Public Beta](../README.md#release-notes).
 
+## Offline search and desktop checks
+
+**27 December 2026 UTC.** Windows x64, RAM-backed NTFS, with local changes
+on top of `837dc49`. The normal .NET test project built with the installed
+plugin copies. The loopback SFTP server came from `95d9842` and the SDK 1.2
+starter from `5af4362`. Both revisions have the same server source tree.
+These fixtures exercise compatibility. The pinned plugin archives and
+source checkout remain unverified.
+
+- **Windows Search remains open.** The running Windows catalog excluded
+  the scratch tree. The provider answered scoped, batch, extension and
+  random filename queries with zero hits. The [strict search check](CONTRIBUTING.md#live-windows-search)
+  rejected four skips. An empty test selection also failed. Positive
+  matches still need an indexed test folder. SumaFile's own filename
+  index passed its separate desktop checks.
+- The broader offline .NET run passed 4,621 cases with 54 skips. Of
+  those, 50 matched methods from the earlier dedicated pilot and four
+  required live Windows Search. The separate transfer and IPC rerun
+  passed all 795 cases, including the three previously blocked remote
+  cases. The suites overlap.
+- All eight remote backend tests passed with the loopback server. The
+  desktop SFTP pane downloaded 48 selected files. The two template host
+  checks covered unsigned consent and command execution. The five tests
+  that require pinned source and the mapped-drive probe stayed outside
+  the offline run.
+- Desktop checks passed for file watching, memory, sync, Help, queue
+  recovery after restart and both Marketplace layouts. All six plugins
+  ran alone and survived disabling and re-enabling a peer.
+- The default, plugins-disabled and plugins-enabled UI runs exercised
+  10,000 and 100,000 files. The first enabled run overlapped an engine
+  test and hit the account-wide writer guard. After the Debug harness
+  change the conflict returned exit code 3 without creating a profile.
+  The [serial rerun](development/WINUI_RUNTIME_VERIFICATION.md) passed
+  with session-only passwords and checked 434 controls in 56 dialogs.
+- With two populated 100,000-file folders, five warm returns per view
+  gave medians of 17.44 ms in Details and 15.44 ms in List. Ten switches
+  per view checked 340 visible rows in total with no new controls.
+  These are local observations on this machine.
+
 ## Offline 0.8.6 rehearsal
 
 **27 December 2026 UTC.** Windows x64 build 26300, RAM-backed NTFS,

@@ -4,6 +4,12 @@ This guide describes how to exercise the Windows app. See the
 [validation record](../VALIDATION.md) for historical observations and
 the checks still needed for the Public Beta.
 
+Run the ordinary UI and desktop checks separately from engine pilot tests.
+Writer mode applies to the entire Windows account, including apps using
+different profiles. If a Debug smoke exits with code 3 before creating a
+report, let any engine session finish and retry. The smoke reports the
+refusal immediately without waiting for a dialog.
+
 ## Desktop scenarios
 
 Run `npm run smoke:desktop` from a Windows desktop. Each scenario uses

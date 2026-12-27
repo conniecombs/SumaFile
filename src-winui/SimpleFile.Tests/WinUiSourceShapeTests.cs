@@ -494,7 +494,7 @@ public class WinUiSourceShapeTests
     }
 
     [Fact]
-    public void GitUi_LivesOnlyInTheGitPlugin()
+    public void GitUi_StaysOutOfTheHost()
     {
         // Phase 4 moved Git to the com.sumafile.git plugin. Its "complete disable" is
         // pinned by behaviour tests (GitWorkbenchControllerTests and the Task 16 smoke),
@@ -537,6 +537,12 @@ public class WinUiSourceShapeTests
         var mainWindowXaml = File.ReadAllText(Path.Combine(root, "SimpleFile.App", "MainWindow.xaml"));
         Assert.DoesNotContain("GitPanel", mainWindowXaml);
         Assert.DoesNotContain("GitToggleButton", mainWindowXaml);
+    }
+
+    [Fact]
+    [Trait("Category", "PluginSource")]
+    public void GitUi_WorkbenchBelongsToThePlugin()
+    {
         Assert.True(
             File.Exists(Path.Combine(PluginTestInputs.SourceRoot, "plugins", "git", "ui", "SumaFile.Git", "Views", "GitWorkbenchPanel.cs")),
             "The Git workbench must live in the Git plugin.");
@@ -1988,6 +1994,7 @@ public class WinUiSourceShapeTests
     }
 
     [Fact]
+    [Trait("Category", "PluginSource")]
     public void PluginUiSources_NeverResolveTempOrUserFolders()
     {
         // Plugin UI code runs in SumaFile's process: a temp or user folder it resolved itself would be outside the
