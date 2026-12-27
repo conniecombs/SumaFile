@@ -94,73 +94,14 @@ public sealed partial class FileNameCatalog
             ON CONFLICT(root,path) DO UPDATE SET directory=excluded.directory,bytes=excluded.bytes,
                 generation=excluded.generation,modified=excluded.modified,hidden=excluded.hidden
             """);
-        var profile = SumaFilePaths.IndexExclusion;
-        var databaseInTree = SyncPaths.Under(_file, folder);
-        var pending = new Stack<(DirectoryInfo Directory, bool Hidden)>();
-        var options = new EnumerationOptions { AttributesToSkip = 0, IgnoreInaccessible = false, BufferSize = 64 * 1024 };
-        if (changes is null) pending.Push((new(folder), false));
-        else
+        var entries = new ScanEntries(folder, _file, patterns, token, progress, wait)
         {
-            using var remove = db.Prepare("DELETE FROM names WHERE root=? AND path=?");
-            using var children = db.Prepare("DELETE FROM names WHERE root=? AND path>=? AND path<?");
-            using var known = db.Prepare("SELECT directory,hidden FROM names WHERE root=? AND path=?");
-            var refreshedTrees = new HashSet<string>(StringComparer.Ordinal);
-            foreach (var (change, structural) in changes.OrderBy(pair => pair.Key.Length))
-            {
-                token.ThrowIfCancellationRequested();
-                var full = Path.GetFullPath(change);
-                if (WillBeEnumerated(full)) continue;
-                if (!SyncPaths.Under(full, folder) || full.Equals(folder, StringComparison.OrdinalIgnoreCase)) continue;
-                // Re-read the current state. A create and delete may both have been queued.
-                var current = Inspect(full);
-                bool sameTree = false;
-                if (!structural && current?.Item is DirectoryInfo)
-                {
-                    sameTree = known.Bind(1, rootId).Bind(2, full).Read() && known.Int(0) != 0
-                        && (known.Int(1) != 0) == current.Value.Hidden;
-                    known.Reset();
-                }
-                remove.Bind(1, rootId).Bind(2, full).Run();
-                count -= db.Changes;
-                if (!sameTree)
-                {
-                    // Backslash and the next ASCII character bound a component, not a similarly named sibling.
-                    children.Bind(1, rootId).Bind(2, full + "\\").Bind(3, full + "]").Run();
-                    count -= db.Changes;
-                    if (current?.Item is DirectoryInfo) refreshedTrees.Add(full);
-                }
-                if (current is { } entry) Add(entry.Item, entry.Hidden, !sameTree);
-            }
-
-            bool WillBeEnumerated(string full)
-            {
-                if (refreshedTrees.Count == 0) return false;
-                for (var parent = Path.GetDirectoryName(full); parent is not null && parent.Length > folder.Length;
-                     parent = Path.GetDirectoryName(parent))
-                    if (refreshedTrees.Contains(parent)) return true;
-                return false;
-            }
-        }
-        while (pending.TryPop(out var next))
-        {
-            token.ThrowIfCancellationRequested();
-            var directory = next.Directory;
-            try
-            {
-                SyncPaths.RequireDirectory(directory.FullName);
-                foreach (var item in directory.EnumerateFileSystemInfos("*", options))
-                {
-                    token.ThrowIfCancellationRequested();
-                    if (Skip(item)) continue;
-                    Add(item, next.Hidden || IsHidden(item), true);
-                }
-            }
-            catch (Exception e) when ((e is IOException or UnauthorizedAccessException)
-                && e is not LocalDatabaseException && !directory.FullName.Equals(folder, StringComparison.OrdinalIgnoreCase))
-            {
-                inaccessible++;
-            }
-        }
+            Count = count,
+            Inaccessible = inaccessible,
+        };
+        entries.Write(db, insert, rootId, generation, changes);
+        count = entries.Count;
+        inaccessible = entries.Inaccessible;
         if (first || bulkTerms)
         {
             progress?.Report(new(count, inaccessible, folder) { Finalizing = true });
@@ -195,19 +136,121 @@ public sealed partial class FileNameCatalog
         scan.Commit();
         _queries.Clear();
         return new(folder, count, now, inaccessible, live.Value, exclusions, generation);
+    }
 
-        bool Skip(FileSystemInfo item)
+    // The caller owns the transaction. Full scans and watcher updates use the
+    // same exclusion checks, hidden ancestry and insertion progress.
+    private sealed class ScanEntries(string folder, string database, string[] patterns, CancellationToken token,
+        IProgress<IndexProgress>? progress, Action<CancellationToken>? wait)
+    {
+        private readonly string _profile = SumaFilePaths.IndexExclusion;
+        private readonly bool _databaseInTree = SyncPaths.Under(database, folder);
+        private readonly Stack<(DirectoryInfo Directory, bool Hidden)> _pending = new();
+        private readonly EnumerationOptions _options = new() { AttributesToSkip = 0, IgnoreInaccessible = false, BufferSize = 64 * 1024 };
+
+        public long Count { get; set; }
+        public int Inaccessible { get; set; }
+
+        public void Write(LocalDatabase db, LocalDatabase.Statement insert, long rootId, long generation,
+            IReadOnlyDictionary<string, bool>? changes)
+        {
+            if (changes is null) _pending.Push((new(folder), false));
+            else ApplyChanges(db, rootId, changes, Add);
+
+            while (_pending.TryPop(out var next))
+            {
+                token.ThrowIfCancellationRequested();
+                var directory = next.Directory;
+                try
+                {
+                    SyncPaths.RequireDirectory(directory.FullName);
+                    foreach (var item in directory.EnumerateFileSystemInfos("*", _options))
+                    {
+                        token.ThrowIfCancellationRequested();
+                        if (Skip(item)) continue;
+                        Add(item, next.Hidden || IsHidden(item), true);
+                    }
+                }
+                catch (Exception e) when ((e is IOException or UnauthorizedAccessException)
+                    && e is not LocalDatabaseException && !directory.FullName.Equals(folder, StringComparison.OrdinalIgnoreCase))
+                {
+                    Inaccessible++;
+                }
+            }
+
+            void Add(FileSystemInfo item, bool hidden, bool descend)
+            {
+                long length = 0;
+                if (item is DirectoryInfo sub && descend) _pending.Push((sub, hidden));
+                else if (item is FileInfo file) length = file.Length;
+                insert.Bind(1, rootId).Bind(2, item.FullName).Bind(3, item.Name.ToUpperInvariant())
+                    .Bind(4, item is DirectoryInfo ? 1 : 0).Bind(5, length).Bind(6, generation)
+                    .Bind(7, new DateTimeOffset(item.LastWriteTimeUtc).ToUnixTimeSeconds()).Bind(8, hidden ? 1 : 0).Run();
+                Count++;
+                if ((Count & 2047) == 0)
+                {
+                    progress?.Report(new(Count, Inaccessible, Path.GetDirectoryName(item.FullName) ?? folder));
+                    wait?.Invoke(token);
+                }
+            }
+        }
+
+        private void ApplyChanges(LocalDatabase db, long rootId, IReadOnlyDictionary<string, bool> changes,
+            Action<FileSystemInfo, bool, bool> add)
+        {
+            using var remove = db.Prepare("DELETE FROM names WHERE root=? AND path=?");
+            using var children = db.Prepare("DELETE FROM names WHERE root=? AND path>=? AND path<?");
+            using var known = db.Prepare("SELECT directory,hidden FROM names WHERE root=? AND path=?");
+            var refreshedTrees = new HashSet<string>(StringComparer.Ordinal);
+            foreach (var (change, structural) in changes.OrderBy(pair => pair.Key.Length))
+            {
+                token.ThrowIfCancellationRequested();
+                var full = Path.GetFullPath(change);
+                if (WillBeEnumerated(full)) continue;
+                if (!SyncPaths.Under(full, folder) || full.Equals(folder, StringComparison.OrdinalIgnoreCase)) continue;
+                // Re-read the current state. A create and delete may both have been queued.
+                var current = Inspect(full);
+                bool sameTree = false;
+                if (!structural && current?.Item is DirectoryInfo)
+                {
+                    sameTree = known.Bind(1, rootId).Bind(2, full).Read() && known.Int(0) != 0
+                        && (known.Int(1) != 0) == current.Value.Hidden;
+                    known.Reset();
+                }
+                remove.Bind(1, rootId).Bind(2, full).Run();
+                Count -= db.Changes;
+                if (!sameTree)
+                {
+                    // Backslash and the next ASCII character bound a component, not a similarly named sibling.
+                    children.Bind(1, rootId).Bind(2, full + "\\").Bind(3, full + "]").Run();
+                    Count -= db.Changes;
+                    if (current?.Item is DirectoryInfo) refreshedTrees.Add(full);
+                }
+                if (current is { } entry) add(entry.Item, entry.Hidden, !sameTree);
+            }
+
+            bool WillBeEnumerated(string full)
+            {
+                if (refreshedTrees.Count == 0) return false;
+                for (var parent = Path.GetDirectoryName(full); parent is not null && parent.Length > folder.Length;
+                     parent = Path.GetDirectoryName(parent))
+                    if (refreshedTrees.Contains(parent)) return true;
+                return false;
+            }
+        }
+
+        private bool Skip(FileSystemInfo item)
         {
             if ((item.Attributes & (FileAttributes.ReparsePoint | FileAttributes.System)) != 0) return true;
             var name = item.Name;
-            return SyncPaths.Leftover(name) || string.Equals(item.FullName, profile, StringComparison.OrdinalIgnoreCase)
-                || databaseInTree && IsDatabaseFile(_file, item.FullName)
+            return SyncPaths.Leftover(name) || string.Equals(item.FullName, _profile, StringComparison.OrdinalIgnoreCase)
+                || _databaseInTree && IsDatabaseFile(database, item.FullName)
                 || patterns.Length != 0 && SyncPaths.Ignored(patterns, Path.GetRelativePath(folder, item.FullName), name, item is DirectoryInfo);
         }
 
-        static bool IsHidden(FileSystemInfo item) => item.Name.StartsWith('.') || item.Attributes.HasFlag(FileAttributes.Hidden);
+        private static bool IsHidden(FileSystemInfo item) => item.Name.StartsWith('.') || item.Attributes.HasFlag(FileAttributes.Hidden);
 
-        (FileSystemInfo Item, bool Hidden)? Inspect(string full)
+        private (FileSystemInfo Item, bool Hidden)? Inspect(string full)
         {
             var current = folder;
             var hidden = false;
@@ -219,7 +262,7 @@ public sealed partial class FileNameCatalog
                 // Read the actual component name, avoiding phantom duplicate rows.
                 try
                 {
-                    item = new DirectoryInfo(current).EnumerateFileSystemInfos(part, options)
+                    item = new DirectoryInfo(current).EnumerateFileSystemInfos(part, _options)
                         .FirstOrDefault(candidate => candidate.Name == part);
                 }
                 catch (IOException e) when (SyncPaths.Missing(e)) { return null; }
@@ -229,22 +272,6 @@ public sealed partial class FileNameCatalog
                 hidden |= IsHidden(item);
             }
             return item is null ? null : (item, hidden);
-        }
-
-        void Add(FileSystemInfo item, bool hidden, bool descend)
-        {
-            long length = 0;
-            if (item is DirectoryInfo sub && descend) pending.Push((sub, hidden));
-            else if (item is FileInfo file) length = file.Length;
-            insert.Bind(1, rootId).Bind(2, item.FullName).Bind(3, item.Name.ToUpperInvariant())
-                .Bind(4, item is DirectoryInfo ? 1 : 0).Bind(5, length).Bind(6, generation)
-                .Bind(7, new DateTimeOffset(item.LastWriteTimeUtc).ToUnixTimeSeconds()).Bind(8, hidden ? 1 : 0).Run();
-            count++;
-            if ((count & 2047) == 0)
-            {
-                progress?.Report(new(count, inaccessible, Path.GetDirectoryName(item.FullName) ?? folder));
-                wait?.Invoke(token);
-            }
         }
     }
 }

@@ -115,47 +115,7 @@ internal sealed class PropertiesPresenter(
         }
 
         // The service refuses checksums for directories, so only files get the section.
-        if (!row.IsDir)
-        {
-            var checksumText = new TextBlock
-            {
-                TextWrapping = TextWrapping.Wrap,
-                FontFamily = new Microsoft.UI.Xaml.Media.FontFamily("Consolas"),
-                FontSize = 12,
-                IsTextSelectionEnabled = true,
-                Visibility = Visibility.Collapsed,
-            };
-            var checksumButton = new Button { Content = "Compute checksums", HorizontalAlignment = HorizontalAlignment.Left };
-            var warnedOfDownload = false;
-            checksumButton.Click += async (_, _) => await actions.RunAsync("Checksum", async () =>
-            {
-                if (!session.IsCurrent || !checksumButton.IsEnabled) return;
-                // An online-only file is downloaded by a checksum: say so first, and go on at the second press.
-                if (!warnedOfDownload && CloudAvailability.ChecksumWarning(info?.Attributes ?? row.AttributesText, info?.Size ?? row.Size) is { } warning)
-                {
-                    warnedOfDownload = true;
-                    checksumText.Visibility = Visibility.Visible;
-                    checksumText.Text = warning;
-                    return;
-                }
-
-                checksumButton.IsEnabled = false;
-                checksumText.Visibility = Visibility.Visible;
-                checksumText.Text = "Computing…";
-                try
-                {
-                    var checksums = await fileOps.ComputeChecksumAsync(row.Path, session.Token);
-                    if (session.IsCurrent) checksumText.Text = InspectionDetails.ChecksumsText(checksums);
-                }
-                finally
-                {
-                    if (session.IsCurrent) checksumButton.IsEnabled = true;
-                }
-            }, message => { if (session.IsCurrent) checksumText.Text = message; });
-            var checksumSection = PropertiesSection(rows, "Checksums");
-            checksumSection.Children.Add(checksumButton);
-            checksumSection.Children.Add(checksumText);
-        }
+        if (!row.IsDir) AddChecksumSection(rows, fileOps, row, info, session);
 
         var dialog = new ContentDialog
         {
@@ -169,57 +129,102 @@ internal sealed class PropertiesPresenter(
             CloseButtonText = "Close",
             XamlRoot = root.XamlRoot,
         };
-
-        if (row.IsDir)
-        {
-            // The count starts as the dialog opens. Walking a large tree can take a while, so the one button stops
-            // the walk (and starts it again once stopped or failed), and closing the dialog stops it too.
-            var metricsHost = PropertiesSection(rows, "Contents");
-            var metricsStatus = new TextBlock
-            {
-                TextWrapping = TextWrapping.Wrap,
-                Foreground = Brush("SfTextMutedBrush"),
-            };
-            var metricsButton = new Button { HorizontalAlignment = HorizontalAlignment.Left };
-            Microsoft.UI.Xaml.Automation.AutomationProperties.SetAutomationId(metricsButton, "Properties.FolderCount");
-            metricsHost.Children.Add(metricsButton);
-            metricsHost.Children.Add(metricsStatus);
-
-            CancellationTokenSource? metricsCts = null;
-            void Show(FolderCountState state, string? error = null)
-            {
-                var (status, button) = FolderCountPresentation.For(state, error);
-                metricsStatus.Text = status;
-                metricsButton.Content = button;
-            }
-
-            async Task CountAsync()
-            {
-                if (!session.IsCurrent || metricsCts is not null) return;
-                Show(FolderCountState.Counting);
-                using var cts = CancellationTokenSource.CreateLinkedTokenSource(session.Token);
-                metricsCts = cts;
-                try
-                {
-                    await LoadFolderMetricsIntoAsync(fileOps, row.Path, metricsHost, metricsStatus, metricsButton,
-                        cts, session, () => Show(FolderCountState.Stopped));
-                }
-                finally { metricsCts = null; }
-            }
-
-            void Start() => _ = actions.RunAsync("Count folder", CountAsync,
-                message => { if (session.IsCurrent) Show(FolderCountState.Failed, message); });
-            metricsButton.Click += (_, _) =>
-            {
-                if (metricsCts is { } running) running.Cancel();
-                else Start();
-            };
-            // A dialog waiting behind another one may never open. Do not start a recursive scan yet.
-            dialog.Opened += (_, _) => Start();
-        }
+        if (row.IsDir) AddFolderCountSection(rows, dialog, fileOps, row, session);
 
         dialog.Closed += (_, _) => session.Cancel();
         await DialogHost.ShowAsync(dialog, session.Token, hideOnCancellation: true);
+    }
+
+    private void AddChecksumSection(
+        StackPanel rows, FileOperationService fileOps, FileRow row, FileEntry? info, InspectionSession session)
+    {
+        var checksumText = new TextBlock
+        {
+            TextWrapping = TextWrapping.Wrap,
+            FontFamily = new Microsoft.UI.Xaml.Media.FontFamily("Consolas"),
+            FontSize = 12,
+            IsTextSelectionEnabled = true,
+            Visibility = Visibility.Collapsed,
+        };
+        var checksumButton = new Button { Content = "Compute checksums", HorizontalAlignment = HorizontalAlignment.Left };
+        var warnedOfDownload = false;
+        checksumButton.Click += async (_, _) => await actions.RunAsync("Checksum", async () =>
+        {
+            if (!session.IsCurrent || !checksumButton.IsEnabled) return;
+            // An online-only file is downloaded by a checksum: say so first, and go on at the second press.
+            if (!warnedOfDownload && CloudAvailability.ChecksumWarning(info?.Attributes ?? row.AttributesText, info?.Size ?? row.Size) is { } warning)
+            {
+                warnedOfDownload = true;
+                checksumText.Visibility = Visibility.Visible;
+                checksumText.Text = warning;
+                return;
+            }
+
+            checksumButton.IsEnabled = false;
+            checksumText.Visibility = Visibility.Visible;
+            checksumText.Text = "Computing…";
+            try
+            {
+                var checksums = await fileOps.ComputeChecksumAsync(row.Path, session.Token);
+                if (session.IsCurrent) checksumText.Text = InspectionDetails.ChecksumsText(checksums);
+            }
+            finally
+            {
+                if (session.IsCurrent) checksumButton.IsEnabled = true;
+            }
+        }, message => { if (session.IsCurrent) checksumText.Text = message; });
+        var checksumSection = PropertiesSection(rows, "Checksums");
+        checksumSection.Children.Add(checksumButton);
+        checksumSection.Children.Add(checksumText);
+    }
+
+    private void AddFolderCountSection(
+        StackPanel rows, ContentDialog dialog, FileOperationService fileOps, FileRow row, InspectionSession session)
+    {
+        // The count starts as the dialog opens. Walking a large tree can take a while, so the one button stops
+        // the walk (and starts it again once stopped or failed), and closing the dialog stops it too.
+        var metricsHost = PropertiesSection(rows, "Contents");
+        var metricsStatus = new TextBlock
+        {
+            TextWrapping = TextWrapping.Wrap,
+            Foreground = Brush("SfTextMutedBrush"),
+        };
+        var metricsButton = new Button { HorizontalAlignment = HorizontalAlignment.Left };
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetAutomationId(metricsButton, "Properties.FolderCount");
+        metricsHost.Children.Add(metricsButton);
+        metricsHost.Children.Add(metricsStatus);
+
+        CancellationTokenSource? metricsCts = null;
+        void Show(FolderCountState state, string? error = null)
+        {
+            var (status, button) = FolderCountPresentation.For(state, error);
+            metricsStatus.Text = status;
+            metricsButton.Content = button;
+        }
+
+        async Task CountAsync()
+        {
+            if (!session.IsCurrent || metricsCts is not null) return;
+            Show(FolderCountState.Counting);
+            using var cts = CancellationTokenSource.CreateLinkedTokenSource(session.Token);
+            metricsCts = cts;
+            try
+            {
+                await LoadFolderMetricsIntoAsync(fileOps, row.Path, metricsHost, metricsStatus, metricsButton,
+                    cts, session, () => Show(FolderCountState.Stopped));
+            }
+            finally { metricsCts = null; }
+        }
+
+        void Start() => _ = actions.RunAsync("Count folder", CountAsync,
+            message => { if (session.IsCurrent) Show(FolderCountState.Failed, message); });
+        metricsButton.Click += (_, _) =>
+        {
+            if (metricsCts is { } running) running.Cancel();
+            else Start();
+        };
+        // A dialog waiting behind another one may never open. Do not start a recursive scan yet.
+        dialog.Opened += (_, _) => Start();
     }
 
     /// <summary>Adds a titled card to the Properties dialog and returns the panel its content goes in.</summary>

@@ -694,19 +694,7 @@ internal sealed class WorkspaceProfilePresenter(
         {
             var profiles = await workspace.ListWorkspaceProfilesAsync();
             if (current() != workspace) return;
-            list.Items.Clear();
-            WorkspaceProfileListRow? selectedRow = null;
-            foreach (var profile in profiles)
-            {
-                var row = new WorkspaceProfileListRow(profile);
-                list.Items.Add(row);
-                if (string.Equals(profile.Id, selectedId ?? workspace.ActiveProfileId, StringComparison.OrdinalIgnoreCase))
-                {
-                    selectedRow = row;
-                }
-            }
-
-            list.SelectedItem = selectedRow ?? (list.Items.Count > 0 ? list.Items[0] : null);
+            PopulateProfileList(list, profiles, selectedId ?? workspace.ActiveProfileId);
             UpdateButtons();
         }
 
@@ -775,37 +763,9 @@ internal sealed class WorkspaceProfilePresenter(
             await RefreshListAsync();
         });
 
-        foreach (var button in new[] { apply, duplicate, rename, overwrite, export, import, reset, delete })
-        {
-            button.HorizontalAlignment = HorizontalAlignment.Stretch;
-        }
-
-        var buttons = new Grid
-        {
-            ColumnSpacing = 8,
-            RowSpacing = 8,
-        };
-        buttons.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-        buttons.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-        buttons.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-        buttons.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-        buttons.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
-        buttons.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
-        AddProfileManagerButton(buttons, apply, row: 0, column: 0);
-        AddProfileManagerButton(buttons, duplicate, row: 0, column: 1);
-        AddProfileManagerButton(buttons, rename, row: 0, column: 2);
-        AddProfileManagerButton(buttons, overwrite, row: 0, column: 3);
-        AddProfileManagerButton(buttons, export, row: 1, column: 0);
-        AddProfileManagerButton(buttons, import, row: 1, column: 1);
-        AddProfileManagerButton(buttons, reset, row: 1, column: 2);
-        AddProfileManagerButton(buttons, delete, row: 1, column: 3);
-        var body = new StackPanel
-        {
-            Spacing = 12,
-            Children = { list, buttons },
-        };
+        var buttons = CreateProfileManagerButtons(apply, duplicate, rename, overwrite, export, import, reset, delete);
         await RefreshListAsync();
-        dialog.Content = body;
+        dialog.Content = new StackPanel { Spacing = 12, Children = { list, buttons } };
 
         while (true)
         {
@@ -825,11 +785,47 @@ internal sealed class WorkspaceProfilePresenter(
         }
     }
 
-    private static void AddProfileManagerButton(Grid host, Button button, int row, int column)
+    private static void PopulateProfileList(ListView list, IReadOnlyList<WorkspaceProfile> profiles, string selectedId)
     {
-        Grid.SetRow(button, row);
-        Grid.SetColumn(button, column);
-        host.Children.Add(button);
+        list.Items.Clear();
+        WorkspaceProfileListRow? selectedRow = null;
+        foreach (var profile in profiles)
+        {
+            var row = new WorkspaceProfileListRow(profile);
+            list.Items.Add(row);
+            if (string.Equals(profile.Id, selectedId, StringComparison.OrdinalIgnoreCase))
+            {
+                selectedRow = row;
+            }
+        }
+
+        list.SelectedItem = selectedRow ?? (list.Items.Count > 0 ? list.Items[0] : null);
+    }
+
+    private static Grid CreateProfileManagerButtons(params Button[] buttons)
+    {
+        const int columns = 4;
+        var grid = new Grid { ColumnSpacing = 8, RowSpacing = 8 };
+        for (var column = 0; column < columns; column++)
+        {
+            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        }
+
+        for (var index = 0; index < buttons.Length; index++)
+        {
+            if (index % columns == 0)
+            {
+                grid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+            }
+
+            var button = buttons[index];
+            button.HorizontalAlignment = HorizontalAlignment.Stretch;
+            Grid.SetRow(button, index / columns);
+            Grid.SetColumn(button, index % columns);
+            grid.Children.Add(button);
+        }
+
+        return grid;
     }
 
     internal async Task AppendWorkspaceProfileOverflowMenuAsync(MenuFlyout flyout)

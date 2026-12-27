@@ -16,103 +16,134 @@ public sealed partial class WorkflowPlan
         if (Launches != 0 && !allowPrograms)
             throw new InvalidOperationException("Review and approve the external programs before running this workflow.");
         if (Interlocked.Exchange(ref _started, 1) != 0) throw new InvalidOperationException("Preview this workflow again before running it.");
-        var files = new Dictionary<string, string>(_stamps, PathRules.PathComparer);
-        var done = 0;
-        foreach (var (path, stamp) in files.Concat(_programs))
+        var run = new Execution(this, service, undo, progress, token);
+        await run.RunStepsAsync(clipboard).ConfigureAwait(false);
+    }, token);
+
+    // Keep the changing receipts and progress counters separate from the reviewed preview.
+    private sealed class Execution(WorkflowPlan plan, FileOperationService service, UndoStack undo,
+        IProgress<WorkflowProgress>? progress, CancellationToken token)
+    {
+        private readonly Dictionary<string, string> _files = new(plan._stamps, PathRules.PathComparer);
+        private int _done;
+
+        public async Task RunStepsAsync(Func<string, CancellationToken, Task> clipboard)
         {
-            token.ThrowIfCancellationRequested();
-            FileRevision.Require(path, stamp);
-        }
-        foreach (var target in _outputs.Concat(_plannedFolders))
-        {
-            token.ThrowIfCancellationRequested();
-            RequireMissing(target);
+            ValidatePreview();
+            foreach (var step in plan._steps)
+            {
+                token.ThrowIfCancellationRequested();
+                Report(step.Step.Verb);
+                switch (step.Step.Action)
+                {
+                    case WorkflowAction.Copy:
+                    case WorkflowAction.Move:
+                        await TransferAsync(step).ConfigureAwait(false);
+                        break;
+                    case WorkflowAction.Rename:
+                        await RenameAsync(step).ConfigureAwait(false);
+                        break;
+                    case WorkflowAction.NewFolder:
+                        await CreateFoldersAsync(step).ConfigureAwait(false);
+                        break;
+                    case WorkflowAction.Clipboard:
+                        await clipboard(string.Join(Environment.NewLine, step.Lines.Select(line => line.Target)), token).ConfigureAwait(false);
+                        _done += step.Lines.Count;
+                        break;
+                    case WorkflowAction.RunProgram:
+                        await RunProgramsAsync(step).ConfigureAwait(false);
+                        break;
+                }
+            }
+            Report("Completed");
         }
 
-        foreach (var step in _steps)
+        private void ValidatePreview()
         {
-            token.ThrowIfCancellationRequested();
-            Report(step.Step.Verb);
-            switch (step.Step.Action)
+            foreach (var (path, stamp) in _files.Concat(plan._programs))
             {
-                case WorkflowAction.Copy:
-                case WorkflowAction.Move:
-                    await TransferAsync(step).ConfigureAwait(false);
-                    break;
-                case WorkflowAction.Rename:
-                    foreach (var batch in step.Lines.Chunk(256))
-                    {
-                        foreach (var line in batch)
-                        {
-                            token.ThrowIfCancellationRequested();
-                            CheckSource(line.Source);
-                            if (!PathRules.PathsEqual(line.Source, line.Target)) RequireMissing(line.Target);
-                        }
-                        var requests = batch.Select(line =>
-                            new RenameRequest { Path = line.Source, NewName = Path.GetFileName(line.Target), ReviewedRevision = files[line.Source] }).ToArray();
-                        var renamed = await service.BatchRenameAsync(requests, token).ConfigureAwait(false);
-                        undo.PushRename(batch.Select(line => line.Source).ToArray(), renamed, service, files);
-                        if (renamed.Length != batch.Length) throw new IOException("The service did not confirm all renamed items.");
-                        for (var i = 0; i < renamed.Length; i++)
-                        {
-                            if (!PathRules.PathsEqual(renamed[i], batch[i].Target)) throw new IOException("An item received a different name.");
-                            files.Remove(batch[i].Source);
-                            files[renamed[i]] = ReadStamp(renamed[i]);
-                        }
-                        done += batch.Length;
-                        Report(step.Step.Verb);
-                    }
-                    break;
-                case WorkflowAction.NewFolder:
-                    foreach (var line in step.Lines)
-                    {
-                        token.ThrowIfCancellationRequested();
-                        RequireMissing(line.Target);
-                        var parent = Path.GetDirectoryName(line.Target)!;
-                        CheckDirectory(parent);
-                        var name = Path.GetFileName(line.Target);
-                        var path = await service.CreateFolderAsync(parent, name, token).ConfigureAwait(false);
-                        if (!PathRules.PathsEqual(path, line.Target)) throw new IOException($"The folder received an unexpected name. {path}");
-                        undo.PushCreate(parent, name, path, true, service);
-                        ReportAfter(path);
-                    }
-                    break;
-                case WorkflowAction.Clipboard:
-                    await clipboard(string.Join(Environment.NewLine, step.Lines.Select(line => line.Target)), token).ConfigureAwait(false);
-                    done += step.Lines.Count;
-                    break;
-                case WorkflowAction.RunProgram:
-                    foreach (var invocation in step.Lines)
-                    {
-                        token.ThrowIfCancellationRequested();
-                        CheckDirectory(Path.GetDirectoryName(invocation.Source)!);
-                        FileRevision.Require(invocation.Source, _programs[invocation.Source]);
-                        var start = ProgramStart(invocation);
-                        using var process = new Process { StartInfo = start };
-                        WriterChild.Start(process);
-                        if (step.Step.Wait)
-                        {
-                            // Cancelling stops this workflow and releases the wait. A program the
-                            // user launched may hold unsaved work. It is never killed.
-                            await process.WaitForExitAsync(token).ConfigureAwait(false);
-                            if (process.ExitCode != 0)
-                                throw new IOException($"{Path.GetFileName(start.FileName)} exited with code {process.ExitCode}.");
-                        }
-                        ReportAfter(invocation.Source);
-                    }
-                    break;
+                token.ThrowIfCancellationRequested();
+                FileRevision.Require(path, stamp);
+            }
+            foreach (var target in plan._outputs.Concat(plan._plannedFolders))
+            {
+                token.ThrowIfCancellationRequested();
+                RequireMissing(target);
             }
         }
-        Report("Completed");
 
-        void CheckSource(string source)
+        private void CheckSource(string source)
         {
             CheckDirectory(Path.GetDirectoryName(source)!);
-            if (!files.TryGetValue(source, out var stamp)) throw new IOException($"No receipt was recorded for {source}.");
+            if (!_files.TryGetValue(source, out var stamp)) throw new IOException($"No receipt was recorded for {source}.");
             FileRevision.Require(source, stamp);
         }
 
-        async Task TransferAsync(PlannedStep step)
+        private async Task RenameAsync(PlannedStep step)
+        {
+            foreach (var batch in step.Lines.Chunk(256))
+            {
+                foreach (var line in batch)
+                {
+                    token.ThrowIfCancellationRequested();
+                    CheckSource(line.Source);
+                    if (!PathRules.PathsEqual(line.Source, line.Target)) RequireMissing(line.Target);
+                }
+                var requests = batch.Select(line =>
+                    new RenameRequest { Path = line.Source, NewName = Path.GetFileName(line.Target), ReviewedRevision = _files[line.Source] }).ToArray();
+                var renamed = await service.BatchRenameAsync(requests, token).ConfigureAwait(false);
+                undo.PushRename(batch.Select(line => line.Source).ToArray(), renamed, service, _files);
+                if (renamed.Length != batch.Length) throw new IOException("The service did not confirm all renamed items.");
+                for (var i = 0; i < renamed.Length; i++)
+                {
+                    if (!PathRules.PathsEqual(renamed[i], batch[i].Target)) throw new IOException("An item received a different name.");
+                    _files.Remove(batch[i].Source);
+                    _files[renamed[i]] = ReadStamp(renamed[i]);
+                }
+                _done += batch.Length;
+                Report(step.Step.Verb);
+            }
+        }
+
+        private async Task CreateFoldersAsync(PlannedStep step)
+        {
+            foreach (var line in step.Lines)
+            {
+                token.ThrowIfCancellationRequested();
+                RequireMissing(line.Target);
+                var parent = Path.GetDirectoryName(line.Target)!;
+                CheckDirectory(parent);
+                var name = Path.GetFileName(line.Target);
+                var path = await service.CreateFolderAsync(parent, name, token).ConfigureAwait(false);
+                if (!PathRules.PathsEqual(path, line.Target)) throw new IOException($"The folder received an unexpected name. {path}");
+                undo.PushCreate(parent, name, path, true, service);
+                ReportAfter(path);
+            }
+        }
+
+        private async Task RunProgramsAsync(PlannedStep step)
+        {
+            foreach (var invocation in step.Lines)
+            {
+                token.ThrowIfCancellationRequested();
+                CheckDirectory(Path.GetDirectoryName(invocation.Source)!);
+                FileRevision.Require(invocation.Source, plan._programs[invocation.Source]);
+                var start = plan.ProgramStart(invocation);
+                using var process = new Process { StartInfo = start };
+                WriterChild.Start(process);
+                if (step.Step.Wait)
+                {
+                    // Cancelling stops this workflow and releases the wait. A program the
+                    // user launched may hold unsaved work. It is never killed.
+                    await process.WaitForExitAsync(token).ConfigureAwait(false);
+                    if (process.ExitCode != 0)
+                        throw new IOException($"{Path.GetFileName(start.FileName)} exited with code {process.ExitCode}.");
+                }
+                ReportAfter(invocation.Source);
+            }
+        }
+
+        private async Task TransferAsync(PlannedStep step)
         {
             var move = step.Step.Action == WorkflowAction.Move;
             foreach (var group in step.Lines.GroupBy(line => Path.GetDirectoryName(line.Target)!, PathRules.PathComparer))
@@ -143,7 +174,7 @@ public sealed partial class WorkflowPlan
                 {
                     if (committed.Any(it => it.CanUndo))
                     {
-                        if (move) undo.PushMove(committed, service, files);
+                        if (move) undo.PushMove(committed, service, _files);
                         else undo.PushCopy(committed, service);
                     }
                 }
@@ -153,17 +184,22 @@ public sealed partial class WorkflowPlan
                     if (!actual.TryGetValue(line.Target, out var receipt) || !PathRules.PathsEqual(line.Source, receipt.Source))
                         throw new IOException($"Missing transfer receipt. {line.Target}");
                     if (!move) continue;
-                    files.Remove(line.Source);
-                    files[line.Target] = receipt.Revision ?? ReadStamp(line.Target);
+                    _files.Remove(line.Source);
+                    _files[line.Target] = receipt.Revision ?? ReadStamp(line.Target);
                 }
-                done += batch.Length;
+                _done += batch.Length;
                 Report(step.Step.Verb);
             }
         }
 
-        void ReportAfter(string detail) { done++; if (done % 10 == 0 || done == Operations) Report(detail); }
-        void Report(string detail) => progress?.Report(new(done, Operations, detail));
-    }, token);
+        private void ReportAfter(string detail)
+        {
+            _done++;
+            if (_done % 10 == 0 || _done == plan.Operations) Report(detail);
+        }
+
+        private void Report(string detail) => progress?.Report(new(_done, plan.Operations, detail));
+    }
 
     internal ProcessStartInfo ProgramStart(WorkflowLine invocation)
     {

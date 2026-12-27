@@ -121,20 +121,11 @@ internal sealed partial class FileOperationDialogService
             return;
         }
 
-        (string Kind, string Label)[] kinds = [("hard", "Hard link"), ("symbolic", "Symbolic link"), ("junction", "Junction")];
-        var kindBox = new ComboBox { Header = "Kind", ItemsSource = kinds.Select(kind => kind.Label).ToList(), SelectedIndex = 1, MinWidth = 200 };
-        var targetBox = new TextBox { Header = "Target", PlaceholderText = "Path to a file or folder" };
+        var (kindBox, relativeBox) = CreateLinkOptions();
+        var targetBox = CreateTargetBox();
         var nameBox = new TextBox { Header = "Name", PlaceholderText = "Link name" };
         var folderBox = new TextBox { Header = "Folder", Text = workspace.Pane(pane).Path };
-        var relativeBox = new RadioButtons { Header = "Target written as", SelectedIndex = 0 };
-        relativeBox.Items.Add("Relative to the link's folder");
-        relativeBox.Items.Add("Absolute");
-        var rules = new TextBlock { TextWrapping = TextWrapping.Wrap, Opacity = 0.8 };
-        var whyNot = new TextBlock { TextWrapping = TextWrapping.Wrap };
-        if (Application.Current.Resources.TryGetValue("SfDecorationDeletedBrush", out var warning) && warning is Brush warningBrush)
-        {
-            whyNot.Foreground = warningBrush;
-        }
+        var (rules, whyNot) = CreateLinkFeedback();
 
         var dialog = new ContentDialog
         {
@@ -151,60 +142,15 @@ internal sealed partial class FileOperationDialogService
         var relativeChosen = false;
         var suggestedRelative = 0;
         string? refusal = null;
-        string KindNow() => kinds[Math.Clamp(kindBox.SelectedIndex, 0, kinds.Length - 1)].Kind;
+        string KindNow() => LinkKinds[Math.Clamp(kindBox.SelectedIndex, 0, LinkKinds.Length - 1)].Kind;
 
-        var selected = _selectedItem();
-        string? checking = null;
-        var cached = TargetKind.Unknown;
-        var ticket = 0;
-        dialog.Closed += (_, _) => { ticket++; checking = null; };
-        TargetKind LookAt(string path)
-        {
-            // A share, or a drive that is a share, is not looked at: the file service decides there.
-            if (path.StartsWith(@"\\", StringComparison.Ordinal)
-                || !System.IO.Path.IsPathFullyQualified(path)
-                || workspace.DrivesController.FindDriveForPath(path) is { } drive && DrivePresentation.IsNetwork(drive))
-            {
-                return TargetKind.Unknown;
-            }
-
-            if (selected is not null && PathRules.SameListedPath(selected.Path, path))
-                return selected.IsDir ? TargetKind.Folder : TargetKind.File;
-            if (path == checking) return cached;
-            checking = path;
-            cached = TargetKind.Unknown;
-            _ = CheckAsync(path, ++ticket);
-            return cached;
-        }
-
-        async Task CheckAsync(string path, int expected)
-        {
-            // Do not probe every intermediate keystroke or wait on a volume on the XAML thread.
-            await Task.Delay(150);
-            if (ticket != expected || _workspace() != workspace) return;
-            TargetKind result;
-            try
-            {
-                var attributes = await PathProbe.Shared.ReadAsync(path, () => System.IO.File.GetAttributes(path), TimeSpan.FromSeconds(2));
-                result = attributes.HasFlag(FileAttributes.Directory) ? TargetKind.Folder : TargetKind.File;
-            }
-            catch (Exception exception) when (exception is FileNotFoundException or DirectoryNotFoundException)
-            {
-                result = TargetKind.Missing;
-            }
-            catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or TimeoutException
-                or ArgumentException or NotSupportedException)
-            {
-                result = TargetKind.Unknown;
-            }
-            if (ticket != expected || _workspace() != workspace) return;
-            cached = result;
-            Refresh();
-        }
+        var probe = new LinkTargetProbe(workspace, _workspace, _selectedItem());
+        probe.Changed += Refresh;
+        dialog.Closed += (_, _) => probe.Reset();
 
         LinkDialogCheck Current() => LinkDialogRules.Check(
             new LinkDialogState(KindNow(), targetBox.Text, nameBox.Text, folderBox.Text, relativeBox.SelectedIndex == 0),
-            LookAt,
+            probe.LookAt,
             workspace.DrivesController.FindDriveForPath);
 
         void Refresh()
@@ -221,16 +167,6 @@ internal sealed partial class FileOperationDialogService
             whyNot.Text = refusal ?? check.WhyNot ?? "";
             whyNot.Visibility = whyNot.Text.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
             dialog.IsPrimaryButtonEnabled = check.CanCreate;
-        }
-
-        void ApplyTarget(string? picked)
-        {
-            if (string.IsNullOrWhiteSpace(picked))
-            {
-                return;
-            }
-
-            targetBox.Text = picked;
         }
 
         targetBox.TextChanged += (_, _) =>
@@ -261,19 +197,15 @@ internal sealed partial class FileOperationDialogService
 
         if (!string.IsNullOrWhiteSpace(initialTarget))
         {
-            kindBox.SelectedIndex = LookAt(initialTarget) == TargetKind.Folder ? 2 : LookAt(initialTarget) == TargetKind.File ? 0 : 1;
-            ApplyTarget(initialTarget);
+            kindBox.SelectedIndex = SuggestedLinkKindIndex(probe.LookAt(initialTarget));
+            targetBox.Text = initialTarget;
         }
 
         var panel = new StackPanel { Spacing = 12, MinWidth = 420 };
         panel.Children.Add(kindBox);
-        panel.Children.Add(targetBox);
-        panel.Children.Add(ButtonRow(
-            ("Browse file", (_, _) => _ = PickAsync(_pickFileAsync, targetBox.Text, ApplyTarget)),
-            ("Browse folder", (_, _) => _ = PickAsync(_pickFolderAsync, targetBox.Text, ApplyTarget))));
+        AddTargetPicker(panel, targetBox, picked => targetBox.Text = picked);
         panel.Children.Add(nameBox);
-        panel.Children.Add(folderBox);
-        panel.Children.Add(ButtonRow(("Browse folder", (_, _) => _ = PickAsync(_pickFolderAsync, folderBox.Text, picked => folderBox.Text = picked ?? folderBox.Text))));
+        AddPathPicker(panel, folderBox, "Browse folder", _pickFolderAsync);
         panel.Children.Add(relativeBox);
         panel.Children.Add(rules);
         panel.Children.Add(whyNot);
@@ -306,8 +238,6 @@ internal sealed partial class FileOperationDialogService
                     return;
                 }
 
-                // Stage 3 brings the admin prompt here for a symbolic link that needs it; until then the reason says
-                // how to turn on Developer Mode.
                 refusal = outcome.NotMade.FirstOrDefault()?.Message ?? "The link was not made.";
             }
             catch (OperationCanceledException)
@@ -327,7 +257,121 @@ internal sealed partial class FileOperationDialogService
         }
     }
 
-    private static async Task PickAsync(Func<string?, Task<string?>> pick, string start, Action<string?> apply)
+    private static readonly (string Kind, string Label)[] LinkKinds =
+        [("hard", "Hard link"), ("symbolic", "Symbolic link"), ("junction", "Junction")];
+
+    private static int SuggestedLinkKindIndex(TargetKind target) => target switch
+    {
+        TargetKind.File => 0,   // Hard link
+        TargetKind.Folder => 2, // Junction
+        _ => 1,                 // Symbolic link
+    };
+
+    private static (ComboBox Kind, RadioButtons Relative) CreateLinkOptions()
+    {
+        var kindBox = new ComboBox
+        {
+            Header = "Kind",
+            ItemsSource = LinkKinds.Select(kind => kind.Label).ToList(),
+            SelectedIndex = SuggestedLinkKindIndex(TargetKind.Unknown),
+            MinWidth = 200,
+        };
+        var relativeBox = new RadioButtons { Header = "Target written as", SelectedIndex = 0 };
+        relativeBox.Items.Add("Relative to the link's folder");
+        relativeBox.Items.Add("Absolute");
+        return (kindBox, relativeBox);
+    }
+
+    private static (TextBlock Rules, TextBlock WhyNot) CreateLinkFeedback()
+    {
+        var rules = new TextBlock { TextWrapping = TextWrapping.Wrap, Opacity = 0.8 };
+        var whyNot = new TextBlock { TextWrapping = TextWrapping.Wrap };
+        if (Application.Current.Resources.TryGetValue("SfDecorationDeletedBrush", out var warning) && warning is Brush warningBrush)
+        {
+            whyNot.Foreground = warningBrush;
+        }
+        return (rules, whyNot);
+    }
+
+    // Keep in-flight checks local to the dialog. Closing it invalidates the
+    // current check even if a refused request later reopens the same dialog.
+    private sealed class LinkTargetProbe(ExplorerWorkspace workspace, Func<ExplorerWorkspace?> activeWorkspace, FileRow? selected)
+    {
+        private string? _checking;
+        private TargetKind _cached = TargetKind.Unknown;
+        private int _ticket;
+
+        public event Action? Changed;
+
+        public void Reset()
+        {
+            _ticket++;
+            _checking = null;
+        }
+
+        public TargetKind LookAt(string path)
+        {
+            // Leave UNC paths and mapped shares to the file service.
+            if (path.StartsWith(@"\\", StringComparison.Ordinal)
+                || !System.IO.Path.IsPathFullyQualified(path)
+                || workspace.DrivesController.FindDriveForPath(path) is { } drive && DrivePresentation.IsNetwork(drive))
+            {
+                return TargetKind.Unknown;
+            }
+
+            if (selected is not null && PathRules.SameListedPath(selected.Path, path))
+                return selected.IsDir ? TargetKind.Folder : TargetKind.File;
+            if (path == _checking) return _cached;
+            _checking = path;
+            _cached = TargetKind.Unknown;
+            _ = CheckAsync(path, ++_ticket);
+            return _cached;
+        }
+
+        private async Task CheckAsync(string path, int expected)
+        {
+            // Do not probe every intermediate keystroke or wait on a volume on the XAML thread.
+            await Task.Delay(150);
+            if (_ticket != expected || activeWorkspace() != workspace) return;
+            TargetKind result;
+            try
+            {
+                var attributes = await PathProbe.Shared.ReadAsync(path, () => System.IO.File.GetAttributes(path), TimeSpan.FromSeconds(2));
+                result = attributes.HasFlag(FileAttributes.Directory) ? TargetKind.Folder : TargetKind.File;
+            }
+            catch (Exception exception) when (exception is FileNotFoundException or DirectoryNotFoundException)
+            {
+                result = TargetKind.Missing;
+            }
+            catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or TimeoutException
+                or ArgumentException or NotSupportedException)
+            {
+                result = TargetKind.Unknown;
+            }
+            if (_ticket != expected || activeWorkspace() != workspace) return;
+            _cached = result;
+            Changed?.Invoke();
+        }
+    }
+
+    private static TextBox CreateTargetBox() =>
+        new() { Header = "Target", PlaceholderText = "Path to a file or folder" };
+
+    private void AddTargetPicker(StackPanel panel, TextBox target, Action<string> apply)
+    {
+        panel.Children.Add(target);
+        panel.Children.Add(ButtonRow(
+            ("Browse file", (_, _) => _ = PickAsync(_pickFileAsync, target.Text, apply)),
+            ("Browse folder", (_, _) => _ = PickAsync(_pickFolderAsync, target.Text, apply))));
+    }
+
+    private static void AddPathPicker(StackPanel panel, TextBox path, string label, Func<string?, Task<string?>> pick)
+    {
+        panel.Children.Add(path);
+        panel.Children.Add(ButtonRow((label, (_, _) => _ = PickAsync(pick, path.Text, picked => path.Text = picked))));
+    }
+
+    private static async Task PickAsync(Func<string?, Task<string?>> pick, string start, Action<string> apply)
     {
         var picked = await pick(start.Trim());
         if (!string.IsNullOrWhiteSpace(picked))
@@ -353,11 +397,7 @@ internal sealed partial class FileOperationDialogService
         };
         nameBox.Select(0, NewItemTemplate.RenameSelectionLength(suggestedName, isDirectory: false));
 
-        var targetBox = new TextBox
-        {
-            Header = "Target",
-            PlaceholderText = "Path to a file or folder",
-        };
+        var targetBox = CreateTargetBox();
         var argumentsBox = new TextBox
         {
             Header = "Arguments",
@@ -384,43 +424,8 @@ internal sealed partial class FileOperationDialogService
             }
         };
 
-        async Task PickTargetFileAsync()
+        void ApplyPickedTarget(string picked)
         {
-            var picked = await _pickFileAsync(targetBox.Text.Trim());
-            ApplyPickedTarget(picked);
-        }
-
-        async Task PickTargetFolderAsync()
-        {
-            var picked = await _pickFolderAsync(targetBox.Text.Trim());
-            ApplyPickedTarget(picked);
-        }
-
-        async Task PickWorkingDirectoryAsync()
-        {
-            var picked = await _pickFolderAsync(workingDirectoryBox.Text.Trim());
-            if (!string.IsNullOrWhiteSpace(picked))
-            {
-                workingDirectoryBox.Text = picked;
-            }
-        }
-
-        async Task PickIconAsync()
-        {
-            var picked = await _pickFileAsync(iconBox.Text.Trim());
-            if (!string.IsNullOrWhiteSpace(picked))
-            {
-                iconBox.Text = picked;
-            }
-        }
-
-        void ApplyPickedTarget(string? picked)
-        {
-            if (string.IsNullOrWhiteSpace(picked))
-            {
-                return;
-            }
-
             targetBox.Text = picked;
             if (autoName || string.IsNullOrWhiteSpace(nameBox.Text))
             {
@@ -440,15 +445,10 @@ internal sealed partial class FileOperationDialogService
 
         var panel = new StackPanel { Spacing = 12, MinWidth = 420 };
         panel.Children.Add(nameBox);
-        panel.Children.Add(targetBox);
-        panel.Children.Add(ButtonRow(
-            ("Browse file", (_, _) => _ = PickTargetFileAsync()),
-            ("Browse folder", (_, _) => _ = PickTargetFolderAsync())));
+        AddTargetPicker(panel, targetBox, ApplyPickedTarget);
         panel.Children.Add(argumentsBox);
-        panel.Children.Add(workingDirectoryBox);
-        panel.Children.Add(ButtonRow(("Browse folder", (_, _) => _ = PickWorkingDirectoryAsync())));
-        panel.Children.Add(iconBox);
-        panel.Children.Add(ButtonRow(("Browse icon", (_, _) => _ = PickIconAsync())));
+        AddPathPicker(panel, workingDirectoryBox, "Browse folder", _pickFolderAsync);
+        AddPathPicker(panel, iconBox, "Browse icon", _pickFileAsync);
 
         var dialog = new ContentDialog
         {

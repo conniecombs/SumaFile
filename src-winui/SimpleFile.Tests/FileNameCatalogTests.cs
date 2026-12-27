@@ -125,6 +125,31 @@ public sealed class FileNameCatalogTests : IDisposable
     }
 
     [Fact]
+    public void LiveDirectoryVisibilityChangesReindexDescendantsAndRespectExclusions()
+    {
+        var catalog = new FileNameCatalog(Database);
+        var folder = Directory.CreateDirectory(Path.Combine(Tree, "reports"));
+        var item = Path.Combine(folder.FullName, "summary.txt");
+        File.WriteAllText(item, "keep");
+        File.WriteAllText(Path.Combine(folder.FullName, "summary.tmp"), "skip");
+        var initial = catalog.Refresh(Tree, live: true, exclusions: "*.tmp");
+        Assert.Equal(item, Assert.Single(catalog.Find("summary").Items).Path);
+
+        // A metadata-only notification can still change every child's visibility.
+        folder.Attributes |= FileAttributes.Hidden;
+        var changes = new Dictionary<string, bool> { [folder.FullName] = false };
+        var hidden = catalog.UpdateLive(Tree, changes, null, default)!;
+        Assert.Equal(initial.Generation + 1, hidden.Generation);
+        Assert.Equal(2, hidden.Entries);
+        Assert.Empty(catalog.Find("summary").Items);
+        Assert.Equal(item, Assert.Single(catalog.Find("summary", filters: new(IncludeHidden: true)).Items).Path);
+
+        folder.Attributes &= ~FileAttributes.Hidden;
+        Assert.Equal(2, catalog.UpdateLive(Tree, changes, null, default)!.Entries);
+        Assert.Equal(item, Assert.Single(catalog.Find("summary").Items).Path);
+    }
+
+    [Fact]
     public async Task WatcherPicksUpRenamesAndStandbyWindowTakesOver()
     {
         var catalog = new FileNameCatalog(Database);

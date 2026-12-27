@@ -231,109 +231,19 @@ internal sealed class PluginSettingsPanelBuilder
             await RunAsync(status, () => write(storageKey, value));
         }
 
-        FrameworkElement input;
-        // The control the user edits, when input is a row around it.
-        FrameworkElement? control = null;
-        Action<string> apply;
-        switch (spec.Type)
+        var editor = spec.Type switch
         {
-            case "boolean":
-            {
-                var toggle = new ToggleSwitch { Header = spec.Label };
-                toggle.Toggled += async (_, _) => await SaveAsync(toggle.IsOn ? "true" : "false");
-                apply = value => toggle.IsOn = value == "true";
-                input = toggle;
-                break;
-            }
-            case "integer":
-            {
-                var number = new NumberBox
-                {
-                    Header = spec.Label,
-                    SpinButtonPlacementMode = NumberBoxSpinButtonPlacementMode.Compact,
-                    SmallChange = 1,
-                    LargeChange = 10,
-                    HorizontalAlignment = HorizontalAlignment.Stretch,
-                };
-                number.ValueChanged += async (_, args) =>
-                {
-                    if (double.IsNaN(args.NewValue))
-                    {
-                        return;
-                    }
-
-                    var rounded = Math.Round(args.NewValue);
-                    if (rounded != args.NewValue)
-                    {
-                        number.Value = rounded; // raises ValueChanged again with the whole number
-                        return;
-                    }
-
-                    await SaveAsync(((long)rounded).ToString(CultureInfo.InvariantCulture));
-                };
-                apply = value => number.Value = long.Parse(value, NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture);
-                input = number;
-                break;
-            }
-            case "enum":
-            {
-                var combo = new ComboBox { Header = spec.Label, HorizontalAlignment = HorizontalAlignment.Stretch };
-                foreach (var option in spec.Options ?? [])
-                {
-                    combo.Items.Add(new ComboBoxItem { Content = option, Tag = option });
-                }
-
-                combo.SelectionChanged += async (_, _) =>
-                {
-                    if ((combo.SelectedItem as ComboBoxItem)?.Tag is string value)
-                    {
-                        await SaveAsync(value);
-                    }
-                };
-                apply = value => combo.SelectedItem = combo.Items.OfType<ComboBoxItem>()
-                    .FirstOrDefault(item => string.Equals(item.Tag as string, value, StringComparison.Ordinal));
-                input = combo;
-                break;
-            }
-            case "path":
-            {
-                var box = new TextBox { Header = spec.Label, HorizontalAlignment = HorizontalAlignment.Stretch };
-                box.LostFocus += async (_, _) => await SaveAsync(box.Text.Trim());
-                var browse = new Button { Content = "Browse", VerticalAlignment = VerticalAlignment.Bottom };
-                AutomationName(browse, $"Browse for {spec.Label}");
-                browse.Click += async (_, _) => await RunAsync(status, async () =>
-                {
-                    if (await PickFolderAsync() is { } picked)
-                    {
-                        box.Text = picked;
-                        await SaveAsync(picked);
-                    }
-                });
-                var row = new Grid { ColumnSpacing = 8 };
-                row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-                row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-                row.Children.Add(box);
-                Grid.SetColumn(browse, 1);
-                row.Children.Add(browse);
-                apply = value => box.Text = value;
-                control = box;
-                input = row;
-                break;
-            }
-            default:
-            {
-                var box = new TextBox { Header = spec.Label, HorizontalAlignment = HorizontalAlignment.Stretch };
-                box.LostFocus += async (_, _) => await SaveAsync(box.Text);
-                apply = value => box.Text = value;
-                input = box;
-                break;
-            }
-        }
+            "boolean" => BooleanEditor(spec, SaveAsync),
+            "integer" => IntegerEditor(spec, SaveAsync),
+            "enum" => ChoiceEditor(spec, SaveAsync),
+            "path" => PathEditor(spec, SaveAsync, status),
+            _ => TextEditor(spec, SaveAsync),
+        };
 
         // The input itself (the text box of a path row), so UI automation and the smokes find the control.
-        Microsoft.UI.Xaml.Automation.AutomationProperties.SetAutomationId(control ?? input, SettingAutomationId(pluginId, spec.Key));
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetAutomationId(editor.Control, SettingAutomationId(pluginId, spec.Key));
         var panel = new StackPanel { Spacing = 4 };
-        panel.Children.Add(input);
+        panel.Children.Add(editor.Row ?? editor.Control);
         if (!string.IsNullOrWhiteSpace(spec.Description))
         {
             panel.Children.Add(Muted(spec.Description));
@@ -341,8 +251,7 @@ internal sealed class PluginSettingsPanelBuilder
 
         panel.Children.Add(error);
 
-        var fallback = PluginSettingsSchema.DefaultValue(spec);
-        apply(fallback);
+        editor.SetValue(PluginSettingsSchema.DefaultValue(spec));
         _ = LoadAsync();
         return panel;
 
@@ -353,7 +262,7 @@ internal sealed class PluginSettingsPanelBuilder
                 var stored = await read(storageKey);
                 if (stored is not null && PluginSettingsSchema.ValidateValue(spec, stored) is null)
                 {
-                    apply(stored);
+                    editor.SetValue(stored);
                 }
             }
             catch (Exception exception)
@@ -365,6 +274,95 @@ internal sealed class PluginSettingsPanelBuilder
                 loading = false;
             }
         }
+    }
+
+    // The path editor wraps its text box and Browse button in a row.
+    private sealed record SettingEditor(FrameworkElement Control, Action<string> SetValue, Grid? Row = null);
+
+    private static SettingEditor BooleanEditor(PluginSettingSpec spec, Func<string, Task> save)
+    {
+        var toggle = new ToggleSwitch { Header = spec.Label };
+        toggle.Toggled += async (_, _) => await save(toggle.IsOn ? "true" : "false");
+        return new(toggle, value => toggle.IsOn = value == "true");
+    }
+
+    private static SettingEditor IntegerEditor(PluginSettingSpec spec, Func<string, Task> save)
+    {
+        var number = new NumberBox
+        {
+            Header = spec.Label,
+            SpinButtonPlacementMode = NumberBoxSpinButtonPlacementMode.Compact,
+            SmallChange = 1,
+            LargeChange = 10,
+            HorizontalAlignment = HorizontalAlignment.Stretch,
+        };
+        number.ValueChanged += async (_, args) =>
+        {
+            if (double.IsNaN(args.NewValue))
+            {
+                return;
+            }
+
+            var rounded = Math.Round(args.NewValue);
+            if (rounded != args.NewValue)
+            {
+                number.Value = rounded; // raises ValueChanged again with the whole number
+                return;
+            }
+
+            await save(((long)rounded).ToString(CultureInfo.InvariantCulture));
+        };
+        return new(number, value => number.Value = long.Parse(value, NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture));
+    }
+
+    private static SettingEditor ChoiceEditor(PluginSettingSpec spec, Func<string, Task> save)
+    {
+        var combo = new ComboBox { Header = spec.Label, HorizontalAlignment = HorizontalAlignment.Stretch };
+        foreach (var option in spec.Options ?? [])
+        {
+            combo.Items.Add(new ComboBoxItem { Content = option, Tag = option });
+        }
+
+        combo.SelectionChanged += async (_, _) =>
+        {
+            if ((combo.SelectedItem as ComboBoxItem)?.Tag is string value)
+            {
+                await save(value);
+            }
+        };
+        return new(combo, value => combo.SelectedItem = combo.Items.OfType<ComboBoxItem>()
+            .FirstOrDefault(item => string.Equals(item.Tag as string, value, StringComparison.Ordinal)));
+    }
+
+    private static SettingEditor TextEditor(PluginSettingSpec spec, Func<string, Task> save)
+    {
+        var box = new TextBox { Header = spec.Label, HorizontalAlignment = HorizontalAlignment.Stretch };
+        box.LostFocus += async (_, _) => await save(box.Text);
+        return new(box, value => box.Text = value);
+    }
+
+    private SettingEditor PathEditor(PluginSettingSpec spec, Func<string, Task> save, TextBlock status)
+    {
+        var box = new TextBox { Header = spec.Label, HorizontalAlignment = HorizontalAlignment.Stretch };
+        box.LostFocus += async (_, _) => await save(box.Text.Trim());
+        var browse = new Button { Content = "Browse", VerticalAlignment = VerticalAlignment.Bottom };
+        AutomationName(browse, $"Browse for {spec.Label}");
+        browse.Click += async (_, _) => await RunAsync(status, async () =>
+        {
+            if (await PickFolderAsync() is { } picked)
+            {
+                box.Text = picked;
+                await save(picked);
+            }
+        });
+
+        var row = new Grid { ColumnSpacing = 8 };
+        row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        row.Children.Add(box);
+        Grid.SetColumn(browse, 1);
+        row.Children.Add(browse);
+        return new(box, value => box.Text = value, row);
     }
 
     private async Task<bool> ConfirmRemoveAsync(string name)
