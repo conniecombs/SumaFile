@@ -494,6 +494,59 @@ Real maintenance, upgrade and removal must pass the
 [installation matrix](UPDATE_CANDIDATE_CHECKLIST.md) before enabling a
 production action.
 
+### Windows Installer and portable release checks
+
+Build all three unsigned local packages from the same checkout. Run in a
+standard user session on a fixed NTFS volume with WiX 3.14.1 and NSIS.
+Close the SumaFile desktop. Keep the test path short enough for Windows
+Installer and allow space for two embedded packages and a full installation.
+
+~~~powershell
+npm run smoke:winui-msi-lifecycle -- -InstallerOnly -FeatureProfile Matrix -KeepEvidence
+npm run smoke:winui-portable-relocation -- -WorkRoot $env:TEMP
+npm run check:packages -- -TestCommands
+~~~
+
+The [MSI lifecycle script](../../scripts/smoke-winui-msi-lifecycle.ps1)
+executes Windows Installer. It creates two per-user products with the test
+UpgradeCode, a dedicated shortcut and registry key, and new component GUIDs
+shared only by this pair. Both use the current payload. The second package
+increments the third MSI version field. Only the first install sets the
+custom directory and optional features. The upgrade must discover both.
+
+| Profile | Plugins |
+| --- | --- |
+| Default | Leave the MSI defaults untouched. Expect 7-Zip, Remote and Git. |
+| Minimal | Install just the required feature and catalogs. |
+| All | Select all six plugins. |
+| Custom | Select 7-Zip, Text Inspector and File Mix. Preserve an unrelated file on uninstall. |
+
+The matrix runs these profiles sequentially. It checks registration, the
+remembered directory, feature states, catalog hashes, selected plugin bytes
+and user plugin state. Repair must restore deliberately missing files both
+before and after upgrade. A downgrade must fail for the recorded newer
+product. Each uninstall must clear its registration and shortcut before
+the next case. The default case also reinstalls the second package.
+Installer-only mode checks the [Setup folder decision](../../scripts/tests/msi-path-probe.nsi)
+against the default case's real MSI registration without running Setup.
+It must reject the same folder, a parent and a child, and accept a fresh sibling.
+
+The ordinary lifecycle command also opens the installed window and requires
+a clean account. Installer-only mode skips the window and can coexist with
+a recognized, separate NSIS installation. It compares that installation's
+files and registry values before and after the run. Other per-user installs
+block the test. If ownership changes, preserve the logged test directory
+and inspect the product registration before attempting removal. The
+[release checklist](UPDATE_CANDIDATE_CHECKLIST.md) still requires a separate
+historical upgrade in a disposable Windows environment.
+
+The [portable test](../../scripts/smoke-winui-portable-relocation.ps1)
+requires PowerShell 7.2 or later. It compares the extracted ZIP against the
+clean payload, runs service and plugin operations, moves the folder to a
+path containing spaces and non-ASCII characters, then repeats the checks.
+Package verification separately exercises the launcher and missing-service
+recovery. Neither test enrolls the ZIP for managed updates.
+
 ## G13 hardening and recovery
 
 - [Publisher rotation](../../src-winui/SimpleFile.Core/PilotInstallation.Publisher.cs)

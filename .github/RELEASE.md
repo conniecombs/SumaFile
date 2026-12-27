@@ -210,7 +210,8 @@ requires both to pass before it can stage a draft.
      builds the original beta from `v0.8.0` or its pinned source commit
      `67258eb` and checks the upgrade. A failed release lookup or download
      still stops the build.
-   - `npm run smoke:winui-msi-lifecycle` installs, upgrades and uninstalls the MSI.
+   - `npm run smoke:winui-msi-lifecycle` checks installation, repair, upgrade,
+     downgrade refusal, uninstall and reinstall with a separate test MSI identity.
 
    It then uploads the artifacts to a draft GitHub release named
    `SumaFile <version>`, with `docs/RELEASE_<version>.md` as its body.
@@ -267,7 +268,7 @@ The install-level smokes run separately, against the artifacts in
 | `npm run smoke:winui-upgrade` | Installs the latest published NSIS setup, upgrades to the local one and uninstalls |
 | `npm run smoke:winui-upgrade:required` | The same, but fails instead of skipping when no published installer can be downloaded. The release workflow runs this one |
 | `npm run smoke:winui-upgrade-from-ref -- -PreviousRef <git-ref>` | Builds `<git-ref>` in a temporary worktree and upgrades from its NSIS setup to the local one |
-| `npm run smoke:winui-msi-lifecycle` | Builds two MSIs from the local payload, then installs, upgrades and uninstalls them under a separate smoke identity |
+| `npm run smoke:winui-msi-lifecycle` | Builds two test MSIs and exercises repair before and after upgrade, downgrade refusal, uninstall and reinstall. See [local qualification](../docs/development/MANAGED_UPDATE_PILOT.md#windows-installer-and-portable-release-checks) for feature selection and ZIP relocation |
 
 These smokes refuse to run while SumaFile is running or installed for the
 current user. `smoke:winui-upgrade` downloads the published installer with the

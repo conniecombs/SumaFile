@@ -1,7 +1,8 @@
 #requires -Version 5.1
 [CmdletBinding()]
 param(
-    [int]$TimeoutSeconds = 30
+    [int]$TimeoutSeconds = 30,
+    [string]$PayloadDir
 )
 
 Set-StrictMode -Version 3.0
@@ -17,7 +18,7 @@ $expectedVersion = Get-SumaFileDisplayVersion -Root $root
 $protocol = Get-Content -LiteralPath (Join-Path $root "ipc\schema\v1\protocol.json") -Encoding UTF8 -Raw | ConvertFrom-Json
 $commands = Get-Content -LiteralPath (Join-Path $root "ipc\schema\v1\commands.json") -Encoding UTF8 -Raw | ConvertFrom-Json
 $pluginProtocol = Get-Content -LiteralPath (Join-Path $root "ipc\schema\plugin\v1\protocol.json") -Encoding UTF8 -Raw | ConvertFrom-Json
-$payloadDir = Join-Path $root "dist\winui\payload"
+if (-not $PayloadDir) { $PayloadDir = Join-Path $root "dist\winui\payload" }
 $servicePath = Join-Path $payloadDir "simplefile-service.exe"
 
 if (-not (Test-Path -LiteralPath $servicePath)) {

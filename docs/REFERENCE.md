@@ -712,8 +712,9 @@ Run these from the repository root.
 | `npm run validate:transfers -- --plan` | Preview the transfer validation plan without running it |
 | `npm run smoke:winui` | Launch smoke for the built payload |
 | `npm run smoke:winui-file-ops` | File operation smoke |
+| `npm run smoke:winui-portable-relocation -- -WorkRoot $env:TEMP` | Check the portable ZIP, service and plugins before and after a folder move with PowerShell 7.2+ |
 | `npm run smoke:winui-msi` | MSI extraction and launch smoke |
-| `npm run smoke:winui-msi-lifecycle` | MSI install, major upgrade and uninstall smoke, with a user plugin in the install folder |
+| `npm run smoke:winui-msi-lifecycle` | Install, launch, repair, upgrade, reject a downgrade, uninstall and reinstall a test MSI. Add `-- -InstallerOnly -FeatureProfile Matrix -KeepEvidence` for [four plugin selections without launching the desktop](development/MANAGED_UPDATE_PILOT.md#windows-installer-and-portable-release-checks) |
 | `npm run smoke:winui-installer` | NSIS install, launch and uninstall smoke |
 | `npm run smoke:winui-upgrade` | Previous release to local installer upgrade smoke |
 | `npm run smoke:winui-upgrade-from-ref` | Upgrade smoke from a specific Git ref |
