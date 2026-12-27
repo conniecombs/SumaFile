@@ -29,7 +29,9 @@ function requireSnippet(source, file, snippet) {
 const requiredFiles = [
   'packaging/winui/sumafile-winui.nsi',
   'packaging/winui/Product.wxs',
+  'scripts/build-winui-release.cmd',
   'scripts/build-winui-release.ps1',
+  'scripts/check-winui.mjs',
   'scripts/write-latest-winui.mjs',
   'scripts/write-third-party-notices.mjs',
   'scripts/lib/third-party-notices.mjs',
@@ -212,6 +214,7 @@ const buildSnippets = [
   'THIRD-PARTY-NOTICES.txt',
   'THIRD-PARTY.json',
   'dotnet publish',
+  'Invoke-Native node @("scripts/check-winui-packaging.mjs")',
   'SumaFile.exe',
   'x64-winui-portable.zip',
   'x64-winui-setup.exe',
@@ -252,7 +255,7 @@ if (calls.length !== smokeScripts.length || smokeScripts.some(script => !calls.i
 const serviceSteps = [
   '$serviceExe = Build-ServiceExecutable',
   '$env:SIMPLEFILE_SERVICE_PATH = $serviceExe',
-  'Invoke-Native npm @("run", "check:winui")',
+  'Invoke-Native node @("scripts/check-winui.mjs")',
   '$env:SIMPLEFILE_SERVICE_PATH = $previousServicePath',
   'New-WinUIPayload -PublishDir $publishDir -ServiceExe $serviceExe',
 ].map(step => buildScript.indexOf(step));
@@ -295,12 +298,14 @@ for (const snippet of npmSnippets) {
   requireSnippet(packageJson, 'package.json', snippet);
 }
 
-const releaseBuildCommand = 'powershell -NoProfile -ExecutionPolicy Bypass -File scripts/build-winui-release.ps1';
+const releaseBuildCommand = 'scripts\\build-winui-release.cmd';
 const expectedReleaseAliases = {
-  build: 'npm run release:build',
-  'build:winui:release': 'npm run release:build',
+  build: releaseBuildCommand,
+  'build:winui:release': releaseBuildCommand,
   'release:build': releaseBuildCommand,
   'release:local': 'npm run check:release && npm run release:build',
+  'check:winui': 'node scripts/check-winui.mjs',
+  'check:window-architecture': 'node scripts/check-winui.mjs --architecture-only',
 };
 
 for (const [name, expectedCommand] of Object.entries(expectedReleaseAliases)) {

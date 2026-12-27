@@ -29,11 +29,11 @@ ${body}
   assert.ifError(build.error);
   assert.equal(build.status, 0, build.stdout + build.stderr);
 
-  function check(expected, fixture) {
+  function check(expected, fixture, args = []) {
     const env = { ...process.env, ...fixture };
-    const result = spawnSync(join(dir, 'probe.exe'), [], { ...options, env });
+    const result = spawnSync(join(dir, 'probe.exe'), args, { ...options, env });
     assert.ifError(result.error);
-    assert.equal(result.status, expected, JSON.stringify(fixture));
+    assert.equal(result.status, expected, JSON.stringify({ fixture, args }));
   }
   return { dir, check };
 }

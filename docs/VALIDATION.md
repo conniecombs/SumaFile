@@ -2,6 +2,61 @@
 
 Keep an independent backup when trying the [Public Beta](../README.md#release-notes).
 
+## Local release launcher and updater checks
+
+**27 December 2026 UTC.** Windows x64, RAM-backed NTFS, changes on
+`01f3354`. The old `npm run build:winui:release` failed in the default
+Windows script shell with a 9,276-character `PATH`. The same command with
+offline plugin mode enabled now reaches the 0.8.6 archive check. All three
+build aliases also passed a long-path regression test covering switch
+forwarding and preservation of an existing candidate.
+
+Both pinned plugin ZIPs and the source checkout remain unavailable. A
+separate rehearsal built the app and services from source, reusing 24
+hash-checked files from the [earlier rehearsal](#offline-086-rehearsal)
+for plugins, marketplace packages and notices. A disposable test key
+signed Setup. No installer was run on the host.
+
+- The portable ZIP matched 623 files. Setup and MSI each matched 633.
+  Notices covered 384 dependencies. The portable launcher, repair advice,
+  search, split, two-way sync, packaged file operations, bundled plugins
+  and extracted MSI startup passed in disposable profiles. All 623 files
+  matched before and after relocation to a path with spaces and Unicode.
+- The [NSIS probe](../scripts/tests/installer-selection.test.mjs) compiled
+  the plugin selection logic with empty payload sections and simulated
+  registry values. All 184 cases passed, including older records with five
+  choices, switch overrides and invalid values. The twelve installed
+  historical upgrade cases still require a Windows guest.
+- All 34 Release updater tests passed, including the new test-signed Setup
+  over loopback. The simulated handoff checked cancellation after a feed
+  change, owner loss, launch failure and registration failure. A real
+  in-app installation remains untested.
+- The Rust workspace passed 2,236 tests with nine opt-in cases ignored.
+  Formatting, Clippy and architecture checks passed. Offline maintenance
+  passed 586 cases with one POSIX skip and the pinned-source test excluded.
+- The targeted .NET run passed 110 cases, including both changed and
+  withdrawn update offers over the ordinary service pipe. Two additional
+  checks need the pinned plugin source. Run the pipe tests after the
+  desktop probe closes. Its writer lock blocked both cleanup probes in
+  the first concurrent run.
+
+### Repeated folder switches
+
+With two populated 100,000-file folders, the Debug desktop probe recorded
+100 background returns in each view. The first List run terminated with
+WinUI `0x80004005` after checkpoint `list-switch-140`. The same build
+passed on retry. The cause remains open. The successful runs checked
+17,000 visible rows each and created no new row controls in 1,000 switches.
+
+| View | Median return | 95th percentile | 99th percentile |
+| --- | ---: | ---: | ---: |
+| Details | 19.51 ms | 24.84 ms | 27.54 ms |
+| List, retry | 20.70 ms | 31.17 ms | 72.07 ms |
+
+A further List run with [switch diagnostics](development/WINUI_RUNTIME_VERIFICATION.md)
+and the rebuilt service passed 1,000 switches and 17,000 row checks
+with no new controls. Three of its 100 timed returns were in the foreground.
+
 ## Compiled installer and delta checks
 
 **27 December 2026 UTC.** Windows x64, local changes on `450d4b3`,

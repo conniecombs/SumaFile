@@ -65,11 +65,13 @@ use `node scripts/prepare-plugins.mjs --configuration Release --verify-stage`.
 Both `--archive-dir` and `--verify-stage` imply `--offline`.
 
 For a build with local plugins, put both ZIPs in `target/plugin-archives`
-and run `npm run release:build -- -OfflinePlugins`. This checks both ZIPs
-before `-Clean`, even with `-SkipChecks`, and disables plugin downloads during
-import. Full WinUI tests still need the pinned plugin and SDK Git objects.
-Configure offline Cargo, npm and NuGet sources separately. Without the
-switch, a normal build can download missing inputs.
+and run `npm run release:build -- -OfflinePlugins`. To use that setting for
+all three release build aliases in the current PowerShell session, set
+`$env:SUMAFILE_PLUGINS_OFFLINE = '1'`. Either method checks both ZIPs before
+`-Clean`, even with `-SkipChecks`, and disables plugin downloads during import.
+Full WinUI tests still need the pinned plugin and SDK Git objects. Configure
+offline Cargo, npm and NuGet sources separately. Without either setting a
+normal build can download missing inputs.
 
 Run `scripts/test-plugin-staging.ps1 -Configuration Release` to exercise
 installer extraction and approval hashes against the Release stage. The

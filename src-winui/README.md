@@ -61,6 +61,14 @@ npm run build:winui:release
 Start-Process dist\winui\payload\SumaFile.exe
 ```
 
+The three release commands (`build`, `build:winui:release` and
+`release:build`) start the same Windows PowerShell script. They work when
+the default npm shell cannot find a second copy of npm on a long Windows
+`PATH`. Pass build switches after `--`, for example
+`npm run build:winui:release -- -OfflinePlugins`. See the
+[local plugin requirements](../docs/development/README.md#verify-plugin-archives-offline)
+before running that command offline.
+
 The release build writes these files to `dist/winui/`.
 
 - `payload\` with `SumaFile.exe`, `simplefile-service.exe`, the Windows App SDK

@@ -270,7 +270,10 @@ function Invoke-DesktopScenario([string]$Name) {
         if ($window.ExitCode -eq 3) {
             throw "$Name could not join ordinary writer mode. Finish any engine pilot runs before retrying. See $fixture"
         }
-        if (-not (Test-Path -LiteralPath $result)) { throw "$Name exited with $($window.ExitCode) without a report" }
+        if (-not (Test-Path -LiteralPath $result)) {
+            $code = '0x{0:X8}' -f $window.ExitCode
+            throw "$Name exited with $code without a report. See $fixture\state\startup.log and $fixture\progress.json"
+        }
         if (Test-Path -LiteralPath "$fixture\plugins.log") {
             Move-Item -LiteralPath "$fixture\plugins.log" -Destination "$evidence\plugins.log"
         }

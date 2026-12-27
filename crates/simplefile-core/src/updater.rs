@@ -9,6 +9,8 @@ use std::collections::HashMap;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 
+#[cfg(all(test, windows))]
+mod handoff_tests;
 mod offer;
 #[cfg(any(windows, test))]
 mod ownership;
@@ -70,10 +72,43 @@ struct VerifiedInstaller {
     pin: std::fs::File,
 }
 
+struct SelectedSetup<'a> {
+    offer: &'a UpdateOffer,
+    version: &'a str,
+    signature: &'a str,
+    folder: &'a Path,
+}
+
+// A registration error can occur after Setup has taken ownership of its file.
+struct StartedSetup {
+    registration: Result<(), String>,
+}
+
 impl VerifiedInstaller {
     fn discard(self) {
         drop(self.pin);
         let _ = std::fs::remove_file(self.path);
+    }
+
+    fn handoff(
+        self,
+        selected: SelectedSetup<'_>,
+        refresh: impl FnOnce() -> Result<LatestManifest, String>,
+        owner: impl FnOnce() -> Option<PathBuf>,
+        launch: impl FnOnce(&Path, &Path) -> Result<StartedSetup, String>,
+    ) -> Result<(), String> {
+        let result = verify_installer_version(&self.path, selected.version).and_then(|()| {
+            // A withdrawal during a long transfer must still prevent launch.
+            selected.offer.recheck(&refresh()?, selected.signature)?;
+            if owner().as_deref() != Some(selected.folder) {
+                return Err("Installation ownership changed. Setup was not started.".to_string());
+            }
+            launch(&self.path, selected.folder)
+        });
+        if result.is_err() {
+            self.discard();
+        }
+        result?.registration
     }
 }
 
@@ -145,19 +180,17 @@ where
         .to_string()
     })?;
     let downloaded = download_verified_update(&package, public_key, progress)?;
-    let result = verify_installer_version(&downloaded.path, &manifest.version).and_then(|()| {
-        // A withdrawal during a long transfer must still prevent launch.
-        offer.recheck(&load_manifest()?, package.signature)?;
-        if installed_by_setup_in().as_ref() != Some(&folder) {
-            return Err("Installation ownership changed. Setup was not started.".to_string());
-        }
-        launch_installer(&downloaded.path, &folder)
-    });
-    if result.is_err() {
-        downloaded.discard();
-    }
-    // Once launched, Setup owns this path even if registration failed.
-    result?.registration
+    downloaded.handoff(
+        SelectedSetup {
+            offer,
+            version: &manifest.version,
+            signature: package.signature,
+            folder: &folder,
+        },
+        load_manifest,
+        installed_by_setup_in,
+        launch_installer,
+    )
 }
 
 /// The folder this copy runs from, when the SumaFile setup installed it
@@ -548,7 +581,7 @@ fn installer_version(_path: &Path) -> Result<[u64; 3], String> {
 }
 
 #[cfg(windows)]
-fn launch_installer(path: &Path, folder: &Path) -> Result<crate::writer_child::Launch, String> {
+fn launch_installer(path: &Path, folder: &Path) -> Result<StartedSetup, String> {
     use std::os::windows::process::CommandExt;
     // Use the running folder after rechecking its registration.
     // `/D=` must be the last argument and must not be quoted,
@@ -559,10 +592,13 @@ fn launch_installer(path: &Path, folder: &Path) -> Result<crate::writer_child::L
             .raw_arg(format!("/D={}", folder.display())),
         "verified SumaFile installer",
     )
+    .map(|launch| StartedSetup {
+        registration: launch.registration,
+    })
 }
 
 #[cfg(not(windows))]
-fn launch_installer(_path: &Path, _folder: &Path) -> Result<crate::writer_child::Launch, String> {
+fn launch_installer(_path: &Path, _folder: &Path) -> Result<StartedSetup, String> {
     Err("Automatic update installation is only supported on Windows.".to_string())
 }
 
@@ -742,10 +778,8 @@ mod tests {
         let key = super::configured_public_key().expect("set SIMPLEFILE_UPDATER_PUBLIC_KEY");
         let downloaded =
             super::download_verified_update(&local, key, |n, total| last = (n, total)).unwrap();
-        let result = super::verify_installer_version(&downloaded.path, &manifest.version);
-        downloaded.discard();
-        result.unwrap();
         assert_eq!(last, (local.size, local.size));
+        super::handoff_tests::expect_success(downloaded, manifest);
     }
 
     /// The manifest is not signed, the installer is. A manifest that names

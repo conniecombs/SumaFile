@@ -236,7 +236,12 @@ each needs.
 
 The [ordinary service test](../../src-winui/SimpleFile.Tests/LocalCopyUpdateOfferTests.cs)
 checks a changed or withdrawn offer over the named pipe with a local
-manifest. It stops before download. No smoke test runs `install_checked_update`
+manifest. It stops before download. The Windows
+[handoff tests](../../crates/simplefile-core/src/updater/handoff_tests.rs)
+check the pinned file, refreshed offer, installation owner and cleanup on
+both sides of process creation. They simulate the launch. The opt-in
+`signed_setup_passes_the_installed_updater` test takes a signed Setup through
+the same checks over loopback. No smoke test runs `install_checked_update`
 through installation. The upgrade smokes run the
 same NSIS setup silently over an NSIS install, but they do not go through the
 updater's download and verification, and none covers an in-app update of an

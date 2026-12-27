@@ -151,6 +151,12 @@ resource samples for the individual readings. The first visit in a new
 process is separate. The chart does not assume a cold filesystem cache.
 The system theme label means no theme was forced.
 
+If WinUI exits during a switch before it writes a report, keep the failed
+run's `work/desktop/state/startup.log` and `work/desktop/progress.json`.
+The last checkpoint precedes a group of up to 20 switches. A Debug
+`Folder stress` log entry gives the zero-based switch, phase, most recent
+navigation step and last resource sample for an unhandled XAML exception.
+
 Check the foreground return count in both the console and HTML reports.
 When available, the idle sample shows the rendering rate and window
 focus at a separate point in the run. When rendering slows down, WinUI may have

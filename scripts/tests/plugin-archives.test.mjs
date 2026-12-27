@@ -5,7 +5,7 @@ import {
   cpSync, existsSync, linkSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import test from 'node:test';
 import {
   acquireArchive, archivePin, archiveUrl, compareStage, localDirectory, metadataHash, offlineArchive, verifyMetadata,
@@ -24,31 +24,62 @@ function workspace(t) {
   return { work, cache: join(work, 'cache') };
 }
 
+function releaseFixture(t) {
+  const { work } = workspace(t);
+  for (const path of [
+    'package.json', 'plugins.lock.json', 'src-winui/Directory.Build.props',
+    'scripts/build-winui-release.cmd', 'scripts/build-winui-release.ps1',
+    'scripts/check-plugin-archives.mjs', 'scripts/prepare-plugins.mjs', 'scripts/lib/plugin-archives.mjs',
+    'scripts/lib/plugin-inputs.mjs', 'scripts/lib/plugin-set.mjs', 'scripts/lib/smoke-common.ps1',
+    'scripts/lib/plugin-staging.ps1', 'scripts/lib/payload-ownership.ps1', 'scripts/lib/wix-msi.ps1',
+    'crates/simplefile-core/Cargo.toml', 'crates/simplefile-ipc/Cargo.toml', 'crates/simplefile-service/Cargo.toml',
+  ]) cpSync(join(root, path), join(work, path));
+  mkdirSync(join(work, 'dist/winui'), { recursive: true });
+  writeFileSync(join(work, 'dist/winui/candidate'), 'existing build');
+  const env = { ...buildEnvironment(), GIT_ALLOW_PROTOCOL: 'file', CARGO_NET_OFFLINE: 'true' };
+  delete env.SUMAFILE_PLUGINS_OFFLINE;
+  return { cwd: work, encoding: 'utf8', windowsHide: true, env };
+}
+
+function expectBlocked(work, result) {
+  assert.ifError(result.error);
+  assert.equal(result.status, 1, result.stderr);
+  for (const config of ['Debug', 'Release']) assert(result.stdout.includes('Missing pinned ' + config), result.stdout + result.stderr);
+  assert.doesNotMatch(result.stdout, /Cleaning|Build simplefile-service/u);
+  assert.equal(readFileSync(join(work, 'dist/winui/candidate'), 'utf8'), 'existing build');
+  assert(!existsSync(join(work, 'target')));
+}
+
 test('offline release preflight blocks missing ZIPs before cleaning, even with -SkipChecks',
   { skip: process.platform !== 'win32' }, t => {
-    const { work } = workspace(t);
-    for (const path of [
-      'plugins.lock.json', 'src-winui/Directory.Build.props', 'scripts/build-winui-release.ps1',
-      'scripts/check-plugin-archives.mjs', 'scripts/prepare-plugins.mjs', 'scripts/lib/plugin-archives.mjs',
-      'scripts/lib/plugin-inputs.mjs', 'scripts/lib/plugin-set.mjs', 'scripts/lib/smoke-common.ps1',
-      'scripts/lib/plugin-staging.ps1', 'scripts/lib/payload-ownership.ps1', 'scripts/lib/wix-msi.ps1',
-      'crates/simplefile-core/Cargo.toml', 'crates/simplefile-ipc/Cargo.toml', 'crates/simplefile-service/Cargo.toml',
-    ]) cpSync(join(root, path), join(work, path));
-    const previous = join(work, 'dist/winui/candidate');
-    mkdirSync(join(work, 'dist/winui'), { recursive: true });
-    writeFileSync(previous, 'existing build');
-    const result = spawnSync('powershell.exe', [
+    const options = releaseFixture(t);
+    expectBlocked(options.cwd, spawnSync('powershell.exe', [
       '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File',
       'scripts/build-winui-release.ps1', '-OfflinePlugins', '-SkipChecks', '-Clean',
-    ], {
-      cwd: work, encoding: 'utf8', windowsHide: true,
-      env: { ...buildEnvironment(), GIT_ALLOW_PROTOCOL: 'file', CARGO_NET_OFFLINE: 'true' },
-    });
-    assert.equal(result.status, 1, result.stderr);
-    for (const config of ['Debug', 'Release']) assert(result.stdout.includes('Missing pinned ' + config), result.stdout);
-    assert.doesNotMatch(result.stdout, /Cleaning|Build simplefile-service/u);
-    assert.equal(readFileSync(previous, 'utf8'), 'existing build');
-    assert(!existsSync(join(work, 'target')));
+    ], options));
+  });
+
+test('npm release aliases reach preflight and forward switches with a PATH over 8191 characters',
+  { skip: process.platform !== 'win32' }, t => {
+    const options = releaseFixture(t);
+    const { env, cwd } = options;
+    const cli = env.npm_execpath || join(dirname(process.execPath), 'node_modules/npm/bin/npm-cli.js');
+    // npm itself starts in PowerShell. Its default Windows script shell loses
+    // command lookup with this PATH, even though the child inherits the value.
+    for (const key of Object.keys(env)) if (key.toLowerCase() === 'path') delete env[key];
+    const system = join(process.env.SystemRoot, 'System32');
+    env.Path = [
+      dirname(process.execPath), system, join(system, 'WindowsPowerShell/v1.0'),
+      ...Array(500).fill('C:\\unused-path-entry'),
+    ].join(';');
+    env.npm_config_script_shell = join(system, 'cmd.exe');
+    const run = (...args) => spawnSync(process.execPath, [cli, '--offline', 'run', ...args], options);
+    expectBlocked(cwd, run('release:build', '--', '-OfflinePlugins', '-Clean'));
+    env.SUMAFILE_PLUGINS_OFFLINE = '1';
+    expectBlocked(cwd, run('build:winui:release'));
+    const signed = run('build', '--', '-RequireUpdaterSignature');
+    assert.equal(signed.status, 1);
+    assert.match(signed.stderr, /SIMPLEFILE_SIGNING_PRIVATE_KEY is required/u);
   });
 
 test('only canonical, versioned GitHub assets with two complete SHA-256 pins', () => {

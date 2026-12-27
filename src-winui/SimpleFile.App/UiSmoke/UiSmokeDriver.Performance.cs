@@ -541,17 +541,52 @@ internal sealed partial class UiSmokeDriver
         }
         Sample(0);
         var delays = new[] { 100, 250, 1, 1, 16, 40, 80, 150 };
-        for (var i = 0; i < visits; i++)
+        var workspace = _session.Workspace!;
+        var previousTiming = workspace.Navigator.Timing;
+        var visit = 0;
+        var phase = "start";
+        var navigation = "";
+        // A dispatcher failure can bypass the awaited smoke task and its final
+        // report. Keep the hot path in memory and log only on failure.
+        void OnFailure(object sender, Microsoft.UI.Xaml.UnhandledExceptionEventArgs error)
         {
+            App.LogCrash($"Folder stress {view} switch={visit} phase={phase} navigation={navigation} " +
+                $"elapsedMs={started.ElapsedMilliseconds} rows={checkedRows} created={FileRowView.Created - initial} " +
+                $"lastSample={samples[^1]} message={error.Message}", null);
+        }
+        var app = Microsoft.UI.Xaml.Application.Current;
+        app.UnhandledException += OnFailure;
+        try
+        {
+            workspace.Navigator.Timing = name => navigation = name;
+            for (; visit < visits; visit++) await CheckSwitchAsync(visit);
+        }
+        finally
+        {
+            app.UnhandledException -= OnFailure;
+            workspace.Navigator.Timing = previousTiming;
+        }
+        if (visits % 2 == 1) await workspace.NavigatePaneAsync(PaneId.Primary, folder);
+        results.Add(new { scenario = "stress-switch", view, visits, checkedRows,
+            created = FileRowView.Created - initial, seconds = started.Elapsed.TotalSeconds, samples });
+
+        async Task CheckSwitchAsync(int i)
+        {
+            phase = "checkpoint";
+            navigation = "";
             var path = i % 2 == 0 ? other : folder;
             if (i % 20 == 0) await checkpoint($"{view}-switch-{i}");
-            await _session.Workspace!.NavigatePaneAsync(PaneId.Primary, path);
+            phase = "navigate";
+            await workspace.NavigatePaneAsync(PaneId.Primary, path);
+            phase = "first-row";
             var prefix = i % 2 == 0 ? "other-" : "row-";
             await SmokeWaitAsync(() => list.Items.Count == total && list.ContainerFromIndex(0)
                 is ListViewItem { ActualHeight: > 0, Content: FileRow { IsPending: false } first }
                 && SmokeIsUnder(first.Path, path) && first.Name.StartsWith(prefix, StringComparison.Ordinal),
                 $"showing folder switch {i} in {view}");
+            phase = "layout";
             await Task.Delay(delays[i % delays.Length]);
+            phase = "verify";
             var visible = DetailsFileListView.RealizedContainers(list).ToArray();
             SmokeAssert(visible.Length > 0, $"No visible rows after folder switch {i}.");
             foreach (var (index, item) in visible)
@@ -566,9 +601,6 @@ internal sealed partial class UiSmokeDriver
             }
             if ((i + 1) % 100 == 0 || i + 1 == visits) Sample(i + 1);
         }
-        if (visits % 2 == 1) await _session.Workspace!.NavigatePaneAsync(PaneId.Primary, folder);
-        results.Add(new { scenario = "stress-switch", view, visits, checkedRows,
-            created = FileRowView.Created - initial, seconds = started.Elapsed.TotalSeconds, samples });
     }
 
     private async Task SmokeFolderContainersAsync(string root, List<object> results)

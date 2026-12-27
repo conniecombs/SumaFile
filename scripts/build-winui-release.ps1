@@ -8,7 +8,7 @@ param(
     [switch]$RequireUpdaterSignature,
     [switch]$Clean,
     [ValidateSet("Release")][string]$Configuration = "Release",
-    [switch]$OfflinePlugins
+    [switch]$OfflinePlugins = ($env:SUMAFILE_PLUGINS_OFFLINE -eq '1')
 )
 
 Set-StrictMode -Version 3.0
@@ -365,7 +365,7 @@ if ($Clean -and (Test-Path -LiteralPath $distRoot)) {
 New-Item -ItemType Directory -Force -Path $distRoot | Out-Null
 
 if (-not $SkipChecks) {
-    Invoke-Native npm @("run", "check:winui-packaging")
+    Invoke-Native node @("scripts/check-winui-packaging.mjs")
 }
 
 Write-Step "Build simplefile-service"
@@ -391,7 +391,7 @@ if (-not $SkipChecks) {
         }
         $env:SIMPLEFILE_SERVICE_PATH = $serviceExe
         Write-Step "Run WinUI tests against $serviceExe"
-        Invoke-Native npm @("run", "check:winui")
+        Invoke-Native node @("scripts/check-winui.mjs")
     }
     finally {
         $env:SIMPLEFILE_SERVICE_PATH = $previousServicePath
