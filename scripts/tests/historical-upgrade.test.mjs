@@ -109,9 +109,121 @@ test('each Setup and MSI case has isolated output, offline XML and a pinned logo
   `);
 });
 
+// Exercise the real pair validator with inert guest logs and a complete manifest.
+const guestEvidence = String.raw`
+  . ./scripts/lib/msi-feature-state.ps1
+  function Write-GuestEvidence($job, $case) {
+    $root = $job.CheckRun
+    $plan = Get-Content -LiteralPath "$root\inputs\plan.json" -Raw | ConvertFrom-Json
+    $dir = "$root\results\$case"
+    $status = @{
+      RunId=$plan.Id; Guest='Fixture'; Status='Passed'; Case=$case; PlanSha256=$job.PlanSha256; Evidence=@{}
+    }
+    $location, $route = $case.Split('-')
+    $detail = @{
+      FromVersion=$plan.Previous.Version; ToVersion=$plan.Candidate.Version; Location=$location; Status='Passed'
+      PreviousSha256=$plan.Previous.Sha256; CandidateSha256=$plan.Candidate.Sha256
+      Uninstalled=$true; CleanupVerified=$true
+    }
+    if ($plan.Kind -eq 'MSI') {
+      $detail.UpgradeCode = $script:HistoricalUpgradeCode
+      $detail.PreviousProductCode = $plan.Previous.ProductCode
+      $detail.CandidateProductCode = $plan.Candidate.ProductCode
+      $detail.SelectedFeatures = @(Get-LifecycleFeatures $location)
+    } else { $detail.Route = $route }
+    foreach ($file in Get-HistoricalEvidence $plan.Kind $case) {
+      $detail | ConvertTo-Json | Set-Content -LiteralPath "$dir\$file"
+      $status.Evidence[$file] = Get-HistoricalDigest "$dir\$file"
+    }
+    $status | ConvertTo-Json | Set-Content -LiteralPath "$dir\result.json"
+    return $dir, $status, $detail
+  }
+`;
+
+test('the matrix requires four consistent pinned pairs and separates preparation from twelve results', windows, t => {
+  check(t, 'pwsh.exe', guestEvidence + String.raw`
+    Copy-Item ./scripts/test-historical-upgrade.ps1,./scripts/test-historical-matrix.ps1 -Destination $work
+    New-Item -ItemType Directory -Path "$work\lib" | Out-Null
+    foreach ($name in @(Get-HistoricalHelpers MSI) + 'historical-setup.ps1' + 'historical-host.ps1') {
+      Copy-Item -LiteralPath "./scripts/lib/$name" -Destination "$work\lib"
+    }
+    # Only package identity is synthetic. The files contain the version as plain text.
+    Add-Content -LiteralPath "$work\lib\historical-common.ps1" -Value @'
+
+function Get-HistoricalIdentity($path) {
+    $version = Get-Content -LiteralPath $path -TotalCount 1
+    $code = if ($path.EndsWith('.msi')) { '{11111111-1111-1111-1111-11111111111' + $version[-1] + '}' }
+    [pscustomobject]@{ Version=$version; ProductCode=$code }
+}
+'@
+    function New-Pair($from, $ext, $source='Rebuilt', $label='candidate') {
+      $old = "$work\previous.$ext"
+      $new = "$work\candidate.$ext"
+      Set-Content -LiteralPath $old -Value $from
+      Set-Content -LiteralPath $new -Value '0.8.6',$ext,$label
+      $argsForPair = @{
+        WorkRoot=$work; PreviousInstaller=$old; CandidateInstaller=$new; Source=$source
+        PreviousSha256=Get-HistoricalDigest $old; CandidateSha256=Get-HistoricalDigest $new
+      }
+      & "$work\test-historical-upgrade.ps1" @argsForPair
+    }
+    $jobs = @(foreach ($from in '0.8.0','0.8.5') { New-Pair $from exe; New-Pair $from msi })
+    $matrix = "$work\matrix.json"
+    $entry = "$work\test-historical-matrix.ps1"
+    function Preflight($pairs) {
+      $pairs | Select-Object CheckRun,PlanSha256 | ConvertTo-Json | Set-Content -LiteralPath $matrix
+      & $entry -Matrix $matrix -MatrixSha256 (Get-HistoricalDigest $matrix) -VerifyInputsOnly
+    }
+    $first = $jobs[0..2]
+    Refuses { Preflight $first } 'four installer pairs'
+    Refuses { Preflight ($first + (New-Pair '0.8.0' msi)) } 'Duplicate historical pair'
+    Refuses { Preflight ($first + (New-Pair '0.8.5' msi Published)) } 'Mixed historical sources'
+    Refuses { Preflight ($first + (New-Pair '0.8.5' msi Rebuilt other)) } 'Different candidate'
+    $bad = New-Pair '0.8.5' msi
+    $planFile = "$($bad.CheckRun)\inputs\plan.json"
+    $plan = Get-Content -LiteralPath $planFile -Raw | ConvertFrom-Json
+    $plan.Previous.Version = @('0.8.5')
+    $plan | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath $planFile
+    $bad.PlanSha256 = Get-HistoricalDigest $planFile
+    Refuses { Preflight ($first + $bad) } 'string for evidence field Version'
+    # A different checkout must not validate older guest scripts as its own.
+    $helper = "$work\lib\historical-setup.ps1"
+    $original = [IO.File]::ReadAllBytes($helper)
+    Add-Content -LiteralPath $helper -Value '# revised helper'
+    Refuses { Preflight $jobs } 'SHA-256 mismatch'
+    [IO.File]::WriteAllBytes($helper, $original)
+    $prepared = @(Preflight $jobs)
+    if ($prepared.Count -ne 12) { throw 'Missing prepared cases.' }
+    foreach ($job in $jobs) {
+      foreach ($case in $job.Cases) {
+        $config = "$($job.CheckRun)\$case.wsb"
+        $match = @($prepared | Where-Object {
+          $_.From -ceq $job.From -and $_.Kind -ceq $job.Kind -and $_.Case -ceq $case
+        })
+        if ($match.Count -ne 1 -or $match[0].Status -cne 'Prepared' -or $match[0].Configuration -cne $config) {
+          throw "Incorrect prepared case for $config."
+        }
+      }
+    }
+    Refuses { & $entry -Matrix $matrix -MatrixSha256 ('0' * 64) -VerifyInputsOnly } 'SHA-256 mismatch'
+    $pin = Get-HistoricalDigest $matrix
+    $verify = { & $entry -Matrix $matrix -MatrixSha256 $pin }
+    Refuses $verify 'Missing sandbox result'
+    foreach ($job in $jobs) {
+      foreach ($case in $job.Cases) { $null = Write-GuestEvidence $job $case }
+    }
+    Refuses { & $entry -Matrix $matrix -MatrixSha256 $pin -VerifyInputsOnly } 'Expected empty output'
+    $results = @(& $verify)
+    if ($results.Count -ne 12 -or ($results | Where-Object Result -cne 'Passed')) { throw 'Missing verified results.' }
+    Add-Content -LiteralPath "$($jobs[-1].CheckRun)\results\Custom\repair.log" -Value 'changed'
+    $published = [Collections.Generic.List[object]]::new()
+    Refuses { & $verify | ForEach-Object { $published.Add($_) } } 'SHA-256 mismatch'
+    if ($published.Count) { throw 'The failed matrix returned a partial result.' }
+  `);
+});
+
 test('preparation and result checks reject mismatched, incomplete, stale and modified inputs', windows, t => {
-  check(t, 'pwsh.exe', String.raw`
-    . ./scripts/lib/msi-feature-state.ps1
+  check(t, 'pwsh.exe', guestEvidence + String.raw`
     # Fake only MSI metadata, in the test copy. No package or guest code runs.
     Copy-Item ./scripts/test-historical-upgrade.ps1 -Destination $work
     New-Item -ItemType Directory -Path "$work\lib" | Out-Null
@@ -153,24 +265,7 @@ function Get-MsiPropertyValue($path, $name) {
     Refuses $preflight 'Changed Sandbox configuration'
     $xml | Set-Content -LiteralPath $config -NoNewline
     Refuses $verify 'Missing sandbox result'
-    foreach ($case in $job.Cases) {
-      $dir = "$root\results\$case"
-      $status = @{
-        RunId=$plan.Id; Guest='Fixture'; Status='Passed'; Case=$case; PlanSha256=$pin; Evidence=@{}
-      }
-      $detail = @{
-        FromVersion='0.8.5'; ToVersion='0.8.6'; Location=$case; Status='Passed'
-        PreviousSha256=$params.PreviousSha256; CandidateSha256=$params.CandidateSha256
-        UpgradeCode=$script:HistoricalUpgradeCode
-        PreviousProductCode=$plan.Previous.ProductCode; CandidateProductCode=$plan.Candidate.ProductCode
-        Uninstalled=$true; CleanupVerified=$true; SelectedFeatures=@(Get-LifecycleFeatures $case)
-      }
-      foreach ($file in Get-HistoricalEvidence MSI $case) {
-        $detail | ConvertTo-Json | Set-Content -LiteralPath "$dir\$file"
-        $status.Evidence[$file] = Get-HistoricalDigest "$dir\$file"
-      }
-      $status | ConvertTo-Json | Set-Content -LiteralPath "$dir\result.json"
-    }
+    foreach ($case in $job.Cases) { $dir, $status, $detail = Write-GuestEvidence $job $case }
     if (@(& $verify).Count -ne 2) { throw 'Missing case.' }
     $proof = "$dir\result.json"
     ConvertTo-Json -InputObject @($status) -Depth 4 | Set-Content -LiteralPath $proof

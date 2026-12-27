@@ -718,6 +718,7 @@ Run these from the repository root.
 | `npm run smoke:winui-installer` | NSIS install, launch and uninstall smoke |
 | `npm run check:historical-profile -- …` | [Verify a saved queue and history handoff](development/HISTORICAL_UPGRADES.md#portable-queue-and-history-handoff) using two pinned portable ZIPs |
 | `npm run check:historical-upgrade -- …` | [Prepare or verify offline Windows Sandbox upgrade cases](development/HISTORICAL_UPGRADES.md) for local Setup and MSI pairs |
+| `npm run check:historical-matrix -- …` | [Check all four installer pairs together](development/HISTORICAL_UPGRADES.md#check-the-complete-matrix) before launch or after collecting twelve results |
 | `npm run smoke:winui-upgrade` | Previous release to local installer upgrade smoke |
 | `npm run smoke:winui-upgrade-from-ref` | Upgrade smoke from a specific Git ref |
 | `npm run release:prepare -- VERSION` | Preview a coordinated version change. Add `--write` to apply it. |

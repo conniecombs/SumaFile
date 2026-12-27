@@ -100,6 +100,40 @@ Setup. The signed in-app handoff, running desktop, shared-profile writers,
 collisions, rollback and full [release checklist](UPDATE_CANDIDATE_CHECKLIST.md)
 still require separate evidence.
 
+## Check the complete matrix
+
+Collect the four preparation records in `$runs`, one Setup and one MSI
+pair for each previous version. Save the matrix outside the guest mappings
+and retain its SHA-256 with the operator's build record. Use the same host
+and checkout for both checks.
+
+```powershell
+$matrix = Join-Path $scratch 'matrix.json'
+$runs | Select-Object CheckRun, PlanSha256 | ConvertTo-Json |
+    Out-File -LiteralPath $matrix -NoClobber -Encoding utf8
+$pin = (Get-FileHash -LiteralPath $matrix -Algorithm SHA256).Hash
+$check = @{ Matrix = $matrix; MatrixSha256 = $pin }
+& .\scripts\test-historical-matrix.ps1 @check -VerifyInputsOnly
+```
+
+The preflight returns twelve `Prepared` configurations only when all
+output folders are empty. It checks the current guest helpers and rejects
+duplicate pairs, mixed rebuilt and published inputs, or two different
+candidates of the same installer format. It never starts Sandbox.
+An installed launcher alone does not establish offline readiness. On a
+fresh Windows installation the launcher can start a Store download before
+guest networking settings take effect. For an offline run, leave execution
+blocked until the Sandbox client is already installed.
+
+After running the guests individually, use the **original** matrix pin.
+The command returns all twelve results together only if every case passes
+the individual evidence checks. Retain failures and create fresh pairs
+for retries.
+
+```powershell
+& .\scripts\test-historical-matrix.ps1 @check
+```
+
 ## Portable queue and history handoff
 
 Use 64-bit PowerShell 7.6 or later on Windows. Run this separately for

@@ -71,6 +71,31 @@ function Assert-HistoricalTextFields($Record, [string[]]$Fields) {
     }
 }
 
+function Read-HistoricalRunPlan([string]$CheckRun, [string]$PlanSha256) {
+    Assert-HistoricalDirectory $CheckRun
+    $inputs = Join-Path $CheckRun 'inputs'
+    Assert-HistoricalDirectory "$inputs\lib"
+    $file = Join-Path $inputs plan.json
+    Assert-HistoricalDigest $file $PlanSha256
+    $plan = Get-Content -LiteralPath $file -Raw | ConvertFrom-Json -NoEnumerate
+    Assert-HistoricalTextFields $plan @('Id','Kind','Source','HostName')
+    foreach ($package in $plan.Previous, $plan.Candidate) {
+        Assert-HistoricalTextFields $package @('File','Version','Sha256')
+    }
+    Assert-HistoricalInputs $inputs $plan
+    if ([IO.Path]::GetFileName($CheckRun) -cne "run-$($plan.Id)") { throw 'Run directory mismatch.' }
+    foreach ($case in Get-HistoricalCases $plan.Kind) {
+        Assert-HistoricalDirectory "$CheckRun\results\$case"
+        $config = Join-Path $CheckRun "$case.wsb"
+        $null = Get-HistoricalDigest $config
+        $expected = New-HistoricalSandboxXml $CheckRun $case $PlanSha256.ToLowerInvariant()
+        if ((Get-Content -LiteralPath $config -Raw).TrimEnd() -cne $expected) {
+            throw "Changed Sandbox configuration for $case."
+        }
+    }
+    return $plan
+}
+
 function Read-HistoricalResult([string]$Folder, $Plan, [string]$Case, [string]$PlanSha256) {
     Assert-HistoricalDirectory $Folder
     $expected = @(Get-HistoricalEvidence $Plan.Kind $Case)

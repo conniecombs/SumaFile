@@ -21,23 +21,7 @@ Set-StrictMode -Version 3
 . "$PSScriptRoot\lib\historical-host.ps1"
 
 if ($PSCmdlet.ParameterSetName -eq 'Check') {
-    Assert-HistoricalDirectory $CheckRun
-    $inputs = Join-Path $CheckRun 'inputs'
-    Assert-HistoricalDirectory "$inputs\lib"
-    $file = Join-Path $inputs plan.json
-    Assert-HistoricalDigest $file $PlanSha256
-    $plan = Get-Content -LiteralPath $file -Raw | ConvertFrom-Json
-    Assert-HistoricalInputs $inputs $plan
-    if ([IO.Path]::GetFileName($CheckRun) -cne "run-$($plan.Id)") { throw 'Run directory mismatch.' }
-    foreach ($case in Get-HistoricalCases $plan.Kind) {
-        Assert-HistoricalDirectory "$CheckRun\results\$case"
-        $config = Join-Path $CheckRun "$case.wsb"
-        $null = Get-HistoricalDigest $config
-        $expected = New-HistoricalSandboxXml $CheckRun $case $PlanSha256.ToLowerInvariant()
-        if ((Get-Content -LiteralPath $config -Raw).TrimEnd() -cne $expected) {
-            throw "Changed Sandbox configuration for $case."
-        }
-    }
+    $plan = Read-HistoricalRunPlan $CheckRun $PlanSha256
     if ($VerifyInputsOnly) {
         return [pscustomobject]@{ Status = 'Prepared'; Source = $plan.Source; Kind = $plan.Kind; CheckRun = $CheckRun }
     }
