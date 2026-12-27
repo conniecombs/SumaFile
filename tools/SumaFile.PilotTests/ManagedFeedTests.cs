@@ -15,6 +15,7 @@ public sealed partial class LocalCopyPilotTests
             JsonSerializer.Deserialize<PilotInventoryManifest>(Candidate.Manifest)! with { Sequence = 3 });
 
         internal byte[] SelectionBytes() => File.ReadAllBytes(Path.Combine(Root, "selection.bin"));
+        internal byte[] SelectionWithoutFeed() => JsonSerializer.SerializeToUtf8Bytes(Install.Read() with { Feed = null });
         internal string[] GenerationNames() => Directory.GetFileSystemEntries(Path.Combine(Root, "generations"))
             .Select(path => Path.GetFileName(path)!).Order(StringComparer.Ordinal).ToArray();
     }
@@ -25,6 +26,7 @@ public sealed partial class LocalCopyPilotTests
         internal PilotInventoryManifest Offer { get; set; } = initial;
         internal bool BadSignature { get; set; }
         internal List<string> Requested { get; } = [];
+        internal Func<Task>? BeforeSignature { get; set; }
         internal Func<byte[], Task<byte[]>>? OnSecondObject { get; set; }
         internal PilotFeedTransport Open() => new(new Uri("https://updates.invalid/"), this);
 
@@ -38,6 +40,7 @@ public sealed partial class LocalCopyPilotTests
                     bytes = JsonSerializer.SerializeToUtf8Bytes(Offer);
                     break;
                 case "/v1/manifest.sig":
+                    if (BeforeSignature is not null) await BeforeSignature();
                     bytes = signer.SignData(JsonSerializer.SerializeToUtf8Bytes(Offer), HashAlgorithmName.SHA256);
                     if (BadSignature) bytes[0] ^= 1;
                     break;
@@ -62,7 +65,7 @@ public sealed partial class LocalCopyPilotTests
         await setup.StartAsync();
         var handler = setup.OfferUpdate();
         using var feed = handler.Open();
-        var before = setup.SelectionBytes();
+        var before = setup.SelectionWithoutFeed();
         var release = await setup.Install.StageFeedAsync(setup.Build, feed, includeData, setup.Ct);
         Assert.Equal(3, release.Sequence);
         Assert.Equal(includeData, release.IncludeData);
@@ -74,10 +77,11 @@ public sealed partial class LocalCopyPilotTests
         var again = await setup.Install.StageFeedAsync(setup.Build, feed, includeData, setup.Ct);
         Assert.Equal(release.Digest, again.Digest);
         Assert.Empty(handler.Requested);
-        Assert.Equal(before, setup.SelectionBytes());
+        Assert.Equal(before, setup.SelectionWithoutFeed());
+        Assert.Equal(3, setup.Install.Read().Feed?.Sequence);
 
         var consent = setup.Install.Consent(release, DateTimeOffset.UtcNow.AddMinutes(2));
-        var state = await setup.Install.ActivateAsync(setup.Build, release, consent, setup.Ct,
+        var state = await setup.Install.ActivateFeedAsync(setup.Build, feed, release, consent, setup.Ct,
             startupMode: rollback ? "fail" : "normal");
         Assert.True(state.Phase == (rollback ? PilotPhase.RolledBack : PilotPhase.Stable), state.Result);
         Assert.Equal(rollback ? setup.Baseline.Digest : release.Digest, state.Selected.Digest);
@@ -112,7 +116,8 @@ public sealed partial class LocalCopyPilotTests
         var generations = setup.GenerationNames();
         await Assert.ThrowsAsync<InvalidDataException>(() => setup.Install.StageFeedAsync(setup.Build, feed, true, setup.Ct));
         Assert.Empty(handler.Requested);
-        Assert.Equal(before, setup.SelectionBytes());
+        if (fault == "held") Assert.True(setup.Install.Read().Feed?.Held);
+        else Assert.Equal(before, setup.SelectionBytes());
         Assert.Equal(generations, setup.GenerationNames());
     }
 
@@ -142,21 +147,23 @@ public sealed partial class LocalCopyPilotTests
             }
             return Task.FromResult(bytes);
         };
-        var before = setup.SelectionBytes();
+        var before = setup.SelectionWithoutFeed();
         var generations = setup.GenerationNames();
         Task Stage() => setup.Install.StageFeedAsync(setup.Build, feed, true, cancel.Token);
         if (fault == "cancel") await Assert.ThrowsAnyAsync<OperationCanceledException>(Stage);
         else await Assert.ThrowsAsync<InvalidDataException>(Stage);
         Assert.True(handler.Requested.Count >= 2);
-        Assert.Equal(before, setup.SelectionBytes());
+        Assert.Equal(before, setup.SelectionWithoutFeed());
         Assert.Equal(generations, setup.GenerationNames());
 
         handler.OnSecondObject = null;
         handler.BadSignature = false;
-        handler.Offer = initial;
+        // A signed superseding offer cannot be forgotten when downloads fail.
+        if (fault == "changed") Assert.Equal(4, setup.Install.Read().Feed?.Sequence);
+        else handler.Offer = initial;
         var release = await setup.Install.StageFeedAsync(setup.Build, feed, true, setup.Ct);
         Assert.Contains(release.Digest, setup.GenerationNames());
-        Assert.Equal(before, setup.SelectionBytes());
+        Assert.Equal(before, setup.SelectionWithoutFeed());
     }
 
     [Fact]
@@ -185,16 +192,22 @@ public sealed partial class LocalCopyPilotTests
         await setup.StartAsync();
         var handler = setup.OfferUpdate();
         using var feed = handler.Open();
-        var generations = setup.GenerationNames();
+        var nextHandler = setup.OfferUpdate();
+        nextHandler.Offer = nextHandler.Offer with { Sequence = 4 };
+        using var nextFeed = nextHandler.Open();
+        string[]? generations = null;
         handler.OnSecondObject = async bytes =>
         {
-            var state = await setup.Install.ActivateAsync(setup.Build, setup.Candidate, setup.Request(), setup.Ct);
+            var next = await setup.Install.StageFeedAsync(setup.Build, nextFeed, true, setup.Ct);
+            var consent = setup.Install.Consent(next, DateTimeOffset.UtcNow.AddMinutes(1));
+            var state = await setup.Install.ActivateFeedAsync(setup.Build, nextFeed, next, consent, setup.Ct);
             Assert.True(state.Phase == PilotPhase.Stable, state.Result);
+            generations = setup.GenerationNames().Where(n => !n.StartsWith(".preparing-", StringComparison.Ordinal)).ToArray();
             return bytes;
         };
         await Assert.ThrowsAsync<InvalidOperationException>(() =>
             setup.Install.StageFeedAsync(setup.Build, feed, true, setup.Ct));
-        Assert.Equal(setup.Candidate.Digest, setup.Install.Read().Selected.Digest);
+        Assert.Equal(4, setup.Install.Read().Selected.Sequence);
         Assert.Equal(generations, setup.GenerationNames());
     }
 }

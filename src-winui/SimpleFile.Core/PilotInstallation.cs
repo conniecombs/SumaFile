@@ -49,7 +49,8 @@ internal sealed record PilotSelection(int Version, string InstallId, string Runt
     PilotMember[] Members, long Revision, long SequenceFloor, PilotPhase Phase, PilotRelease Selected,
     PilotRelease? Predecessor, PilotRelease? Candidate, PilotConsent? Consent, PilotEvidence[] Evidence, string Result,
     PilotManagedRegistration? Registration = null, string? PortableDigest = null, PilotRetention? Retention = null,
-    PilotWorkerTicket? Worker = null)
+    PilotWorkerTicket? Worker = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] PilotFeedHead? Feed = null)
 {
     internal const int ReviewedTransfers = 2;
     internal const int Replacements = 3;
@@ -109,17 +110,31 @@ internal sealed partial class PilotInstallation
         _ => throw new InvalidDataException("Unknown managed membership version."),
     };
 
-    // Read-only trial equivalent of following either managed shortcut.
-    internal string ResolveBridge(PilotGeneration build)
+    // A shortcut follows the latest eligible selection. A bridge retry must
+    // also refer to the exact transaction that produced it.
+    internal string ResolveBridge(PilotGeneration build, PilotConsent? completed = null)
     {
         var legacy = PilotBridge.LegacyRoot(_root);
         using var gate = FileRevision.OpenOrdinaryFile(Path.Combine(_root, Gate));
         var state = Read();
         var expected = PilotBridge.Shortcut(build, _root);
-        if (!state.AllowsLaunch || state.Runtime != build.Digest || state.Registration is not { } registration ||
+        if (!state.AllowsLaunch || state.Runtime != build.Digest || state.PortableDigest is not null ||
+            state.Registration is not { } registration ||
             registration.Original.InstallLocation != legacy || registration.StartMenuShortcut != expected ||
             registration.DesktopShortcut != expected)
             throw new InvalidDataException("No verified bridge selection.");
+        if (completed is not null && (state.Phase != PilotPhase.Stable || state.Consent != completed ||
+            completed.BridgeSignature is null || state.Selected.Digest != completed.Target))
+            throw new InvalidDataException("The bridge selection changed.");
+        // The resolver has no profile argument. Check every enrollment,
+        // without requiring a live owner or reopening mutable legacy files.
+        foreach (var member in state.Members)
+            VerifyMarker(Path.Combine(Profile(member), MemberFile), Membership(state.Version, member.Identity));
+        return VerifySelection(state);
+    }
+
+    private string VerifySelection(PilotSelection state)
+    {
         using var selected = state.Selected.Verify(_root, state.Publisher, state.Selected.Sequence - 1);
         selected.RequireReaders(state.Version);
         return selected.Digest;
@@ -241,8 +256,7 @@ internal sealed partial class PilotInstallation
                 runtime is not null && state.Runtime != runtime ||
                 !state.Members.Any(m => install.Profile(m) == profile && identity == m.Identity))
                 throw new IOException("Managed profile is fenced or has changed.");
-            using var selected = state.Selected.Verify(root, state.Publisher, state.Selected.Sequence - 1);
-            selected.RequireReaders(state.Version);
+            install.VerifySelection(state);
             version = state.Version;
             return access;
         }
@@ -267,6 +281,7 @@ internal sealed partial class PilotInstallation
         target = target.Snapshot();
         var state = Read();
         if (!state.AllowsLaunch || target.Sequence <= state.SequenceFloor) throw new InvalidOperationException("Ineligible update.");
+        state.Feed?.Require(target);
         using var verified = target.Verify(_root, state.Publisher, state.SequenceFloor);
         var request = new PilotConsent(Guid.NewGuid().ToString("N"), _identity, state.Runtime, state.Selected.Digest, target.Digest,
             Fingerprint(target), Fingerprint(Owners(state)), state.Revision, deadline.ToUnixTimeSeconds(),

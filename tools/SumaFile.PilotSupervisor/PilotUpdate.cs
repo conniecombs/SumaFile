@@ -19,15 +19,20 @@ internal static class PilotUpdate
         if (!FileRevision.IsPlainInventoryFile(file.SafeFileHandle) || file.Length is <= 0 or > 32768) return 2;
         var request = JsonSerializer.Deserialize<Request>(file, PilotInstallation.Strict);
         if (request?.Root != install || request.Consent.BridgeSignature is null ||
-            request.InterruptAfter is not (null or "Draining" or "Committed" or "Stable")) return 2;
+            request.InterruptAfter is not (null or "Quiescing" or "Draining" or "Ready" or "Trial" or
+                "Committed" or "RollingBack" or "Stable")) return 2;
         using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(60));
         var result = await installation.ActivateAsync(build, request.Target, request.Consent, deadline.Token,
             cut: phase =>
             {
                 if (request.InterruptAfter == phase.ToString()) Environment.Exit(73);
-            });
+            }, startupMode: request.InterruptAfter == nameof(PilotPhase.RollingBack) ? "fail" : "normal");
         if (request.InterruptAfter == "Stable" && result.Phase == PilotPhase.Stable) Environment.Exit(73);
-        return result.Phase == PilotPhase.Stable && result.Registration is not null ? 0 : 5;
+        if (result.Phase != PilotPhase.Stable) return 5;
+        // Activation retries return the recorded outcome. Before reporting
+        // success verify that both shortcuts can still open that generation.
+        installation.ResolveBridge(build, request.Consent);
+        return 0;
     }
 
     internal static async Task<int> RunAsync()
@@ -46,14 +51,20 @@ internal static class PilotUpdate
         if (!portable && (!fixture.Name.StartsWith("sf-managed-", StringComparison.Ordinal) ||
             !string.Equals(fixture.Parent?.FullName, Path.TrimEndingDirectorySeparator(Path.GetTempPath()),
                 StringComparison.OrdinalIgnoreCase))) return 2;
-        var installation = new PilotInstallation(request.Root);
+        var installation = new PilotInstallation(request.Root)
+        {
+            ShadowReady = phase =>
+            {
+                if (request.InterruptAfter == $"{phase}Shadow") Environment.Exit(73);
+            },
+        };
         if (portable != (installation.Read().PortableDigest is not null)) return 2;
         var result = await installation.ActivateAsync(build, request.Target, request.Consent, deadline.Token,
             cut: phase =>
             {
                 // Simulate loss of this process, bypassing managed finally blocks.
                 if (request.InterruptAfter == phase.ToString()) Environment.Exit(73);
-            }, startupMode: request.InterruptAfter == nameof(PilotPhase.RollingBack) ? "fail" : "normal");
+            }, startupMode: request.InterruptAfter is nameof(PilotPhase.RollingBack) or "RollingBackShadow" ? "fail" : "normal");
         Console.WriteLine(result.Phase);
         return result.Phase == PilotPhase.Stable ? 0 : 5;
     }

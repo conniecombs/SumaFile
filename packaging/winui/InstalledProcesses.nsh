@@ -12,6 +12,11 @@
 !macro DefineStopInstalledProcesses PREFIX
 Function ${PREFIX}StopInstalledProcesses
   StrCpy $WasRunning 0
+  ; An incomplete inventory must not authorize a partial shutdown. Check
+  ; every candidate first, then stop through freshly verified handles, then
+  ; refuse a relaunch before allowing extraction or removal.
+  StrCpy $R8 "inspect"
+  scan:
   System::Call 'kernel32::CreateToolhelp32Snapshot(i 2, i 0) p.r0'
   StrCmp $0 -1 failed
   System::Alloc ${SF_PROCESS_SIZE}
@@ -39,27 +44,55 @@ Function ${PREFIX}StopInstalledProcesses
   inspect:
     System::Call '*$1(i, i, i .r6)'
     ; SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_TERMINATE
-    System::Call 'kernel32::OpenProcess(i 0x101001, i 0, i r6) p.r7'
-    StrCmp $7 0 advance
+    StrCpy $R9 "stop"
+    System::Call 'kernel32::OpenProcess(i 0x101001, i 0, i r6) p.r7 ?e'
+    Pop $2
+    StrCmp $7 0 0 query
+    ; ERROR_INVALID_PARAMETER for a vanished PID. On access denied a
+    ; query-only handle can still prove that another copy is unrelated.
+    StrCmp $2 87 advance
+    StrCpy $R9 "query"
+    System::Call 'kernel32::OpenProcess(i 0x1000, i 0, i r6) p.r7 ?e'
+    Pop $2
+    StrCmp $7 0 0 query
+    StrCmp $2 87 advance freeEntry
+  query:
     System::Call 'kernel32::QueryFullProcessImageNameW(p r7, i 0, w .r8, *i ${NSIS_MAX_STRLEN}) i.r9'
-    StrCmp $9 0 closeHandle
+    StrCmp $9 0 requireGone
     StrCmp $8 $5 0 closeHandle
+    StrCmp $R9 "stop" 0 requireGone
+    StrCmp $R8 "inspect" closeHandle
+    StrCmp $R8 "confirm" requireGone
     System::Call 'kernel32::TerminateProcess(p r7, i 0) i.r9'
     StrCmp $9 0 waitForExit
     StrCmp $4 "SumaFile.exe" 0 waitForExit
     StrCpy $WasRunning 1
   waitForExit:
     System::Call 'kernel32::WaitForSingleObject(p r7, i 5000) i.r9'
+    StrCmp $9 0 closeHandle stillOpen
+  requireGone:
+    ; A failed image query is harmless only after a verified process exit.
+    System::Call 'kernel32::WaitForSingleObject(p r7, i 0) i.r9'
     StrCmp $9 0 closeHandle
+  stillOpen:
     System::Call 'kernel32::CloseHandle(p r7)'
     Goto freeEntry
   closeHandle:
     System::Call 'kernel32::CloseHandle(p r7)'
   advance:
-    System::Call 'kernel32::Process32NextW(p r0, p r1) i.r2'
+    System::Call 'kernel32::Process32NextW(p r0, p r1) i.r2 ?e'
+    Pop $9
     StrCmp $2 0 0 nextImage
+    ; Only ERROR_NO_MORE_FILES proves that the snapshot was exhausted.
+    StrCmp $9 18 0 freeEntry
     System::Free $1
     System::Call 'kernel32::CloseHandle(p r0)'
+    StrCmp $R8 "inspect" 0 +3
+    StrCpy $R8 "stop"
+    Goto scan
+    StrCmp $R8 "stop" 0 +3
+    StrCpy $R8 "confirm"
+    Goto scan
     Return
 
   freeEntry:

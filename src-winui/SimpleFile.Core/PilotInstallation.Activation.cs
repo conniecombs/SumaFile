@@ -8,9 +8,17 @@ namespace SimpleFile.Core;
 // fixture is the signed read-only trial tool. It never replaces an installation.
 internal sealed partial class PilotInstallation
 {
-    internal async Task<PilotSelection> ActivateAsync(PilotGeneration build, PilotRelease target,
+    // Offline supervisor crash injection after the flushed shadow is pinned.
+    internal Action<PilotPhase>? ShadowReady { private get; init; }
+
+    internal Task<PilotSelection> ActivateAsync(PilotGeneration build, PilotRelease target,
         PilotConsent consent, CancellationToken ct, Action<PilotPhase>? cut = null,
-        string trialMode = "normal", string startupMode = "normal")
+        string trialMode = "normal", string startupMode = "normal") =>
+        ActivateCoreAsync(build, target, consent, ct, null, cut, trialMode, startupMode);
+
+    private async Task<PilotSelection> ActivateCoreAsync(PilotGeneration build, PilotRelease target,
+        PilotConsent consent, CancellationToken ct, PilotFeedHead? refreshed, Action<PilotPhase>? cut,
+        string trialMode, string startupMode)
     {
         target = target.Snapshot();
         using var writer = FileRevision.AcquirePilotTransitionLock(_root, "selection.lock");
@@ -26,6 +34,10 @@ internal sealed partial class PilotInstallation
             if (state.Consent != consent) throw new InvalidDataException("Conflicting retry.");
             return state;
         }
+        // Recheck under the writer lock. An offline request cannot bypass a
+        // recorded withdrawal or the mandatory refresh for a feed installation.
+        if (state.Feed != refreshed) throw new InvalidOperationException("Refresh the signed update offer.");
+        state.Feed?.Require(target);
         if (!state.AllowsLaunch || consent.Revision != state.Revision || consent.InstallId != _identity ||
             consent.Runtime != build.Digest || consent.Source != state.Selected.Digest ||
             target.Sequence <= state.SequenceFloor || !Authorized(consent))
@@ -64,24 +76,24 @@ internal sealed partial class PilotInstallation
             cut?.Invoke(state.Phase);
             previous.Revalidate();
             candidate.Revalidate();
+            RequireCurrentConsent(consent, ct);
             state = Publish(state, PilotPhase.Trial, "Testing candidate");
             cut?.Invoke(state.Phase);
             await ProbeAsync(state, candidate, trialMode, ct);
 
             // Selection changes atomically, but ordinary startup remains
             // blocked until a separate postcommit readiness check succeeds.
-            bridge?.Revalidate();
-            RequireCurrentConsent(consent, ct);
+            RequireSwitch();
             state = Publish(state with { Predecessor = state.Selected, Selected = target,
                 SequenceFloor = target.Sequence }, PilotPhase.Committed, "Awaiting startup readiness");
             cut?.Invoke(state.Phase);
             await ProbeAsync(state, candidate, startupMode, ct);
-            bridge?.Revalidate();
-            RequireCurrentConsent(consent, ct);
+            var retention = CaptureRetention(state, previous);
+            RequireSwitch();
             // The registration and both shortcut projections become visible
             // in the same durable record that reopens admission.
             return Publish(state with { Candidate = null, Registration = bridge?.Projection ?? state.Registration,
-                    Retention = CaptureRetention(state, previous) },
+                    Retention = retention },
                 PilotPhase.Stable, "Candidate ready");
         }
         catch (PilotTrialExitUnverified)
@@ -91,6 +103,16 @@ internal sealed partial class PilotInstallation
         catch (Exception error) when (ExpectedFailure(error))
         {
             return await ResolveAsync(build, Read(), bridge, cut);
+        }
+
+        void RequireSwitch()
+        {
+            // Retention bookkeeping is optional. A viable rollback target is
+            // mandatory, including at the last gate before reopening admission.
+            bridge?.Revalidate();
+            previous.Revalidate();
+            candidate.Revalidate();
+            RequireCurrentConsent(consent, ct);
         }
     }
 
@@ -129,6 +151,8 @@ internal sealed partial class PilotInstallation
             using var inventory = previous.Verify(_root, state.Publisher, previous.Sequence - 1);
             await ProbeAsync(state, inventory, "normal", timeout.Token);
             bridge?.Revalidate();
+            inventory.Revalidate();
+            timeout.Token.ThrowIfCancellationRequested();
             return Publish(state with
             {
                 Selected = previous, Candidate = null,
@@ -152,7 +176,8 @@ internal sealed partial class PilotInstallation
         for (int i = 0; i < state.Evidence.Length; i++)
         {
             var proof = state.Evidence[i];
-            var receipt = await PilotHealthTrial.RunAsync(inventory, state.Consent!.Transaction, proof, mode, ct)
+            var receipt = await PilotHealthTrial.RunAsync(inventory, state.Consent!.Transaction, proof, mode, ct,
+                () => ShadowReady?.Invoke(state.Phase))
                 ?? throw new IOException("No valid health receipt.");
             state.Evidence[i] = state.Phase switch
             {
@@ -166,7 +191,7 @@ internal sealed partial class PilotInstallation
         ct.ThrowIfCancellationRequested();
         RequireExits(state);
         CheckProfiles(state, ct);
-        inventory.Revalidate();
+        ct.ThrowIfCancellationRequested();
     }
 
     private PilotSelection Publish(PilotSelection state, PilotPhase phase, string result)

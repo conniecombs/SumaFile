@@ -78,6 +78,7 @@ for (const relativePath of requiredFiles) {
 
 const nsis = readText('packaging/winui/sumafile-winui.nsi');
 const installedProcesses = readText('packaging/winui/InstalledProcesses.nsh');
+const setupOwnership = readText('packaging/winui/SetupOwnership.nsh');
 const wxs = readText('packaging/winui/Product.wxs');
 const buildScript = readText('scripts/build-winui-release.ps1');
 const packageJson = readText('package.json');
@@ -97,7 +98,9 @@ try {
 
 const nsisSnippets = [
   'Name "SumaFile"',
-  'simplefile-service.exe',
+  '!include "SetupOwnership.nsh"',
+  'Call SetupOwnership',
+  'Call un.SetupOwnership',
   '!include "InstalledProcesses.nsh"',
   'Call StopInstalledProcesses',
   'Call un.StopInstalledProcesses',
@@ -119,6 +122,11 @@ for (const snippet of nsisSnippets) {
   requireSnippet(nsis, 'packaging/winui/sumafile-winui.nsi', snippet);
 }
 
+for (const snippet of ['InstallLocation', 'UninstallString', 'InstallDir',
+  'CheckSetupEntry "$INSTDIR\\simplefile-service.exe" 0 0', 'CheckSetupEntry "$INSTDIR\\uninstall.exe" 0 0']) {
+  requireSnippet(setupOwnership, 'packaging/winui/SetupOwnership.nsh', snippet);
+}
+
 // The installer replaces each bundled plugin folder, never the whole plugins root or plugins-data: those hold the
 // user's plugins and every plugin's data (phase 4). The closing quote right after the folder keeps the per-plugin
 // lines from matching. "never touched" was the pre-phase-4 promise about a %LOCALAPPDATA% user root.
@@ -135,7 +143,7 @@ for (const snippet of forbiddenNsisSnippets) {
 }
 
 // Identically named processes in other installations belong to the user.
-if (/\btaskkill\b/i.test(nsis + installedProcesses) || /"(?:7za|git)\.exe"/i.test(installedProcesses)) {
+if (/\btaskkill\b/i.test(nsis + installedProcesses + setupOwnership) || /"(?:7za|git)\.exe"/i.test(installedProcesses)) {
   fail('Setup must only close application processes verified to belong to this installation.');
 }
 for (const snippet of ['QueryFullProcessImageNameW', 'StrCmp $8 $5 0 closeHandle', 'TerminateProcess(p r7']) {

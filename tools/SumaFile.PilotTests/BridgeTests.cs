@@ -86,7 +86,7 @@ public sealed partial class LocalCopyPilotTests
             return process.ExitCode;
         }
 
-        internal async Task<string> ResolveAsync(PilotShortcut shortcut)
+        internal async Task<string> ResolveAsync(PilotShortcut shortcut, int expectedExit = 0)
         {
             Assert.Equal(PilotBridge.Shortcut(Build, Root), shortcut);
             var start = new ProcessStartInfo(shortcut.Application)
@@ -97,7 +97,7 @@ public sealed partial class LocalCopyPilotTests
             using var resolver = Process.Start(start)!;
             Job.Assign(resolver);
             await resolver.WaitForExitAsync(Ct);
-            Assert.Equal(0, resolver.ExitCode);
+            Assert.Equal(expectedExit, resolver.ExitCode);
             return (await resolver.StandardOutput.ReadToEndAsync(Ct)).Trim();
         }
     }
@@ -200,9 +200,14 @@ public sealed partial class LocalCopyPilotTests
     }
 
     [BridgeTheory]
+    [InlineData("Quiescing", false)]
     [InlineData("Draining", false)]
+    [InlineData("Ready", false)]
+    [InlineData("Trial", false)]
     [InlineData("Committed", false)]
     [InlineData("Committed", true)]
+    [InlineData("RollingBack", false)]
+    [InlineData("RollingBack", true)]
     [InlineData("Stable", false)]
     public async Task ManagedTransactionBridgeRestartsWithOneRegistration(string phase, bool damage)
     {
@@ -213,10 +218,15 @@ public sealed partial class LocalCopyPilotTests
         Assert.Equal(73, await setup.LaunchBridgeAsync(approval, phase));
         if (damage) File.WriteAllText(Path.Combine(setup.Legacy, "SumaFile.exe"), "changed");
         var before = setup.Install.Read();
+        Assert.Equal(phase, before.Phase.ToString());
         Assert.Equal(phase == "Stable", before.AllowsLaunch);
         Assert.Equal(phase == "Stable", before.Registration is not null);
+        if (phase != "Stable")
+            Assert.Empty(await setup.ResolveAsync(PilotBridge.Shortcut(setup.Build, setup.Root), expectedExit: 3));
         var recovered = await setup.Install.RecoverAsync(setup.Build);
+        var settled = setup.SelectionBytes();
         var again = await setup.Install.RecoverAsync(setup.Build);
+        Assert.Equal(settled, setup.SelectionBytes());
         Assert.Equal(recovered.Phase, again.Phase);
         Assert.Equal(recovered.Revision, again.Revision);
         Assert.Equal(recovered.Registration, again.Registration);
@@ -224,11 +234,16 @@ public sealed partial class LocalCopyPilotTests
         Assert.Equal(!damage, again.AllowsLaunch);
         Assert.Equal(damage ? PilotPhase.Rescue : phase switch
         {
-            "Draining" => PilotPhase.Deferred,
-            "Committed" => PilotPhase.RolledBack,
+            "Quiescing" or "Draining" => PilotPhase.Deferred,
+            "Ready" or "Trial" or "Committed" or "RollingBack" => PilotPhase.RolledBack,
             _ => PilotPhase.Stable,
         }, again.Phase);
         if (!damage)
             Assert.Equal(phase == "Stable" ? setup.Candidate.Digest : setup.Baseline.Digest, again.Selected.Digest);
+        Assert.Equal(phase is "Committed" or "RollingBack" or "Stable" ? 2 : 1, again.SequenceFloor);
+        if (phase == "Stable")
+            Assert.Equal(setup.Candidate.Digest, await setup.ResolveAsync(again.Registration!.DesktopShortcut));
+        else
+            Assert.Empty(await setup.ResolveAsync(PilotBridge.Shortcut(setup.Build, setup.Root), expectedExit: 3));
     }
 }

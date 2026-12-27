@@ -20,7 +20,8 @@ internal sealed partial class PilotInstallation
             var files = Directory.EnumerateFileSystemEntries(previous.Root).Take(6)
                 .ToDictionary(path => Path.GetFileName(path)!, FileRevision.Read, StringComparer.Ordinal);
             if (folder.Length == 0 || files.Values.Any(string.IsNullOrEmpty)) return null;
-            previous.Revalidate();
+            // Activation revalidates both inventories after this best-effort
+            // capture, outside the handler for unavailable retention evidence.
             var obsolete = state.Retention is { } prior && prior.Revision == state.Revision - 1 &&
                 prior.Active == release.Digest ? prior.Previous : null;
             return new(state.Revision, state.Selected.Digest, new(release, folder, files), obsolete);

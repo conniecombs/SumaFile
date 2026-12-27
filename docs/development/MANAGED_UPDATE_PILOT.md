@@ -160,20 +160,36 @@ or partial responses. The whole operation has a five-minute deadline.
 1. Read `/v1/manifest.json` (at most 16 KiB) and its 64-byte
    `/v1/manifest.sig`. Verify the raw bytes, installation, target, sequence,
    expiry, hold and inventory before requesting any content.
-2. Stream selected files from `/v1/objects/<sha256>`. Each file has a
+2. Record the authenticated sequence, manifest SHA-256 and hold flag in
+   the protected selection record before choosing files. A failed download
+   or a missing optional component cannot erase that decision. Reject older
+   metadata and conflicting offers at the same sequence. A signed hold can
+   withdraw that sequence. Only a higher sequence can lift the hold.
+3. Stream selected files from `/v1/objects/<sha256>`. Each file has a
    64 MiB limit and the complete inventory has a 128 MiB limit. Verify the
    actual length and hash even if the response has no length header.
-3. Recheck the signed offer after downloading. A changed or withdrawn
+4. Recheck the signed offer after downloading. A changed or withdrawn
    offer requires another check. File, bundle and feed paths share the
    [same staging and cleanup code](../../src-winui/SimpleFile.Core/PilotInventory.Preparation.cs).
    Reopen and verify even an already staged generation before offering it.
-4. Obtain separate consent and use the existing activation transaction.
-   Network waits hold neither the launch gate nor the selection lock.
-   A concurrent handoff invalidates the old staging request.
+5. Obtain separate consent. `ActivateFeedAsync` fetches the signed metadata
+   again within 30 seconds or the remaining consent lifetime, whichever is
+   shorter. Require the approved manifest and recheck the latest decision
+   under the writer lock before closing admission. Network waits hold
+   neither the launch gate nor the selection lock. A concurrent handoff
+   invalidates the old staging request.
+
+The first authenticated offer binds this pilot installation to the feed
+policy. The optional `Feed` field is absent from older records. Once present,
+older strict readers reject the record. A pending offline approval can no
+longer start activation. Observing a decision alone leaves the selected
+generation, revision, admission and committed sequence floor unchanged.
+An exact retry of a recorded transaction reads its outcome offline.
 
 The [managed tests](../../tools/SumaFile.PilotTests/ManagedFeedTests.cs)
 use in-memory HTTP responses, disposable keys and two local trial builds.
-They exercise activation, rollback and rejection of a stale offer after
+The [activation tests](../../tools/SumaFile.PilotTests/ManagedFeedActivationTests.cs)
+include concurrent responses, withdrawals after consent and replay across
 rollback. The feed has no production endpoint or release trust root.
 The regular desktop still uses the [Setup updater](UPDATER_RELEASE.md).
 
@@ -186,6 +202,13 @@ versions, accepted-set digest, state digest and receipt watermarks.
 The parent checks the actual process handle, nonce, generation, image,
 shadow, time limit, report and exit. The trial child has no desktop startup,
 callbacks, write API or access path supplied to a live database.
+
+Each probe uses a fresh shadow name and binds its result to the activation
+transaction. The [recovery tests](../../tools/SumaFile.PilotTests/ManagedProbeRecoveryTests.cs)
+interrupt the coordinator with an open shadow during trial, startup and
+rollback. Recovery leaves abandoned shadows untouched. The coordinator
+rechecks both inventories and consent before switching and again after
+capturing retention evidence. A damaged predecessor keeps admission closed.
 
 | Persisted state | Recovery |
 | --- | --- |
@@ -223,10 +246,14 @@ The coordinator holds exclusive access to the modeled legacy files.
 
 The test models registration and both shortcuts in the same protected
 selection record. They become visible together only after postcommit
-readiness. A shortcut launches the supervisor's read-only resolver,
-which returns the verified selection digest. An interrupted trial rechecks
-the old installation before rollback. Invalid evidence keeps admission
-closed. See the [remaining VM matrix](MANAGED_BRIDGE_PREFLIGHT.md).
+readiness. The supervisor checks both shortcut targets, every profile
+marker and the selected inventory before returning its digest. Replaying
+a successful bridge also requires the same completed transaction. The
+[continuity tests](../../tools/SumaFile.PilotTests/BridgeContinuityTests.cs)
+follow both shortcuts through another update and a rollback, preserve
+newer plugin data and reject damaged files or membership. Interrupted
+activation rechecks the old installation before rollback. See the
+[remaining VM matrix](MANAGED_BRIDGE_PREFLIGHT.md).
 
 ## G9 whole-file delivery
 

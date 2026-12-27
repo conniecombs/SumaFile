@@ -4,6 +4,7 @@ Unicode True
 !include "LogicLib.nsh"
 !include "Sections.nsh"
 !include "InstalledProcesses.nsh"
+!include "SetupOwnership.nsh"
 
 !ifndef PAYLOAD
   !error "PAYLOAD must be defined (staged WinUI payload directory)."
@@ -76,6 +77,10 @@ VIAddVersionKey /LANG=1033 "LegalCopyright" "SumaFile Team"
 !macroend
 
 Var WasRunning
+!define PluginKey "Software\Microsoft\Windows\CurrentVersion\Uninstall\SumaFile-WinUI"
+!define MsiKey "Software\SumaFile\WinUI"
+!insertmacro DefineSetupOwnership ""
+!insertmacro DefineSetupOwnership "un."
 !insertmacro DefineStopInstalledProcesses ""
 !insertmacro DefineStopInstalledProcesses "un."
 
@@ -95,21 +100,17 @@ Section "SumaFile (required)" CoreSection
   ; The uninstaller removes $INSTDIR whole, with the user's plugins and their data in it. That is only right for a
   ; folder that is SumaFile's alone, so SumaFile is never installed into a folder that already holds files and is
   ; not an install of SumaFile: a folder typed on the directory page or given with /D= can be the user's own.
-  ${DirState} "$INSTDIR" $0
-  ${If} $0 == 1
-    ; A portable copy or a similarly named file does not make this an NSIS installation.
-    ${IfNot} ${FileExists} "$INSTDIR\uninstall.exe"
-    ${OrIfNot} ${FileExists} "$INSTDIR\simplefile-service.exe"
-      Goto foreign
-    ${EndIf}
-    ${IfNot} ${FileExists} "$INSTDIR\SumaFile.exe"
-    ${AndIfNot} ${FileExists} "$INSTDIR\SimpleFile.exe"
-      foreign:
-      MessageBox MB_OK|MB_ICONSTOP "Choose an empty folder or an existing SumaFile setup installation. Uninstalling removes the entire installation folder." /SD IDOK
-      SetErrorLevel 2
-      Abort "SumaFile was not installed: $INSTDIR holds other files."
-    ${EndIf}
+  Call SetupOwnership
+  ${If} $0 == "registered"
     Call StopInstalledProcesses
+    ; Another setup may have changed ownership while this one waited.
+    Call SetupOwnership
+    StrCmp $0 "registered" 0 foreign
+  ${ElseIf} $0 != "fresh"
+    foreign:
+    MessageBox MB_OK|MB_ICONSTOP "Use the registered SumaFile setup folder. For a first install, choose an empty local folder. Uninstalling removes the entire installation folder." /SD IDOK
+    SetErrorLevel 2
+    Abort "SumaFile could not verify the installation folder."
   ${EndIf}
 
   ; 1.0.4 shipped 7-Zip in tools\7zip; it now ships as the bundled plugin. Replace each bundled plugin folder
@@ -162,8 +163,6 @@ Section /o "Intelligent Auto-Tagger" IntelligentAutoTagger
   SetOutPath "$INSTDIR\plugins\.sumafile-setup\com.sumafile.intelligentautotagger"
   File /r "${SETUP_PLUGINS}\com.sumafile.intelligentautotagger\*.*"
 SectionEnd
-
-!define PluginKey "Software\Microsoft\Windows\CurrentVersion\Uninstall\SumaFile-WinUI"
 
 ; On a silent update, restore what the user installed. An explicit switch
 ; overrides just that component, e.g. /Git=0 /TextInspector=1.
@@ -251,14 +250,16 @@ Section -Register
 SectionEnd
 
 Section "Uninstall"
-  ReadRegStr $0 HKCU "${PluginKey}" "InstallLocation"
-  ${If} $0 != $INSTDIR
+  Call un.SetupOwnership
+  ${If} $0 == "registered"
+    Call un.StopInstalledProcesses
+    Call un.SetupOwnership
+  ${EndIf}
+  ${If} $0 != "registered"
     MessageBox MB_OK|MB_ICONSTOP "This folder is not the registered SumaFile installation. No files were removed." /SD IDOK
     SetErrorLevel 2
     Abort "Unrecognized installation folder."
   ${EndIf}
-  Call un.StopInstalledProcesses
-
   !insertmacro DeleteShortcut "$SMPROGRAMS\SumaFile.lnk"
   !insertmacro DeleteShortcut "$DESKTOP\SumaFile.lnk"
   Delete "$SMPROGRAMS\SimpleFile (WinUI).lnk"

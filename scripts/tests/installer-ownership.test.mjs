@@ -1,16 +1,18 @@
 // F15 and F16 of the audit of 2026-12-09. The NSIS uninstaller removes its whole folder, so the installer must
 // never put SumaFile into a folder that holds somebody's files; and nothing is ended before the user has chosen to
-// install. The installer is built and run on Windows only, so this reads its script and its smoke.
+// install. The Windows probe compiles only the read-only decision with a synthetic registration.
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
+import { compileNsisProbe } from './nsis-probe.mjs';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..', '..');
 const nsis = readFileSync(join(root, 'packaging', 'winui', 'sumafile-winui.nsi'), 'utf8');
+const ownership = readFileSync(join(root, 'packaging', 'winui', 'SetupOwnership.nsh'), 'utf8');
 const processes = readFileSync(join(root, 'packaging', 'winui', 'InstalledProcesses.nsh'), 'utf8');
 const product = readFileSync(join(root, 'packaging', 'winui', 'Product.wxs'), 'utf8');
 const smoke = readFileSync(join(root, 'scripts', 'smoke-winui-nsis.ps1'), 'utf8');
@@ -60,18 +62,23 @@ test('the shared payload guard refuses a root marker and leaves nested files alo
   assert.equal(readFileSync(join(nested, 'uninstall.exe'), 'utf8'), 'nested');
 });
 
-test('SumaFile is not installed into a folder that holds files and is not a SumaFile folder', () => {
+test('Setup requires ownership before stopping processes or writing to an existing folder', () => {
   const install = section('SumaFile (required)');
-  const check = install.indexOf('${DirState} "$INSTDIR" $0');
-  assert.ok(check >= 0, 'the folder is looked at');
-  const refusal = install.slice(check, install.indexOf('Call StopInstalledProcesses', check));
-  assert.match(refusal, /\$\{If\} \$0 == 1/u, 'a folder that holds something');
-  assert.match(refusal, /\$\{IfNot\} \$\{FileExists\} "\$INSTDIR\\uninstall\.exe"/u);
-  assert.match(refusal, /\$\{OrIfNot\} \$\{FileExists\} "\$INSTDIR\\simplefile-service\.exe"/u);
-  assert.match(refusal, /\$\{IfNot\} \$\{FileExists\} "\$INSTDIR\\SumaFile\.exe"/u);
-  assert.match(refusal, /\$\{AndIfNot\} \$\{FileExists\} "\$INSTDIR\\SimpleFile\.exe"/u);
-  assert.match(refusal, /\/SD IDOK/u, 'a silent install is not left waiting for an answer');
-  assert.match(refusal, /SetErrorLevel 2\s+Abort/u, 'the install ends, and says so to whoever started it');
+  const check = install.indexOf('Call SetupOwnership');
+  assert.ok(check >= 0);
+  assert.match(install, /Call SetupOwnership\s+\$\{If\} \$0 == "registered"\s+Call StopInstalledProcesses/u);
+  assert.match(install, /Call StopInstalledProcesses[\s\S]*?Call SetupOwnership\s+StrCmp \$0 "registered" 0 foreign/u);
+  assert.match(install, /\$\{ElseIf\} \$0 != "fresh"\s+foreign:\s+MessageBox .*\/SD IDOK\s+SetErrorLevel 2\s+Abort/u);
+  for (const prefix of ['', 'un.']) {
+    assert.ok(nsis.includes('!insertmacro DefineSetupOwnership "' + prefix + '"'));
+  }
+  for (const value of ['InstallLocation', 'UninstallString', 'InstallDir']) {
+    assert.match(ownership, new RegExp('ReadRegStr .* HKCU .* "' + value + '"', 'u'));
+  }
+  for (const [, target] of install.matchAll(/RMDir \/r "([^"]+)"/gu)) {
+    assert.ok(ownership.includes('CheckSetupEntry "' + target + '" 16 1'), 'inspect ' + target);
+  }
+  assert.doesNotMatch(ownership, /\b(?:WriteRegStr|Delete|RMDir|Exec|TerminateProcess)\b/u);
   // Before anything is written or removed there.
   for (const later of ['RMDir /r "$INSTDIR\\tools\\7zip"', 'SetOutPath "$INSTDIR"', 'File /r', 'Call StopInstalledProcesses']) {
     assert.ok(install.indexOf(later) > check, `the folder is checked before ${later}`);
@@ -80,9 +87,99 @@ test('SumaFile is not installed into a folder that holds files and is not a Suma
 
 test('the uninstaller removes its folder whole only because of that check, and the script says so', () => {
   const uninstall = section('Uninstall');
-  assert.match(uninstall, /ReadRegStr \$0 HKCU .*"InstallLocation"\s+\$\{If\} \$0 != \$INSTDIR[\s\S]*?Abort[\s\S]*?Call un\.StopInstalledProcesses/u);
+  assert.match(uninstall, /Call un\.SetupOwnership\s+\$\{If\} \$0 == "registered"\s+Call un\.StopInstalledProcesses/u);
+  assert.match(uninstall, /Call un\.StopInstalledProcesses\s+Call un\.SetupOwnership[\s\S]*?\$\{If\} \$0 != "registered"[\s\S]*?Abort[\s\S]*?DeleteShortcut/u);
   assert.match(uninstall, /RMDir \/r "\$INSTDIR"/u);
   assert.match(nsis, /; The uninstaller removes \$INSTDIR whole[^\n]*\n(?:\s*;[^\n]*\n)*/u);
+});
+
+test('compiled preflight rejects marker copies, stale registration, redirects and MSI overlap', t => {
+  // Stub the OS reads, keeping the production handling of missing keys,
+  // access denied and incomplete owner records in the compiled probe.
+  const stub = ownership
+    .replace(/System::Call 'advapi32::RegOpenKeyExW[^']+'/u, 'ReadEnvStr $2 "${KEY}"')
+    .replace(/System::Call 'advapi32::RegCloseKey[^']+'/u, '')
+    .replace(/ReadRegStr (\$R\d) HKCU \S+ "(\w+)"/gu, 'ReadEnvStr $1 SF_$2');
+  const probe = compileNsisProbe(t, `
+!define PluginKey SF_NSIS_KEY
+!define MsiKey SF_MSI_KEY
+${stub}
+!insertmacro DefineSetupOwnership ""
+Section
+  ReadEnvStr $INSTDIR SF_ROOT
+  Call SetupOwnership
+  StrCmp $0 "fresh" 0 +2
+  SetErrorLevel 20
+  StrCmp $0 "registered" 0 +2
+  SetErrorLevel 21
+  StrCmp $0 "refused" 0 +2
+  SetErrorLevel 22
+SectionEnd
+`);
+  if (!probe) return;
+  const { dir } = probe;
+  const target = join(dir, 'My SumaFile Ω');
+  const msi = target + ' MSI';
+  const fresh = 20, registered = 21, refused = 22;
+  function check(expected, folder = target, owner = folder, msiDir = '', uninstall = owner ? '"' + join(owner, 'uninstall.exe') + '"' : '') {
+    probe.check(expected, {
+      SF_ROOT: folder, SF_NSIS_KEY: owner || uninstall ? '0' : '2', SF_MSI_KEY: msiDir ? '0' : '2',
+      SF_InstallLocation: owner, SF_UninstallString: uninstall, SF_InstallDir: msiDir,
+    });
+  }
+  for (const key of ['SF_NSIS_KEY', 'SF_MSI_KEY']) {
+    for (const code of ['5', '0']) { // Access denied or a present key without values.
+      probe.check(refused, {
+        SF_ROOT: target, SF_NSIS_KEY: '2', SF_MSI_KEY: '2', [key]: code,
+        SF_InstallLocation: '', SF_UninstallString: '', SF_InstallDir: '',
+      });
+    }
+  }
+  check(fresh, target, '');
+  check(refused, target, msi);
+  check(refused, target, target, '', '');
+  check(refused, target, '', '', '"' + join(target, 'uninstall.exe') + '"');
+  mkdirSync(target);
+  check(fresh, target, '');
+  check(fresh, target, target);
+  check(refused, target, msi);
+  check(refused, target, '', target);
+  writeFileSync(join(target, 'notes.txt'), 'preserve');
+  check(refused);
+  for (const name of ['uninstall.exe', 'simplefile-service.exe', 'SimpleFile.exe']) {
+    writeFileSync(join(target, name), 'inert');
+  }
+  check(registered);
+  writeFileSync(join(target, 'SumaFile.exe'), 'inert');
+  check(registered);
+  check(refused, target, '');
+  check(refused, target, msi);
+  check(refused, target, target, '', '"' + join(msi, 'uninstall.exe') + '"');
+  mkdirSync(msi);
+  check(registered, target, target, msi);
+  check(refused, target, target, target + '\\');
+  check(refused, target, target, dir);
+  check(refused, target, target, join(target, 'child'));
+  mkdirSync(join(target, 'child'));
+  check(refused, join(target, 'child'), target);
+  check(refused, join(target, 'new-child'), target);
+  check(refused, target, target, join(target, 'child'));
+  const alias = join(dir, 'alias');
+  symlinkSync(target, alias, 'junction');
+  check(refused, alias);
+  check(refused, join(alias, 'nested'));
+  symlinkSync(msi, join(target, 'plugins'), 'junction');
+  check(refused);
+  rmSync(join(target, 'plugins'));
+  mkdirSync(join(target, 'plugins'));
+  symlinkSync(msi, join(target, 'plugins', 'com.sumafile.remote'), 'junction');
+  check(refused);
+  rmSync(join(target, 'plugins', 'com.sumafile.remote'));
+  check(registered);
+  rmSync(join(target, 'uninstall.exe'));
+  mkdirSync(join(target, 'uninstall.exe'));
+  check(refused);
+  assert.equal(readFileSync(join(target, 'notes.txt'), 'utf8'), 'preserve');
 });
 
 test('nothing is ended before the user has chosen to install', () => {

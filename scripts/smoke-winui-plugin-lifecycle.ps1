@@ -75,10 +75,15 @@ function New-Fixture([string]$Source, [string]$Label, [string]$Version) {
         $sourceText = [IO.File]::ReadAllText("$Source\packaging\winui\sumafile-winui.nsi")
         $text = $sourceText.Replace('Software\Microsoft\Windows\CurrentVersion\Uninstall\SumaFile-WinUI', $nsisKey).
             Replace('$LOCALAPPDATA\Programs\SumaFile-WinUI', $nsis).
+            Replace('!define MsiKey "Software\SumaFile\WinUI"', '!define MsiKey "' + $msiKey + '"').
             Replace('SetCompressor /SOLID lzma', 'SetCompressor zlib')
+        if ($text.Contains('!include "SetupOwnership.nsh"')) {
+            if (!$text.Contains('!define MsiKey "' + $msiKey + '"')) { throw 'Unexpected MSI ownership key.' }
+            Copy-Item -LiteralPath "$Source\packaging\winui\SetupOwnership.nsh" -Destination $dir
+        }
         $text = $text -replace '(?m)^.*\$(?:SMPROGRAMS|DESKTOP).*$',''
         $text = $text -replace '(?ms)^Function \.onInstSuccess.*?^FunctionEnd',''
-        $text = $text -replace '(?m)^.*(?:InstalledProcesses\.nsh|DefineStopInstalledProcesses|Call (?:un\.)?StopInstalledProcesses).*$',''
+        $text = $text -replace '(?m)^.*(?:InstalledProcesses\.nsh|DefineStopInstalledProcesses|Call (?:un\.)?StopInstalledProcesses|Var WasRunning).*$',''
         if (!$text.Contains('InstallDir "' + $nsis + '"') -or !$text.Contains('!define PluginKey "' + $nsisKey + '"') -or
             $text -match 'SumaFile-WinUI|CreateShortCut|StopInstalledProcesses|\$LOCALAPPDATA|\$DESKTOP|\$SMPROGRAMS|\bExec\b') {
             throw 'Unexpected NSIS definition. Review fixture isolation before running.'

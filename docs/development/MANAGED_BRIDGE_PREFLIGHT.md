@@ -35,20 +35,46 @@ copy engines and trial programs actually run.
   and numeric PE product version. [Launch](../../crates/simplefile-core/src/updater.rs#L513-L620)
   returns after spawning setup with `/S` and a final unquoted `/D=<running service folder>`.
   The caller gets no setup completion or health result.
-* [Setup](../../packaging/winui/sumafile-winui.nsi#L85-L133)
-  accepts a nonempty folder containing `uninstall.exe`, `simplefile-service.exe`
-  and either `SumaFile.exe` or `SimpleFile.exe`.
-  [StopInstalledProcesses](../../packaging/winui/InstalledProcesses.nsh#L13-L72)
-  checks listed image paths, calls `TerminateProcess` and waits up to five
-  seconds per match. It skips failed process opens and image queries.
-  Silent success relaunches an existing `SumaFile.exe` only when setup
-  successfully terminated that image. See the [release guide](UPDATER_RELEASE.md#L130-L134).
+* [Setup and Uninstall](../../packaging/winui/sumafile-winui.nsi) share a
+  [folder check](../../packaging/winui/SetupOwnership.nsh) before and after
+  process shutdown. A first install needs a missing or empty local folder.
+  An existing registration must match the exact location and quoted
+  uninstall command, even for an empty destination. A nonempty root also
+  needs ordinary uninstaller, service and current or legacy app files.
+  Setup refuses incomplete registrations, overlapping MSI folders, short
+  path aliases and redirects in the root or known plugin cleanup paths.
+* [Process checks](../../packaging/winui/InstalledProcesses.nsh) scan the
+  listed images before shutdown, verify each matching path on the handle
+  used for termination, wait up to five seconds per match and scan again.
+  An incomplete snapshot, unresolved process or observed relaunch blocks
+  file replacement. A process that already exited or a verified unrelated
+  copy can be skipped. Silent success relaunches the app only if Setup
+  terminated its `SumaFile.exe`. See the [release guide](UPDATER_RELEASE.md).
 * Setup replaces bundled and optional setup-owned plugin directories in place.
   [Six selection flags](../../packaging/winui/sumafile-winui.nsi#L166-L228)
   load for the registered path, with explicit switches taking precedence.
   [Registration and uninstall](../../packaging/winui/sumafile-winui.nsi#L230-L275)
   point shortcuts directly at the app and permit recursive removal of the
   registered root, including plugin data. Never use uninstall as a migration step.
+
+## Run the local installer checks
+
+With Node, PowerShell 7 and NSIS on Windows, run
+
+```powershell
+node --test scripts/tests/installer-ownership.test.mjs scripts/tests/installer-processes.test.mjs
+```
+
+These tests compile the production decision logic against a synthetic
+registration and simulated process calls. They use disposable files.
+They do not run Setup, change HKCU or stop real applications. Check for
+skips when NSIS is unavailable.
+
+The legacy checks do not authenticate the whole installation, prove
+identity across drive aliases or hold every path through extraction.
+Another writer can start after the last scan. Forced termination still
+bypasses application cleanup. Keep the managed bridge disabled until the
+following conditions have been demonstrated.
 
 ## Admission boundary
 

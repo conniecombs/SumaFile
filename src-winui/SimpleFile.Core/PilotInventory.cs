@@ -94,7 +94,8 @@ internal sealed partial class PilotInventory : IDisposable
         bytes = [.. bytes];
         pinnedKey = [.. pinnedKey];
         InstallId = InstallIdentity(installRoot);
-        var (manifest, selected) = Authenticate(bytes, signature, pinnedKey, InstallId, previousSequence, includeData);
+        var manifest = Authenticate(bytes, signature, pinnedKey, InstallId, previousSequence);
+        var selected = SelectFiles(manifest, includeData);
         _install = installRoot;
         _expires = manifest.Expires;
         IncludeData = includeData;
@@ -136,16 +137,22 @@ internal sealed partial class PilotInventory : IDisposable
         catch { Dispose(); throw; }
     }
 
-    private static (PilotInventoryManifest Manifest, PilotInventoryEntry[] Selected) Authenticate(
-        byte[] bytes, byte[] signature, byte[] pinnedKey, string installId, long floor, bool includeData)
+    private static PilotInventoryManifest Authenticate(
+        byte[] bytes, byte[] signature, byte[] pinnedKey, string installId, long floor)
     {
         var manifest = Verify<PilotInventoryManifest>(bytes, signature, pinnedKey);
         if (manifest.Version != 1 || manifest.Target != Target || manifest.InstallId != installId ||
-            manifest.Sequence <= floor || manifest.Expires <= DateTimeOffset.UtcNow.ToUnixTimeSeconds() ||
-            manifest.Held) throw Invalid();
+            manifest.Sequence <= floor || manifest.Expires <= DateTimeOffset.UtcNow.ToUnixTimeSeconds()) throw Invalid();
         CheckEntries(manifest.Files);
-        if (includeData && !manifest.Files.Any(f => f.Path == DataFile)) throw Invalid();
-        return (manifest, manifest.Files.Where(f => includeData || f.Component == "app").ToArray());
+        return manifest;
+    }
+
+    // A signed hold or a newer app-only inventory still supersedes an old
+    // offer, even when the user requested a component that is now absent.
+    private static PilotInventoryEntry[] SelectFiles(PilotInventoryManifest manifest, bool includeData)
+    {
+        if (manifest.Held || (includeData && !manifest.Files.Any(f => f.Path == DataFile))) throw Invalid();
+        return manifest.Files.Where(f => includeData || f.Component == "app").ToArray();
     }
 
     internal static string ComputeDigest(bool includeData, byte[] bytes) =>

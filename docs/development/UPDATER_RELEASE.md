@@ -141,8 +141,12 @@ verification. The manifest writer enforces the same size limits.
 On failure the service attempts to remove the temporary installer.
 Settings shows the error and switches its button to **Open download page**.
 
-The setup ends matching processes in the selected installation. On silent
-success it relaunches SumaFile if setup stopped the running SumaFile app
+Setup and Uninstall check the registered folder before and after closing
+processes. A first install needs an empty or missing local folder. A new
+folder cannot take over another NSIS registration. Setup still forcibly
+ends matching processes in the registered installation. An incomplete scan,
+an unresolved candidate or a detected relaunch blocks replacement. On
+silent success Setup relaunches SumaFile if it stopped the running app
 and the new executable exists. This launch does not confirm startup health.
 See the [managed bridge preflight](MANAGED_BRIDGE_PREFLIGHT.md) for the
 remaining ownership and shutdown checks.

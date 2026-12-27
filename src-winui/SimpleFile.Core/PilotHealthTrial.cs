@@ -18,7 +18,7 @@ internal static class PilotHealthTrial
         bool Compatible, bool Healthy);
 
     internal static async Task<string?> RunAsync(PilotInventory inventory, string transaction,
-        PilotEvidence evidence, string mode, CancellationToken ct)
+        PilotEvidence evidence, string mode, CancellationToken ct, Action shadowReady)
     {
         ct.ThrowIfCancellationRequested();
         if (!Guid.TryParseExact(transaction, "N", out var id) || id == Guid.Empty || transaction != id.ToString("N")
@@ -32,7 +32,11 @@ internal static class PilotHealthTrial
         var shadows = Path.Combine(install.FullName, "shadows");
         using var folder = FileRevision.HoldFolder(shadows, FileRevision.Read(shadows))
             ?? throw new IOException("Cannot pin the trial shadow directory.");
-        var path = Path.Combine(shadows, transaction + ".json");
+        // The v1 probe derives its shadow name from its transaction field.
+        // Give each invocation a fresh ID so even rollback after a process
+        // exit leaves the prior shadow alone. Bind the result to consent below.
+        var probeId = Guid.NewGuid().ToString("N");
+        var path = Path.Combine(shadows, probeId + ".json");
         var snapshot = JsonSerializer.SerializeToUtf8Bytes(new
         {
             // Earlier trials must reject the entire shadow if any ticket
@@ -46,7 +50,7 @@ internal static class PilotHealthTrial
         var challenge = Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(32));
         var request = JsonSerializer.SerializeToUtf8Bytes(new
         {
-            Version = 1, Transaction = transaction, Nonce = challenge, Generation = inventory.Digest,
+            Version = 1, Transaction = probeId, Nonce = challenge, Generation = inventory.Digest,
             inventory.Root, Snapshot = path, ProfileDigest = digest, inventory.ExecutableDigest, Mode = mode,
         });
         if (request.Length >= 8192) throw new InvalidDataException("Trial descriptor is too large.");
@@ -59,21 +63,32 @@ internal static class PilotHealthTrial
         if (!revision.StartsWith(identity, StringComparison.Ordinal))
             throw new IOException("The trial shadow was replaced.");
         VerifyShadow();
+        var canRemove = true;
         try
         {
-            var expected = new Report(1, transaction, challenge, inventory.Digest, digest,
+            shadowReady();
+            var expected = new Report(1, probeId, challenge, inventory.Digest, digest,
                 inventory.ExecutableDigest, 0, 0, true, true, true);
             var healthy = await ProbeAsync(inventory.Root, [.. request, (byte)'\n'], expected, mode, ct)
                 .ConfigureAwait(false);
             ct.ThrowIfCancellationRequested();
             VerifyShadow();
             inventory.Revalidate();
-            return healthy;
+            ct.ThrowIfCancellationRequested();
+            return healthy is null ? null : Convert.ToHexStringLower(
+                SHA256.HashData(Encoding.ASCII.GetBytes($"pilot-health-v1:{transaction}:{healthy}")));
+        }
+        catch (PilotTrialExitUnverified)
+        {
+            // A sharing failure during cleanup must not hide an unverified
+            // child exit. Keep the shadow and let the coordinator fence launch.
+            canRemove = false;
+            throw;
         }
         finally
         {
             shadow.Dispose();
-            FileRevision.DeleteConfirmed(path, revision);
+            if (canRemove) FileRevision.DeleteConfirmed(path, revision);
         }
 
         void VerifyShadow()
