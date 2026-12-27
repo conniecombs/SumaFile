@@ -52,15 +52,19 @@ public sealed class IndexedSearchFactAttribute : FactAttribute
 public sealed class LiveWindowsSearchTests(LiveWindowsSearchTests.IndexedFolder fixture)
     : IClassFixture<LiveWindowsSearchTests.IndexedFolder>
 {
+    private static readonly TimeSpan QueryTimeout = TimeSpan.FromSeconds(12);
+
     // One crawl per class. Discovery and skips never write a fixture.
     public sealed class IndexedFolder : IDisposable
     {
         private readonly string _token = Guid.NewGuid().ToString("N");
         private Task? _ready;
         private bool _created;
-        public string Folder { get; } = Path.Combine(IndexedSearchFactAttribute.Root, $"sumafile-search-{Guid.NewGuid():N}");
+        private string Root { get; } = Path.Combine(IndexedSearchFactAttribute.Root, $"sumafile-search-{Guid.NewGuid():N}");
+        public string Folder => Path.Combine(Root, "selected");
         public string TextFile => Path.Combine(Folder, $"notes{_token}.txt");
         public string OtherFile => Path.Combine(Folder, $"table{_token}.csv");
+        private string OutsideFile => Path.Combine(Root, $"outside{_token}.txt");
 
         public Task WaitForIndexAsync() => _ready ??= CreateAsync();
 
@@ -73,9 +77,9 @@ public sealed class LiveWindowsSearchTests(LiveWindowsSearchTests.IndexedFolder 
             _created = true;
             await File.WriteAllTextAsync(TextFile, "Sample text");
             await File.WriteAllTextAsync(OtherFile, $"Name,Value\r\nnotes{_token},1\r\n");
+            await File.WriteAllTextAsync(OutsideFile, "Same extension, outside the selected folder.");
 
-            // Wait for both files independently of the scoped query and its extension filter. Once the
-            // environment was advertised as indexed, an empty result or lost provider is a real failure.
+            // Prove the outside control is visible before testing scope and extension filters.
             using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(60));
             var options = new SearchOptions { MaxResults = 6 };
             try
@@ -85,13 +89,14 @@ public sealed class LiveWindowsSearchTests(LiveWindowsSearchTests.IndexedFolder 
                     var hits = await WindowsSearchService.SearchFileNamesAsync(_token, options, deadline.Token)
                         .WaitAsync(deadline.Token);
                     if (hits.Any(hit => PathRules.PathsEqual(hit.Path, TextFile)) &&
-                        hits.Any(hit => PathRules.PathsEqual(hit.Path, OtherFile))) break;
+                        hits.Any(hit => PathRules.PathsEqual(hit.Path, OtherFile)) &&
+                        hits.Any(hit => PathRules.PathsEqual(hit.Path, OutsideFile))) break;
                     await Task.Delay(500, deadline.Token);
                 }
             }
             catch (OperationCanceledException) when (deadline.IsCancellationRequested)
             {
-                Assert.Fail("Windows Search did not return both fixture files within 60 seconds.");
+                Assert.Fail("Windows Search did not return all three fixture files within 60 seconds.");
             }
         }
 
@@ -103,18 +108,35 @@ public sealed class LiveWindowsSearchTests(LiveWindowsSearchTests.IndexedFolder 
             File.Delete(TextFile);
             File.Delete(OtherFile);
             Directory.Delete(Folder);
+            File.Delete(OutsideFile);
+            Directory.Delete(Root);
         }
+    }
+
+    private async Task<SearchResult[]> SearchFolderAsync(string[]? fileTypes = null, Action<SearchResult[]>? onBatch = null)
+    {
+        await fixture.WaitForIndexAsync();
+        var options = new SearchOptions { Query = "*", SearchPath = fixture.Folder, MaxResults = 5, FileTypes = fileTypes };
+        using var limit = new CancellationTokenSource(QueryTimeout);
+        var results = await WindowsSearchService.SearchIndexAsync("*", fixture.Folder, options, onBatch, limit.Token)
+            .WaitAsync(limit.Token);
+        Assert.NotNull(options.Coverage);
+        Assert.Equal(results.Length, options.Coverage.Count);
+        Assert.False(options.Coverage.Limited);
+        return results;
+    }
+
+    private void AssertBothFiles(IEnumerable<string> paths)
+    {
+        var comparer = StringComparer.OrdinalIgnoreCase;
+        Assert.Equal(new[] { fixture.TextFile, fixture.OtherFile }.Order(comparer), paths.Order(comparer), comparer);
     }
 
     [IndexedSearchFact]
     public async Task SearchIndexAsync_IndexedPath_ReturnsResults_WithCorrectMatchType()
     {
-        await fixture.WaitForIndexAsync();
-        var options = new SearchOptions { Query = "*", SearchPath = fixture.Folder, MaxResults = 5 };
-        var results = await WindowsSearchService.SearchIndexAsync("*", fixture.Folder, options);
-
-        Assert.Contains(results, result => PathRules.PathsEqual(result.Path, fixture.TextFile));
-        Assert.Contains(results, result => PathRules.PathsEqual(result.Path, fixture.OtherFile));
+        var results = await SearchFolderAsync();
+        AssertBothFiles(results.Select(result => result.Path));
         foreach (var result in results)
         {
             Assert.False(string.IsNullOrEmpty(result.Name));
@@ -126,34 +148,17 @@ public sealed class LiveWindowsSearchTests(LiveWindowsSearchTests.IndexedFolder 
     [IndexedSearchFact]
     public async Task SearchIndexAsync_BatchCallback_IsInvoked()
     {
-        await fixture.WaitForIndexAsync();
-        var options = new SearchOptions { Query = "*", SearchPath = fixture.Folder, MaxResults = 100 };
         var streamed = new List<string>();
-        var results = await WindowsSearchService.SearchIndexAsync(
-            "*", fixture.Folder, options,
-            onBatch: batch => streamed.AddRange(batch.Select(result => result.Path)));
+        var results = await SearchFolderAsync(onBatch: batch => streamed.AddRange(batch.Select(result => result.Path)));
 
-        Assert.Contains(fixture.TextFile, streamed, StringComparer.OrdinalIgnoreCase);
-        Assert.Contains(fixture.OtherFile, streamed, StringComparer.OrdinalIgnoreCase);
-        Assert.Equal(results.Select(result => result.Path).Order(), streamed.Order());
+        AssertBothFiles(streamed);
+        AssertBothFiles(results.Select(result => result.Path));
     }
 
     [IndexedSearchFact]
     public async Task SearchIndexAsync_FileTypeFilter_OnlyReturnsMatchingExtensions()
     {
-        await fixture.WaitForIndexAsync();
-        var options = new SearchOptions
-        {
-            Query = "*",
-            SearchPath = fixture.Folder,
-            CaseSensitive = false,
-            IncludeHidden = false,
-            MaxResults = 50,
-            FileTypes = ["txt"],
-        };
-
-        var results = await WindowsSearchService.SearchIndexAsync("*", fixture.Folder, options);
-        var match = Assert.Single(results);
+        var match = Assert.Single(await SearchFolderAsync(fileTypes: ["txt"]));
         Assert.False(match.IsDir);
         Assert.Equal(fixture.TextFile, match.Path, ignoreCase: true);
         Assert.Equal("txt", match.Extension);
@@ -164,12 +169,14 @@ public sealed class LiveWindowsSearchTests(LiveWindowsSearchTests.IndexedFolder 
     {
         await fixture.WaitForIndexAsync();
         var options = new SearchOptions { MaxResults = 6 };
-        using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(12));
+        using var limit = new CancellationTokenSource(QueryTimeout);
         var hits = await WindowsSearchService.SearchFileNamesAsync(
-            Path.GetFileNameWithoutExtension(fixture.TextFile), options, limit.Token);
+            Path.GetFileNameWithoutExtension(fixture.TextFile), options, limit.Token).WaitAsync(limit.Token);
         var match = Assert.Single(hits);
         Assert.Equal(fixture.TextFile, match.Path, ignoreCase: true);
         Assert.Equal(Path.GetFileName(fixture.TextFile), match.Name, ignoreCase: true);
         Assert.NotNull(options.Coverage);
+        Assert.Equal(1, options.Coverage.Count);
+        Assert.False(options.Coverage.Limited);
     }
 }

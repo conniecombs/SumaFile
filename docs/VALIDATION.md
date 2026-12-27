@@ -2,6 +2,56 @@
 
 Keep an independent backup when trying the [Public Beta](../README.md#release-notes).
 
+## Indexed search and offline release checks
+
+**27 December 2026 UTC.** Windows x64, local changes on `3125e8c`.
+The [live Windows Search check](CONTRIBUTING.md#live-windows-search)
+passed all four cases in a temporary indexed folder in a local user
+profile. The catalog found both selected files and an outside text file
+before the scoped and streamed results, extension filter and literal
+filename checks ran. The fixture was removed and indexing settings stayed
+unchanged. The command rejected four skips on unindexed storage. Its
+report validator also rejected nine inconsistent or incomplete reports.
+
+- All 30 search unit tests passed. The broader .NET run passed 4,621
+  cases. Its 50 skipped methods matched 135 passing cases in the separate
+  pilot. The live tests ran separately. Checks requiring pinned plugin
+  source or a mapped drive stayed outside this run. Counts overlap.
+- The desktop, bridge, MSI and delta pilot on clean `3125e8c` passed all
+  1,122 cases. On RAM-backed NTFS, 120 rounds recorded 480 copies of
+  8 MiB each. Every full, whole-file and delta staging sample overlapped
+  its paired copy. These are local test fixtures.
+- Source and architecture checks passed. The maintenance suite passed
+  570 cases with 12 platform skips and one pinned-source test excluded.
+  All 18 offline updater trust probes passed with disposable keys.
+
+### Local package comparisons
+
+The local 0.8.2 build from `0ec0f69` joined earlier source rebuilds of
+0.8.0 (`67258eb`) and 0.8.5 (`95d9842`). The target was the
+[0.8.6 rehearsal](#offline-086-rehearsal) with installed plugin copies.
+All twelve ZIP, Setup and administrative MSI extracts matched their
+respective staged application files by path and SHA-256. All three
+[portable handoffs](development/HISTORICAL_UPGRADES.md#portable-queue-and-history-handoff)
+passed the lease, queue and journal checks through two candidate restarts.
+
+The [inventory comparison](development/MANAGED_UPDATE_PILOT.md#installer-component-comparisons)
+covered 64 plugin selections against each predecessor. An independent
+calculation matched all 192 comparisons. Reconstructing the portable and
+all-component application trees from each baseline plus changed and new
+candidate files reproduced all six target inventories exactly.
+
+| Target | Full bytes | Changed and added from 0.8.0 | From 0.8.2 | From 0.8.5 |
+| --- | ---: | ---: | ---: | ---: |
+| Portable | 315,417,442 | 69,441,583 | 69,437,953 | 69,436,713 |
+| Installer with default plugins | 315,417,817 | 69,441,958 | 69,438,328 | 69,437,088 |
+| Installer with all plugins | 315,584,412 | 69,608,553 | 69,604,923 | 69,603,683 |
+
+These are uncompressed file bytes. Download size, signed production
+updates, the original published packages and pinned plugin archives
+remain unverified. The twelve Windows Sandbox upgrade cases still need
+an available guest. Extraction did not exercise installation.
+
 ## Offline search and desktop checks
 
 **27 December 2026 UTC.** Windows x64, RAM-backed NTFS, with local changes
@@ -11,11 +61,12 @@ starter from `5af4362`. Both revisions have the same server source tree.
 These fixtures exercise compatibility. The pinned plugin archives and
 source checkout remain unverified.
 
-- **Windows Search remains open.** The running Windows catalog excluded
+- **Earlier unindexed run.** The running Windows catalog excluded
   the scratch tree. The provider answered scoped, batch, extension and
   random filename queries with zero hits. The [strict search check](CONTRIBUTING.md#live-windows-search)
-  rejected four skips. An empty test selection also failed. Positive
-  matches still need an indexed test folder. SumaFile's own filename
+  rejected four skips. An empty test selection also failed. The
+  [indexed rerun](#indexed-search-and-offline-release-checks) later
+  confirmed positive matches. SumaFile's own filename
   index passed its separate desktop checks.
 - The broader offline .NET run passed 4,621 cases with 54 skips. Of
   those, 50 matched methods from the earlier dedicated pilot and four

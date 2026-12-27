@@ -646,7 +646,8 @@ node scripts/measure-updater-inventories.mjs $baselineDirectory $candidateDirect
 For G9, extract each verified prior release and the candidate into four
 separate local folders. Record the release versions, artifact hashes and
 selected components alongside the report. Use the same candidate selection
-for all three comparisons. Run again for each supported component selection.
+for all three comparisons. With preselected trees, repeat for each supported
+component selection.
 
 ```powershell
 node scripts/measure-updater-inventories.mjs --direct $oldest $middle $newest $candidateDirectory
@@ -658,6 +659,33 @@ uses only its own baseline in argument order. Its `wholeFile` bytes plus
 update is assumed. Duplicate baseline inventories, overlapping folders or
 detected changes during the scan invalidate the entire comparison.
 The two-folder command retains the format 1 report.
+
+### Installer component comparisons
+
+For installers, use four complete, independently verified extracts. Point
+each argument at the application directory containing `SumaFile.exe` and
+both plugin lists. For an administrative MSI image, descend into the
+application directory first. Keep portable ZIPs on the `--direct` path.
+
+```powershell
+node scripts/measure-updater-inventories.mjs --selections $oldest $middle $newest $candidateDirectory
+```
+
+Format 3 retains the complete inventories and adds `selections`. The six
+current plugin choices give 64 candidate selections, each compared directly
+with three baselines in argument order. Each baseline keeps the requested
+plugins that it actually offered. A newly available plugin contributes
+added files. The scanner checks both `bundled.json` lists against plugin
+manifest hashes and requires all pinned candidate plugins. Verify the
+whole payload separately to detect other missing binaries.
+
+Only plugin directories vary. Host files, marketplace packages and both
+lists stay in every selection. Record the selected IDs and inventory
+digests with each comparison. These projections model file contents.
+Check actual feature state, upgrades and removal in the
+[installed lifecycle tests](UPDATE_CANDIDATE_CHECKLIST.md#disposable-windows-installations).
+
+### Interpreting inventory measurements
 
 The [comparison](../../scripts/measure-updater-inventories.mjs) records
 per-file lengths and SHA-256, raw full fallback bytes, changed and added

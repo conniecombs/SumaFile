@@ -127,11 +127,16 @@ $env:SUMAFILE_TEST_INDEXED_ROOT = 'C:\Path\To\IndexedTestFolder'
 npm run check:windows-search
 ```
 
-This command fails on skips or an empty selection. Confirm four passes
-covering scoped results, streamed batches, extension filtering and literal
-filenames. The tests reject network drives and redirected folders. They
-create two files in one unique subfolder, wait up to 60 seconds for both
-files and remove the fixture. They never change the machine's index settings.
+The PowerShell 7 command saves a fresh `test-results/windows-search/<run>/search.trx`
+and requires one pass each for scoped results, streamed batches, extension
+filtering and literal filenames. Skips, duplicate results and incomplete
+reports fail the check.
+
+The tests reject network drives and redirected folders. They create two
+files in a selected subfolder and a third text file outside that subfolder
+but inside the temporary fixture. They wait up to 60 seconds for the catalog
+to find all three before checking that the scoped queries exclude the third
+file. The fixture removes its own files and leaves indexing settings unchanged.
 
 ### UI smoke
 

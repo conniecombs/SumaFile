@@ -4,6 +4,7 @@ import { createHash } from 'node:crypto';
 import { lstat, open, readdir } from 'node:fs/promises';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { installerComponents, installerLists } from './lib/updater-components.mjs';
 
 const digest = () => createHash('sha256');
 const unit = 'uncompressed file bytes';
@@ -13,7 +14,7 @@ function same(a, b) {
   return ['dev', 'ino', 'size', 'mtimeNs', 'ctimeNs', 'nlink'].every(k => a[k] === b[k]);
 }
 
-async function inventory(root, observed) {
+async function inventory(root, observed, lists) {
   const rows = [];
   async function visit(file, name) {
     const before = await stat(file);
@@ -32,12 +33,17 @@ async function inventory(root, observed) {
       try {
         if (!same(before, await handle.stat({ bigint: true }))) throw new Error('Changed input: ' + name);
         const hash = digest();
+        // Parse only requested metadata from the same bytes we hash.
+        const chunks = lists?.has(name) ? [] : null;
         let size = 0;
         for await (const chunk of handle.createReadStream({ autoClose: false })) {
           size += chunk.length;
+          if (chunks && size > 1024 * 1024) throw new Error('Oversized installer list: ' + name);
+          chunks?.push(chunk);
           hash.update(chunk);
         }
         if (BigInt(size) !== before.size) throw new Error('Short or growing input: ' + name);
+        if (chunks) lists.set(name, JSON.parse(Buffer.concat(chunks).toString('utf8')));
         rows.push({ path: name, bytes: size, sha256: hash.digest('hex') });
       } finally {
         await handle.close();
@@ -49,6 +55,10 @@ async function inventory(root, observed) {
   }
   await visit(root, '');
   if (!rows.length) throw new Error('Empty inventory: ' + root);
+  return inventoryOf(rows);
+}
+
+function inventoryOf(rows) {
   const bytes = rows.reduce((sum, row) => sum + row.bytes, 0);
   if (!Number.isSafeInteger(bytes)) throw new Error('Inventory too large');
   return { sha256: digest().update(JSON.stringify(rows)).digest('hex'), bytes, files: rows };
@@ -72,7 +82,7 @@ function separateRoots(inputs) {
   return roots;
 }
 
-async function readTrees(inputs) {
+async function readTrees(inputs, lists) {
   const observed = [], trees = [];
   for (const root of separateRoots(inputs)) {
     const parents = [];
@@ -80,7 +90,7 @@ async function readTrees(inputs) {
     for (const dir of parents.reverse()) {
       if ((await stat(dir)).isSymbolicLink()) throw new Error('Linked directory: ' + dir);
     }
-    trees.push(await inventory(root, observed));
+    trees.push(await inventory(root, observed, lists?.[trees.length]));
   }
   // A writer could change an earlier input while a later tree is being read.
   // Check each directory before its descendants and emit no partial report.
@@ -115,9 +125,9 @@ export async function measureInventories(source, target) {
   return { format: 1, unit, baseline, candidate, full: candidate.bytes, ...compare(baseline, candidate) };
 }
 
-export async function measureDirectInventories(sources, target) {
+async function directReport(sources, target, lists) {
   if (!Array.isArray(sources) || sources.length !== 3) throw new Error('Expected three baseline folders');
-  const baselines = await readTrees([...sources, target]);
+  const baselines = await readTrees([...sources, target], lists);
   const candidate = baselines.pop();
   if (new Set(baselines.map(tree => tree.sha256)).size !== baselines.length)
     throw new Error('Expected three distinct baseline inventories');
@@ -127,14 +137,47 @@ export async function measureDirectInventories(sources, target) {
   return { format: 2, unit, candidate, full: candidate.bytes, direct };
 }
 
+export async function measureDirectInventories(sources, target) {
+  return directReport(sources, target);
+}
+
+// Project selections from the same four scans. A plugin added in this release
+// has no baseline files, even when selected for the candidate.
+export async function measureInstallerSelections(sources, target) {
+  const lists = Array.from({ length: 4 }, installerLists);
+  const report = await directReport(sources, target, lists);
+  const { pin } = await import('./lib/plugin-inputs.mjs');
+  const ids = Object.keys(pin.versions).sort();
+  const candidate = installerComponents(report.candidate.files, lists.at(-1), ids, { requireAll: true });
+  const baselines = report.direct.map((row, i) => installerComponents(row.baseline.files, lists[i], ids));
+  const selections = [];
+  for (let mask = 0; mask < 2 ** ids.length; mask++) {
+    const selected = ids.filter((_, index) => mask & (1 << index));
+    const next = inventoryOf(candidate.filesFor(selected));
+    const direct = baselines.map(previous => {
+      const base = inventoryOf(previous.filesFor(selected));
+      const change = compare(base, next);
+      return {
+        baselineSha256: base.sha256, selected: selected.filter(id => previous.ids.has(id)),
+        identical: change.identical, wholeFile: change.wholeFile,
+        reusedFiles: change.reused.length, changedFiles: change.changed.length,
+        addedFiles: change.added.length, removedFiles: change.removed.length,
+      };
+    });
+    selections.push({ selected, candidateSha256: next.sha256, full: next.bytes, files: next.files.length, direct });
+  }
+  return { ...report, format: 3, selections };
+}
+
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   const args = process.argv.slice(2);
-  const direct = args[0] === '--direct';
+  const direct = args[0] === '--direct' ? measureDirectInventories
+    : args[0] === '--selections' ? measureInstallerSelections : null;
   if (args.length !== (direct ? 5 : 2))
-    throw new Error('Supply a baseline and candidate, or --direct followed by three baselines and a candidate.');
+    throw new Error('Supply a baseline and candidate, or --direct / --selections followed by three baselines and a candidate.');
   const start = performance.now();
   const cpu = process.cpuUsage();
-  const result = direct ? await measureDirectInventories(args.slice(1, 4), args[4]) : await measureInventories(...args);
+  const result = direct ? await direct(args.slice(1, 4), args[4]) : await measureInventories(...args);
   const { user, system } = process.cpuUsage(cpu);
   const scan = { wallMs: performance.now() - start, cpuMs: (user + system) / 1000,
     processPeakRssKiB: process.resourceUsage().maxRSS };

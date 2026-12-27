@@ -1,11 +1,12 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { link, mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises';
+import { createHash } from 'node:crypto';
+import { link, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { measureDirectInventories, measureInventories } from '../measure-updater-inventories.mjs';
+import { measureDirectInventories, measureInstallerSelections, measureInventories } from '../measure-updater-inventories.mjs';
 
 async function pair(t) {
   const parent = path.resolve(tmpdir());
@@ -118,8 +119,105 @@ test('CLI preserves the pair report and never prints an incomplete direct compar
   }
   await rm(path.join(sources[2], 'same'));
   await rm(path.join(sources[2], 'main'));
+  await assert.rejects(measureDirectInventories(sources, target), { message: 'Empty inventory: ' + sources[2] });
   const failed = run('--direct', ...sources, target);
   assert.notEqual(failed.status, 0);
-  assert.match(failed.stderr, /Empty inventory/);
+  assert.match(failed.stderr, /Error: Empty inventory/);
   assert.equal(failed.stdout, '');
+});
+
+const bundled = ['sevenzip', 'remote', 'git'];
+const optional = ['textinspector', 'filemix', 'intelligentautotagger'];
+
+async function installer(t) {
+  const { sources, target } = await releases(t);
+  for (const dir of [...sources, target]) {
+    const plugins = path.join(dir, 'plugins');
+    const setup = path.join(plugins, '.sumafile-setup');
+    await mkdir(setup, { recursive: true });
+    await writeFile(path.join(dir, 'SumaFile.exe'), 'host');
+    await writeFile(path.join(dir, 'optional-package.sfplugin'), 'always shipped');
+    for (const folder of [plugins, setup]) {
+      const entries = [];
+      for (const name of folder === plugins ? bundled : optional) {
+        if (name === 'intelligentautotagger' && dir !== target) continue;
+        const plugin = path.join(folder, 'com.sumafile.' + name);
+        await mkdir(plugin);
+        await writeFile(path.join(plugin, 'plugin.json'), name);
+        entries.push({ id: 'com.sumafile.' + name, manifestSha256: createHash('sha256').update(name).digest('hex') });
+        await writeFile(path.join(plugin, 'ui.dll'), name === 'git' && dir === target ? 'new' : 'old');
+      }
+      await writeFile(path.join(folder, 'bundled.json'), JSON.stringify({ plugins: entries }));
+    }
+  }
+  return { sources, target };
+}
+
+test('each selection matches the same files scanned separately, including a newly available plugin', async t => {
+  const { sources, target } = await installer(t);
+  const report = await measureInstallerSelections(sources, target);
+  assert.equal(report.format, 3);
+  assert.equal(report.selections.length, 64);
+  assert.equal(new Set(report.selections.map(row => row.candidateSha256)).size, 64);
+  for (const row of report.selections) {
+    assert.equal(row.direct.length, 3);
+    for (const update of row.direct) {
+      assert.equal(update.identical + update.wholeFile, row.full);
+      assert.equal(update.addedFiles + update.reusedFiles + update.changedFiles, row.files);
+      assert.deepEqual(update.selected, row.selected.filter(id => id !== 'com.sumafile.intelligentautotagger'));
+    }
+  }
+  // Remove optional directories on disk. Both bundled.json files and the
+  // marketplace package still belong to the default selection.
+  for (const dir of [...sources, target]) {
+    for (const id of optional) {
+      await rm(path.join(dir, 'plugins', '.sumafile-setup', 'com.sumafile.' + id), { recursive: true, force: true });
+    }
+  }
+  const plain = await measureDirectInventories(sources, target);
+  const defaults = report.selections.find(row => row.selected.length === 3 &&
+    bundled.every(id => row.selected.includes('com.sumafile.' + id)));
+  assert.equal(defaults.candidateSha256, plain.candidate.sha256);
+  assert.equal(defaults.full, plain.full);
+  assert.deepEqual(defaults.direct.map(row => row.wholeFile), plain.direct.map(row => row.wholeFile));
+});
+
+test('selection reports reject unknown, duplicate or incomplete plugin inputs', async t => {
+  const { sources, target } = await installer(t);
+  const plugins = path.join(target, 'plugins');
+  const misplaced = path.join(plugins, '.sumafile-setup', 'com.sumafile.git');
+  const run = () => measureInstallerSelections(sources, target);
+  await writeFile(path.join(plugins, 'unexpected.txt'), 'unowned');
+  await assert.rejects(run(), /Unknown installer component/);
+  await rm(path.join(plugins, 'unexpected.txt'));
+  await mkdir(misplaced);
+  await writeFile(path.join(misplaced, 'plugin.json'), 'duplicate');
+  await assert.rejects(run(), /Unknown installer component/);
+  await rm(misplaced, { recursive: true });
+  await rm(path.join(plugins, 'com.sumafile.git', 'plugin.json'));
+  await assert.rejects(run(), /Missing plugin manifest/);
+  await rm(path.join(plugins, 'com.sumafile.git'), { recursive: true });
+  const index = path.join(plugins, 'bundled.json');
+  const list = JSON.parse(await readFile(index, 'utf8'));
+  list.plugins = list.plugins.filter(entry => entry.id !== 'com.sumafile.git');
+  await writeFile(index, JSON.stringify(list));
+  await assert.rejects(run(), /Missing candidate plugin/);
+  await rm(index);
+  await assert.rejects(run(), /Missing installer file/);
+});
+
+test('a baseline may omit a feature only if its own component list agrees', async t => {
+  const { sources, target } = await installer(t);
+  const dir = path.join(sources[0], 'plugins', '.sumafile-setup');
+  const listPath = path.join(dir, 'bundled.json');
+  const list = JSON.parse(await readFile(listPath, 'utf8'));
+  const run = () => measureInstallerSelections(sources, target);
+  await writeFile(listPath, JSON.stringify({ plugins: [...list.plugins, list.plugins[0]] }));
+  await assert.rejects(run(), /Duplicate plugin/);
+  await writeFile(listPath, JSON.stringify(list));
+  const folder = path.join(dir, list.plugins[0].id);
+  await writeFile(path.join(folder, 'plugin.json'), 'altered');
+  await assert.rejects(run(), /Plugin manifest mismatch/);
+  await rm(folder, { recursive: true });
+  await assert.rejects(run(), /Missing plugin manifest/);
 });

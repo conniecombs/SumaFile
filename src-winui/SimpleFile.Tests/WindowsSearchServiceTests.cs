@@ -249,6 +249,8 @@ public class WindowsSearchServiceTests
         var sql = WindowsSearchService.FilenameSql("x' OR '1'='1", options);
         Assert.Contains("TOP 6", sql);
         Assert.Contains("System.FileName LIKE '%x'' OR ''1''=''1%'", sql);
+        Assert.DoesNotContain("System.Search.Contents", sql, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotMatch(@"(?i)\b(?:CONTAINS|FREETEXT)\s*\(", sql);
         Assert.Empty(await WindowsSearchService.SearchFileNamesAsync(" ", options));
     }
 }

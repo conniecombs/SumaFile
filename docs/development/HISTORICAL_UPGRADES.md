@@ -146,7 +146,9 @@ for retries.
 ## Portable queue and history handoff
 
 Use 64-bit PowerShell 7.6 or later on Windows. Run this separately for
-each trusted portable ZIP pair, 0.8.0 and 0.8.5 to 0.8.6. The script loads
+each trusted portable ZIP pair from 0.8.0, 0.8.2 and 0.8.5 to 0.8.6.
+The middle baseline expands portable coverage only. The twelve Setup
+and MSI cases above still cover 0.8.0 and 0.8.5. The script loads
 code from the archives. Verify their origin before supplying the pins.
 It extracts only Core and IPC into a fresh local directory and uses
 generated files and a private profile. Windows Sandbox is unnecessary for

@@ -20,6 +20,47 @@ const missing = version.error || version.status !== 0 || Number(version.stdout.t
   ? 'PowerShell 7 (pwsh) is not installed'
   : false;
 
+test('Windows Search requires all four distinct live results even when the runner reports success', { skip: missing }, () => {
+  const run = pwsh(['-Command', String.raw`
+    $ErrorActionPreference = 'Stop'
+    . ./scripts/lib/windows-search-evidence.ps1
+    $names = @(
+      'LiteralFilenameSearch_DoesNotReturnContentOnlyMatches'
+      'SearchIndexAsync_FileTypeFilter_OnlyReturnsMatchingExtensions'
+      'SearchIndexAsync_BatchCallback_IsInvoked'
+      'SearchIndexAsync_IndexedPath_ReturnsResults_WithCorrectMatchType'
+    )
+    $rows = foreach ($name in $names) {
+      '<UnitTestResult testName="SimpleFile.Tests.LiveWindowsSearchTests.{0}" outcome="Passed"/>' -f $name
+    }
+    $xml = '<TestRun><Results>' + ($rows -join '') + '</Results>' +
+      '<ResultSummary outcome="Completed"><Counters total="4" executed="4" passed="4" failed="0" notExecuted="0"/></ResultSummary></TestRun>'
+    Assert-WindowsSearchEvidence ([xml]$xml)
+    $rejected = 0
+    foreach ($bad in @(
+      $xml.Replace($rows[0], '')
+      $xml.Replace($rows[0], $rows[1])
+      $xml.Replace($names[1], 'UnrelatedTest')
+      $xml.Replace('Passed', 'NotExecuted')
+      $xml.Replace('passed="4"', 'passed="3"')
+      $xml.Replace('executed="4"', 'executed="3"')
+      $xml.Replace('failed="0"', 'failed="1"')
+      $xml.Replace('notExecuted="0"', 'notExecuted="1"')
+      $xml.Replace('Completed', 'Aborted')
+    )) {
+      try { Assert-WindowsSearchEvidence ([xml]$bad) } catch {
+        if ($_.Exception.Message -notlike 'Expected *') { throw }
+        $rejected++
+        continue
+      }
+      throw "Accepted invalid search report $bad"
+    }
+    Write-Output $rejected
+  `]);
+  assert.equal(run.status, 0, run.stderr);
+  assert.equal(run.stdout.trim(), '9');
+});
+
 // Each process supplies only the native query result. An invalid package path
 // ensures a missing preflight fails the test without starting a build.
 for (const [scenario, ok, elevated, size, message] of [

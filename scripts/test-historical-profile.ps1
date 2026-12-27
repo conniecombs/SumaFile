@@ -52,7 +52,7 @@ if (!$IsWindows -or ![Environment]::Is64BitProcess) { throw 'Use 64-bit PowerShe
 Assert-HistoricalDirectory $WorkRoot
 $run = Join-Path $WorkRoot ('profile-' + [guid]::NewGuid().ToString('N'))
 New-Item -ItemType Directory -Path $run, "$run\data", "$run\tmp" | Out-Null
-$previous = Export-ProfileLibraries $PreviousZip $PreviousSha256 "$run\previous" @('0.8.0','0.8.5')
+$previous = Export-ProfileLibraries $PreviousZip $PreviousSha256 "$run\previous" @('0.8.0','0.8.2','0.8.5')
 $candidate = Export-ProfileLibraries $CandidateZip $CandidateSha256 "$run\candidate" @('0.8.6')
 $plan = [ordered]@{ Previous = $previous; Candidate = $candidate }
 $plan | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath "$run\plan.json"
