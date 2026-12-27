@@ -19,8 +19,9 @@ This checklist records evidence for review. Publishing follows the
   Keep the verified source packages and per-file inventories. Distinguish
   updater signatures from Windows publisher signatures. Exclude secrets.
 - [Verify both pinned plugin archives](README.md#verify-plugin-archives-offline)
-  and their stages, including Debug test tools. Record the archive hashes and
-  keep the generated receipts. If only unpacked files are available, record
+  and their stages, including Debug test tools. After packaging, run
+  `npm run --silent check:plugin-archives -- --payload dist/winui/payload`.
+  Save the JSON report and both receipts. If only unpacked files are available, record
   compatibility tests separately and mark archive verification **BLOCKED**.
 - Record the install owner, canonical root, profile identity, data schema
   and pending transfer IDs. Use generated files and disposable profiles.

@@ -1,12 +1,12 @@
 #requires -Version 5.1
 # Tests scripts/lib/plugin-staging.ps1's bundled.json writer and checker with two fake plugins in a temp root:
 # the list is valid JSON without a BOM for more than one plugin, and the checker reports a stale hash and a
-# missing id. Then the app-owned plugin items of an install folder (Case 8, which stages the real Debug bundled
-# plugins, so run scripts/build-plugins.ps1 first), the pre-release plugin locations (Case 9), the installer smokes'
-# helpers (Case 10), the Git plugin's staging table (Case 11) and optional marketplace packages (Case 12).
+# missing id. Cases 8, 11 and 13 use the selected configuration's existing plugins and marketplace folders.
+# Prepare them first with scripts/build-plugins.ps1 -Configuration Debug or Release. These checks exercise
+# installer staging on disposable copies. They do not verify the original plugin archive.
 # Prints "Plugin staging tests passed." or throws.
 [CmdletBinding()]
-param()
+param([ValidateSet('Debug', 'Release')][string]$Configuration = 'Debug')
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version 3.0
 . (Join-Path $PSScriptRoot 'lib\plugin-staging.ps1')
@@ -60,7 +60,7 @@ try {
     Assert-Throws { Assert-BundledPluginList -Root $tmp -PluginIds @('com.example.one', 'com.example.two', 'com.example.three') } `
         'does not list com.example.three' 'Case 5'
 
-    # 6. A one-plugin list (today's real staging) passes, and the count check still sees the extra entry.
+    # 6. A one-plugin list passes, and the count check still sees the extra entry.
     Assert-Throws { Assert-BundledPluginList -Root $tmp -PluginIds @('com.example.one') } 'lists 2 plugins; expected 1.' 'Case 6'
     Write-BundledPluginList -Root $tmp -PluginIds @('com.example.one')
     Assert-BundledPluginList -Root $tmp -PluginIds @('com.example.one')
@@ -70,6 +70,8 @@ try {
 
 # 7. Both configurations must use the verified imported set. Include tools and licenses.
 $repo = Get-PluginStagingRepoRoot
+$stage = Join-Path $repo "target\plugin-stage\$Configuration"
+$plugins = Join-Path $stage 'plugins'
 $bundledIds = @($script:BundledPluginIds)
 if (($bundledIds -join ',') -cne 'com.sumafile.sevenzip,com.sumafile.remote,com.sumafile.git') { throw 'Case 7: bundled IDs changed.' }
 foreach ($config in 'Debug','Release') {
@@ -91,9 +93,9 @@ $install = Join-Path ([System.IO.Path]::GetTempPath()) ('sumafile-app-owned-test
 try {
     $utf8 = New-Object System.Text.UTF8Encoding $false
     $installPlugins = Join-Path $install 'plugins'
-    Copy-Item -LiteralPath (Join-Path $repo 'target\plugin-stage\Debug\plugins') -Destination $installPlugins -Recurse
+    Copy-Item -LiteralPath $plugins -Destination $installPlugins -Recurse
     Assert-BundledPlugins -Root $installPlugins
-    Assert-BundledPluginsFresh -Root $installPlugins
+    Assert-BundledPluginsFresh -Root $installPlugins -Configuration $Configuration
     $clean = @(Get-AppOwnedPluginItems -InstallDir $install)
     if ($clean.Count -ne 0) { throw "Case 8: a clean staged install folder lists app-owned items: [$($clean -join ', ')]." }
 
@@ -249,13 +251,14 @@ try {
 # 11. The freshness test must detect a modified UI and a modified bundled tool.
 $probe = Join-Path ([IO.Path]::GetTempPath()) ('plugin-fresh-' + [guid]::NewGuid().ToString('N'))
 try {
-    Copy-Item -LiteralPath (Join-Path $repo 'target\plugin-stage\Debug\plugins') -Destination $probe -Recurse
+    Copy-Item -LiteralPath $plugins -Destination $probe -Recurse
     foreach ($item in 'com.sumafile.git\SumaFile.Git.dll','com.sumafile.sevenzip\7za.exe') {
         [IO.File]::AppendAllText((Join-Path $probe $item), 'changed')
-        Assert-Throws { Assert-BundledPluginsFresh -Root $probe } 'is stale' 'Case 11'
-        Copy-Item -LiteralPath (Join-Path $repo "target\plugin-stage\Debug\plugins\$item") -Destination (Join-Path $probe $item) -Force
+        $id = Split-Path -Parent $item
+        Assert-Throws { Assert-BundledPluginsFresh -Root $probe -Configuration $Configuration } "Bundled plugin $id in $probe is stale" 'Case 11'
+        Copy-Item -LiteralPath (Join-Path $plugins $item) -Destination (Join-Path $probe $item) -Force
+        Assert-BundledPluginsFresh -Root $probe -Configuration $Configuration
     }
-    Assert-BundledPluginsFresh -Root $probe
 } finally {
     if (Test-Path -LiteralPath $probe) { Remove-Item -LiteralPath $probe -Recurse -Force }
 }
@@ -290,6 +293,31 @@ try {
         [System.IO.File]::Delete((Join-Path $catalog "SumaFile.$short.sfplugin"))
     }
     [System.IO.Directory]::Delete($catalog)
+}
+
+# 13. Installer staging must preserve all three files from each actual marketplace package.
+$setup = Join-Path ([IO.Path]::GetTempPath()) ('sumafile-setup-test-' + [guid]::NewGuid().ToString('N'))
+try {
+    $marketplace = Join-Path $stage 'marketplace'
+    New-SetupPluginStage -Marketplace $marketplace -Destination $setup
+    $optionalIds = foreach ($short in $optional) {
+        $id = "com.sumafile.$($short.ToLowerInvariant())"
+        $package = [IO.Compression.ZipFile]::OpenRead((Join-Path $marketplace "SumaFile.$short.sfplugin"))
+        try {
+            foreach ($entry in $package.Entries) {
+                $stream = $entry.Open()
+                $sha = [Security.Cryptography.SHA256]::Create()
+                try { $hash = [BitConverter]::ToString($sha.ComputeHash($stream)).Replace('-', '') }
+                finally { $sha.Dispose(); $stream.Dispose() }
+                $path = Join-Path (Join-Path $setup $id) $entry.Name
+                if ((Get-PluginStagingSha256 $path) -ne $hash) { throw "Case 13: staged bytes differ at $path." }
+            }
+        } finally { $package.Dispose() }
+        $id
+    }
+    Assert-BundledPluginList -Root $setup -PluginIds $optionalIds
+} finally {
+    if (Test-Path -LiteralPath $setup) { Remove-Item -LiteralPath $setup -Recurse -Force }
 }
 
 Write-Host 'Plugin staging tests passed.'

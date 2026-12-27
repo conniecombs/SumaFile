@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import {
   cpSync, existsSync, linkSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync,
@@ -9,7 +10,7 @@ import test from 'node:test';
 import {
   acquireArchive, archivePin, archiveUrl, compareStage, localDirectory, metadataHash, offlineArchive, verifyMetadata,
 } from '../lib/plugin-archives.mjs';
-import { pin } from '../lib/plugin-inputs.mjs';
+import { buildEnvironment, pin, root } from '../lib/plugin-inputs.mjs';
 import { archiveEntries } from '../lib/plugin-set.mjs';
 import { validateOptions } from '../prepare-plugins.mjs';
 
@@ -22,6 +23,33 @@ function workspace(t) {
   t.after(() => rmSync(work, { recursive: true, force: true }));
   return { work, cache: join(work, 'cache') };
 }
+
+test('offline release preflight blocks missing ZIPs before cleaning, even with -SkipChecks',
+  { skip: process.platform !== 'win32' }, t => {
+    const { work } = workspace(t);
+    for (const path of [
+      'plugins.lock.json', 'src-winui/Directory.Build.props', 'scripts/build-winui-release.ps1',
+      'scripts/check-plugin-archives.mjs', 'scripts/prepare-plugins.mjs', 'scripts/lib/plugin-archives.mjs',
+      'scripts/lib/plugin-inputs.mjs', 'scripts/lib/plugin-set.mjs', 'scripts/lib/smoke-common.ps1',
+      'scripts/lib/plugin-staging.ps1', 'scripts/lib/payload-ownership.ps1', 'scripts/lib/wix-msi.ps1',
+      'crates/simplefile-core/Cargo.toml', 'crates/simplefile-ipc/Cargo.toml', 'crates/simplefile-service/Cargo.toml',
+    ]) cpSync(join(root, path), join(work, path));
+    const previous = join(work, 'dist/winui/candidate');
+    mkdirSync(join(work, 'dist/winui'), { recursive: true });
+    writeFileSync(previous, 'existing build');
+    const result = spawnSync('powershell.exe', [
+      '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File',
+      'scripts/build-winui-release.ps1', '-OfflinePlugins', '-SkipChecks', '-Clean',
+    ], {
+      cwd: work, encoding: 'utf8', windowsHide: true,
+      env: { ...buildEnvironment(), GIT_ALLOW_PROTOCOL: 'file', CARGO_NET_OFFLINE: 'true' },
+    });
+    assert.equal(result.status, 1, result.stderr);
+    for (const config of ['Debug', 'Release']) assert(result.stdout.includes('Missing pinned ' + config), result.stdout);
+    assert.doesNotMatch(result.stdout, /Cleaning|Build simplefile-service/u);
+    assert.equal(readFileSync(previous, 'utf8'), 'existing build');
+    assert(!existsSync(join(work, 'target')));
+  });
 
 test('only canonical, versioned GitHub assets with two complete SHA-256 pins', () => {
   for (const configuration of ['Debug', 'Release']) {

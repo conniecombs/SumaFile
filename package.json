@@ -36,6 +36,7 @@
     "build:plugins": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/build-plugins.ps1",
     "plugins:review": "node scripts/review-plugin-set.mjs",
     "plugins:verify": "node scripts/prepare-plugins.mjs --verify target/plugin-stage/Debug",
+    "check:plugin-archives": "node scripts/check-plugin-archives.mjs",
     "build:winui": "npm run build:plugins && dotnet build src-winui/SimpleFile.sln -c Debug",
     "build:winui:release": "npm run release:build",
     "check:winui": "node scripts/prepare-plugins.mjs --checkout-only && npm run check:window-architecture && dotnet test src-winui/SimpleFile.Tests/SimpleFile.Tests.csproj -c Debug --nologo",

@@ -693,7 +693,8 @@ Run these from the repository root.
 | `npm run build:plugins` | Verify and stage the Debug ZIP. Add `-- -Test` to test and compare the pinned sources. |
 | `npm run build:plugins -- -Configuration Release` | Verify and stage the Release ZIP |
 | `npm run build:plugins -- -Source ..\sumafile-plugins` | Build Debug from pinned Git sources locally. Add `-SdkSource .` to supply the SDK commit from this checkout. |
-| `npm run plugins:verify` | Check the imported Debug files against the recorded build and source pins |
+| `npm run plugins:verify` | Check Debug shipping files against the stage receipt |
+| `npm run check:plugin-archives` | [Verify both pinned ZIPs and existing stages offline](development/README.md#verify-plugin-archives-offline). Add `-- --payload dist/winui/payload` to compare the Release plugin files. |
 | `npm run plugins:review -- <version> <commit> [release-directory]` | Validate both candidate ZIPs, cache them and print [proposed lockfile JSON](development/PLUGIN_REPOSITORY_PLAN.md#review-a-plugin-set) |
 | `npm run build:winui` | Stage the pinned plugins and build the WinUI solution in Debug |
 | `npm run generate:ipc-bindings` | Regenerate the Rust and C# IPC bindings from `ipc/schema` |

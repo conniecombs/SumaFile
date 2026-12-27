@@ -61,6 +61,7 @@ const requiredFiles = [
   'plugins.lock.json',
   'scripts/build-plugins.ps1',
   'scripts/prepare-plugins.mjs',
+  'scripts/check-plugin-archives.mjs',
   'scripts/expand-plugin-archive.ps1',
   'scripts/review-plugin-set.mjs',
   'scripts/lib/plugin-archives.mjs',
@@ -287,6 +288,7 @@ const npmSnippets = [
   '"release:build"',
   '"dev:winui"',
   '"build:plugins"',
+  '"check:plugin-archives": "node scripts/check-plugin-archives.mjs"',
 ];
 
 for (const snippet of npmSnippets) {

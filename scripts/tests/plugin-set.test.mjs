@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import fs, {
   appendFileSync, cpSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync,
@@ -124,32 +124,96 @@ function syntheticArchive(host, configuration) {
     } finally { $zip.Dispose() }`],
   { cwd: source, env: { ...buildEnvironment(), SF_ZIP: archive, SF_ENTRIES: JSON.stringify(entries) } });
   const entry = { url, sha256: sha256(archive), metadataSha256: metadataHash({ index, inventory }) };
+  const lock = join(host, 'plugins.lock.json');
+  const archives = fs.existsSync(lock) ? data(lock).archives : { version: '1.0.0' };
   write(host, 'plugins.lock.json', JSON.stringify({
     repository: 'https://github.com/conniecombs/sumafile-plugins.git', commit: sourceCommit, sdkCommit,
     versions: Object.fromEntries(index.plugins.map(p => [p.id, p.version])),
-    archives: { version: '1.0.0', [configuration]: entry },
+    archives: { ...archives, [configuration]: entry },
   }));
   return { archive, entry, index };
 }
 
+function offlineHost() {
+  const host = mkdtempSync(join(root, 'host-'));
+  for (const file of ['prepare-plugins.mjs', 'check-plugin-archives.mjs', 'expand-plugin-archive.ps1',
+    'lib/plugin-archives.mjs', 'lib/plugin-inputs.mjs', 'lib/plugin-set.mjs']) {
+    write(host, 'scripts/' + file, readFileSync(join(dirname(cli), '..', file)));
+  }
+  write(host, 'offline.mjs', 'globalThis.fetch = () => { throw Error("Unexpected network request") };');
+  const options = {
+    cwd: host, encoding: 'utf8', stdio: 'pipe', windowsHide: true,
+    env: { ...buildEnvironment(), GIT_ALLOW_PROTOCOL: 'file', GIT_NO_LAZY_FETCH: '1' },
+  };
+  const prepare = (configuration, ...args) => execFileSync(process.execPath, [
+    '--import', './offline.mjs', 'scripts/prepare-plugins.mjs', '--configuration', configuration,
+    '--archive-dir', 'archives', '--stage-root', 'stages', ...args,
+  ], options);
+  const check = (...args) => spawnSync(process.execPath, [
+    '--import', './offline.mjs', 'scripts/check-plugin-archives.mjs', '--archive-dir', 'archives', ...args,
+  ], options);
+  return { host, prepare, check };
+}
+
+test('offline qualification checks both pins and the shipped payload without trusting or changing either stage',
+  { skip: process.platform !== 'win32' }, () => {
+    const { host, prepare, check } = offlineHost();
+    const debug = syntheticArchive(host, 'Debug');
+    const release = syntheticArchive(host, 'Release');
+    function report(status, ...args) {
+      const result = check(...args);
+      assert.equal(result.status, status === 'PASS' ? 0 : 1, result.stderr + result.stdout);
+      const evidence = JSON.parse(result.stdout);
+      assert.equal(evidence.status, status);
+      assert.deepEqual(evidence.results.map(row => row.configuration), ['Debug', 'Release']);
+      return evidence.results;
+    }
+    const zipOnly = report('PASS', '--archives-only');
+    assert.deepEqual(zipOnly.map(row => row.archiveSha256), [debug.entry.sha256, release.entry.sha256]);
+    assert(zipOnly.every(row => !row.stageVerified && !row.payloadVerified));
+    assert(!fs.existsSync(join(host, 'target')));
+    for (const args of [['--archives-only', '--payload', 'out'], ['--archives-only', '--stage-root', 'stages'],
+      ['--configuration', 'Debug'], ['--source', '.'], ['--payload', ' ']]) {
+      assert.equal(check(...args).status, 1);
+    }
+
+    const args = ['--stage-root', 'stages', '--payload', 'out'];
+    prepare('Release');
+    const stage = join(host, 'stages', 'Release');
+    for (const folder of ['plugins', 'marketplace']) cpSync(join(stage, folder), join(host, 'out', folder), { recursive: true });
+    assert.deepEqual(report('BLOCKED', ...args).map(row => row.status), ['BLOCKED', 'PASS']);
+    prepare('Debug');
+    const results = report('PASS', ...args);
+    assert(results.every(row => row.plugins === 6 && row.stageVerified));
+    assert.deepEqual(results.map(row => row.payloadVerified), [false, true]);
+
+    const tool = join(host, 'stages/Debug/test-tools/template/Example.Plugin.dll');
+    writeFileSync(tool, 'tampered');
+    const backend = join(host, 'out', git, 'sumafile-git-backend.exe');
+    appendFileSync(backend, 'drift');
+    const [badTool, badPayload] = report('FAIL', ...args);
+    assert.match(badTool.reason, /Unexpected staged file/u);
+    assert.match(badPayload.reason, /Published plugin files differ/u);
+    assert.equal(readFileSync(tool, 'utf8'), 'tampered');
+    assert.notEqual(sha256(backend), sha256(join(stage, git, 'sumafile-git-backend.exe')));
+
+    rmSync(debug.archive);
+    const missingStage = report('FAIL', '--stage-root', 'absent', '--payload', 'out');
+    assert.match(missingStage[1].reason, /Published plugin files differ/u);
+    appendFileSync(release.archive, 'drift');
+    assert.deepEqual(report('FAIL', ...args).map(row => row.status), ['BLOCKED', 'FAIL']);
+    rmSync(release.archive);
+    assert.deepEqual(report('BLOCKED', ...args).map(row => row.status), ['BLOCKED', 'BLOCKED']);
+    assert(!fs.existsSync(join(host, 'target')));
+  });
+
 for (const configuration of ['Debug', 'Release']) {
   test('offline CLI imports and verifies an isolated ' + configuration + ' archive without repairing drift',
     { skip: process.platform !== 'win32' }, () => {
-      const host = mkdtempSync(join(root, 'host-'));
-      for (const file of ['prepare-plugins.mjs', 'expand-plugin-archive.ps1', 'lib/plugin-archives.mjs',
-        'lib/plugin-inputs.mjs', 'lib/plugin-set.mjs']) {
-        write(host, 'scripts/' + file, readFileSync(join(dirname(cli), '..', file)));
-      }
-      write(host, 'offline.mjs', 'globalThis.fetch = () => { throw Error("Unexpected network request") };');
+      const { host, prepare } = offlineHost();
       const { archive, entry, index } = syntheticArchive(host, configuration);
       const stage = join(host, 'stages', configuration);
-      const run = (...args) => execFileSync(process.execPath, [
-        '--import', './offline.mjs', 'scripts/prepare-plugins.mjs', '--configuration', configuration,
-        '--archive-dir', 'archives', '--stage-root', 'stages', ...args,
-      ], {
-        cwd: host, encoding: 'utf8', stdio: 'pipe', windowsHide: true,
-        env: { ...buildEnvironment(), GIT_ALLOW_PROTOCOL: 'file', GIT_NO_LAZY_FETCH: '1' },
-      });
+      const run = (...args) => prepare(configuration, ...args);
       assert.match(run('--offline'), /Verified 6 plugins/u);
       const receipt = join(stage, 'receipt.json');
       assert.deepEqual(data(receipt).index, index);

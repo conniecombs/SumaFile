@@ -6,7 +6,7 @@ import { join, resolve } from 'node:path';
 import { parseArgs } from 'node:util';
 import { buildEnvironment, checkoutPlugins, readJson, root } from './lib/plugin-inputs.mjs';
 import {
-  acquireArchive, archivePin, compareStage, expandArchive, localDirectory, offlineArchive, readBuild, verifyMetadata,
+  acquireArchive, archivePin, expandArchive, localDirectory, offlineArchive, readBuild, verifyMetadata, verifyOfflineArchive,
 } from './lib/plugin-archives.mjs';
 import { compareSets, importSet, verifyPayload } from './lib/plugin-set.mjs';
 
@@ -72,10 +72,15 @@ async function prepare() {
     console.log(checkoutPlugins(options.source, options['sdk-source']));
     return;
   }
+  const stageRoot = options['stage-root'] ?? join(target, 'plugin-stage');
+  if (options['verify-stage']) {
+    const result = await verifyOfflineArchive(configuration, { archiveDir: options['archive-dir'], stageRoot });
+    console.log('Verified', result.plugins, 'plugins at', result.sourceCommit, 'in', join(stageRoot, configuration));
+    return;
+  }
   // Resolve a pinned archive before creating any workspace. Offline checks
   // never create a repository cache or need a plugin or SDK checkout.
   const local = offline(options) ? await offlineArchive(configuration, options['archive-dir']) : undefined;
-  const stageRoot = options['stage-root'] ?? join(target, 'plugin-stage');
   const stage = join(local ? localDirectory(stageRoot) : stageRoot, configuration);
   if (!local) mkdirSync(target, { recursive: true });
   const work = mkdtempSync(join(local ? localDirectory(tmpdir()) : target, 'prepare-'));
@@ -95,9 +100,7 @@ async function prepare() {
         console.log('Recompiled plugin differences:', comparison.differences);
       }
     }
-    const destination = options['verify-stage'] ? join(work, 'expected') : stage;
-    const index = importSet(build.source, destination, configuration, build.digest, build);
-    if (options['verify-stage']) await compareStage(destination, stage);
+    const index = importSet(build.source, stage, configuration, build.digest, build);
     console.log('Verified', index.plugins.length, 'plugins at', index.sourceCommit, 'in', stage);
   } finally {
     rmSync(work, { recursive: true, force: true, maxRetries: 3 });

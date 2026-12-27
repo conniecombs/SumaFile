@@ -3,12 +3,13 @@ import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import {
-  copyFileSync, createReadStream, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, renameSync,
+  copyFileSync, createReadStream, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync,
 } from 'node:fs';
 import { open } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
 import { dirname, join, parse, resolve } from 'node:path';
 import { buildEnvironment, checkPin, pin, readJson, root } from './plugin-inputs.mjs';
-import { archiveEntries, verifySet } from './plugin-set.mjs';
+import { archiveEntries, importSet, verifyPayload, verifySet } from './plugin-set.mjs';
 
 const maximum = 512 * 1024 * 1024;
 const sha256 = text => createHash('sha256').update(text).digest('hex');
@@ -61,6 +62,8 @@ export function localDirectory(path) {
   return full;
 }
 
+export class MissingPluginInput extends Error {}
+
 export async function offlineArchive(configuration, directory = join(root, 'target', 'plugin-archives'), lock = pin) {
   const { url, sha256 } = archivePin(configuration, lock);
   const folder = localDirectory(directory);
@@ -73,8 +76,42 @@ export async function offlineArchive(configuration, directory = join(root, 'targ
     assert.equal(await hashFile(source), sha256, 'Offline plugin SHA-256 mismatch: ' + source);
     file ??= source;
   }
-  assert(file, 'Missing pinned ' + configuration + ' archive in ' + folder + ': ' + names.join(' or '));
+  if (!file) {
+    throw new MissingPluginInput('Missing pinned ' + configuration + ' archive in ' + folder + ': ' + names.join(' or '));
+  }
   return { file, sha256 };
+}
+
+// Only the temporary reference can be written. Neither a local receipt nor
+// the contents of a previously staged directory can stand in for a ZIP.
+export async function verifyOfflineArchive(configuration, { archiveDir, stageRoot, payload }) {
+  const archive = await offlineArchive(configuration, archiveDir);
+  const work = mkdtempSync(join(localDirectory(tmpdir()), 'verify-plugins-'));
+  try {
+    const build = expandArchive(work, configuration, archive);
+    verifyMetadata(build, configuration);
+    const reference = join(work, 'expected');
+    const index = importSet(build.source, reference, configuration, build.digest, build);
+    // Missing evidence must not mask a mismatch in another available input.
+    const missing = [];
+    function available(path) {
+      const dir = localDirectory(path);
+      if (existsSync(dir)) return dir;
+      missing.push(dir);
+    }
+    const stage = stageRoot === undefined ? undefined : available(join(stageRoot, configuration));
+    if (stage) await compareStage(reference, stage);
+    const published = payload === undefined ? undefined : available(payload);
+    if (published) verifyPayload(published, configuration, index);
+    if (missing.length) throw new MissingPluginInput('Missing plugin directories: ' + missing.join(', '));
+    return {
+      archiveSha256: archive.sha256, metadataSha256: metadataHash(build),
+      sourceCommit: index.sourceCommit, sdkCommit: index.sdkCommit, plugins: index.plugins.length,
+      stageVerified: stageRoot !== undefined, payloadVerified: payload !== undefined,
+    };
+  } finally {
+    rmSync(work, { recursive: true, force: true, maxRetries: 3 });
+  }
 }
 
 // Compare against a fresh import from the reviewed ZIP, including the receipt,

@@ -7,7 +7,8 @@ param(
     [switch]$RequireInstaller,
     [switch]$RequireUpdaterSignature,
     [switch]$Clean,
-    [ValidateSet("Release")][string]$Configuration = "Release"
+    [ValidateSet("Release")][string]$Configuration = "Release",
+    [switch]$OfflinePlugins
 )
 
 Set-StrictMode -Version 3.0
@@ -348,6 +349,14 @@ if ($RequireUpdaterSignature) {
     }
 }
 
+# Require both reviewed ZIPs before -Clean can remove a previous candidate.
+# Recheck the bytes at each import, even if the cache changes after preflight.
+$pluginArgs = @()
+if ($OfflinePlugins) {
+    Invoke-Native node @("scripts/check-plugin-archives.mjs", "--archives-only")
+    $pluginArgs = @("--offline")
+}
+
 if ($Clean -and (Test-Path -LiteralPath $distRoot)) {
     Write-Step "Cleaning $distRoot"
     Remove-PathWithRetry -Path $distRoot -Recurse -Context "WinUI dist directory"
@@ -365,26 +374,38 @@ $serviceExe = Build-ServiceExecutable
 if (-not $SkipChecks) {
     # check:winui runs the C# tests, whose fixtures the test project copies after its build: the Hello plugin
     # (build-fixture-plugin.ps1), the SFTP test server and staged plugins with their bundled.json
-    # (build-plugins.ps1, Debug). The CI winui job runs the same two scripts before check:winui.
+    # (the Debug plugin archive). CI prepares these same inputs before check:winui.
     Invoke-Native powershell @("-NoProfile", "-ExecutionPolicy", "Bypass", "-File", "scripts\build-fixture-plugin.ps1")
-    Invoke-Native powershell @("-NoProfile", "-ExecutionPolicy", "Bypass", "-File", "scripts\build-plugins.ps1", "-Configuration", "Debug")
+    Invoke-Native node (@("scripts/prepare-plugins.mjs", "--configuration", "Debug") + $pluginArgs)
     # Test the exact executable that goes into the payload. In particular,
     # ignore a newer timestamp on a stale Debug service or a local override.
     $previousServicePath = $env:SIMPLEFILE_SERVICE_PATH
+    $previousProtocol = $env:GIT_ALLOW_PROTOCOL
+    $previousLazyFetch = $env:GIT_NO_LAZY_FETCH
     try {
+        if ($OfflinePlugins) {
+            # check:winui also needs the pinned source checkout. Allow local
+            # Git objects only, including for the SDK and partial clones.
+            $env:GIT_ALLOW_PROTOCOL = "file"
+            $env:GIT_NO_LAZY_FETCH = "1"
+        }
         $env:SIMPLEFILE_SERVICE_PATH = $serviceExe
         Write-Step "Run WinUI tests against $serviceExe"
         Invoke-Native npm @("run", "check:winui")
     }
     finally {
         $env:SIMPLEFILE_SERVICE_PATH = $previousServicePath
+        if ($OfflinePlugins) {
+            $env:GIT_ALLOW_PROTOCOL = $previousProtocol
+            $env:GIT_NO_LAZY_FETCH = $previousLazyFetch
+        }
     }
 }
 
 Invoke-Native cargo @("build", "-p", "sumafile-media", "--bin", "sumafile-media", "--locked", "--release")
 Invoke-Native cargo @("build", "-p", "sumafile-video", "--bin", "sumafile-video", "--locked", "--release")
 Write-Step "Import pinned Release plugins and offline marketplace"
-Invoke-Native node @("scripts/prepare-plugins.mjs", "--configuration", "Release")
+Invoke-Native node (@("scripts/prepare-plugins.mjs", "--configuration", "Release") + $pluginArgs)
 
 Write-Step "Publish WinUI unpackaged host"
 Invoke-Native dotnet @(

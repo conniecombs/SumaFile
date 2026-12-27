@@ -24,7 +24,7 @@ checking its SHA-256 even when cached in `target/plugin-archives/<sha256>.zip`.
 If the archive is unavailable or invalid, the build stops. The three bundled
 plugins and three offline marketplace packages go to `target/plugin-stage/Debug`.
 
-- `npm run plugins:verify` checks the staged Debug files.
+- `npm run plugins:verify` checks Debug shipping files against the stage receipt.
 - `npm run build:plugins -- -Configuration Release` imports the separate Release ZIP.
 - `npm run build:plugins -- -Test` also tests and compares the pinned Debug source
   build with the archive. It needs the pinned plugin and SDK commits.
@@ -33,30 +33,47 @@ plugins and three offline marketplace packages go to `target/plugin-stage/Debug`
 
 Use a local directory containing the ZIPs from the [backup](PLUGIN_REPOSITORY_PLAN.md#source-backups-and-offline-builds).
 Each file can use its published name from `plugins.lock.json` or `<sha256>.zip`.
-If both names exist, both must match. The following checks use a separate stage
-and leave the normal build directories alone.
+If both names exist, both must match. Keep the ZIPs through package verification.
+
+Run `npm run --silent check:plugin-archives` to compare both existing stages
+in `target/plugin-stage` with fresh imports from `target/plugin-archives`.
+The check leaves both directories unchanged. It includes receipts, approvals,
+marketplace packages and Debug test tools. Add `-- --payload dist/winui/payload`
+to verify the shipping plugin files against the Release ZIP. The JSON report
+lists each configuration separately. Missing inputs give **BLOCKED** and a
+mismatch gives **FAIL**. Either result exits with a nonzero status.
+
+For a backup without stages, check the archives first. Then import them into
+a new scratch directory and check the staged files.
 
 ```powershell
 $archives = 'D:\Backups\SumaFile\archives'
-$stage = Join-Path $env:TEMP 'sumafile-plugin-check'
+npm run --silent check:plugin-archives -- --archives-only --archive-dir $archives
+if ($LASTEXITCODE) { throw 'Plugin archives unavailable or invalid' }
+$stage = Join-Path $env:TEMP ("sumafile-plugin-check-" + [guid]::NewGuid())
 foreach ($config in 'Debug', 'Release') {
-    $inputs = @('--configuration', $config, '--archive-dir', $archives, '--stage-root', $stage)
-    node scripts/prepare-plugins.mjs @inputs
+    node scripts/prepare-plugins.mjs --configuration $config --archive-dir $archives --stage-root $stage
     if ($LASTEXITCODE) { throw "Failed to import $config" }
-    node scripts/prepare-plugins.mjs @inputs --verify-stage
-    if ($LASTEXITCODE) { throw "Failed to verify $config" }
 }
+npm run --silent check:plugin-archives -- --archive-dir $archives --stage-root $stage
+if ($LASTEXITCODE) { throw 'Plugin stage verification failed' }
 ```
 
-`--archive-dir` and `--verify-stage` each imply `--offline`. With no archive
-directory, `--offline` reads `target/plugin-archives`. With no stage root, the
-destination is `target/plugin-stage/<configuration>`. Preparation replaces a
-valid prior stage. To check an existing stage **without repairing it**, run
-only the second command. It compares every file with a fresh temporary import,
-including the receipt, bundled approvals and Debug test tools. Missing or
-changed inputs fail without downloading files or checking out source. These
-options apply only to this command. Source tests still require the pinned Git
-objects and the release pipeline still requires the reviewed ZIPs.
+Preparation can replace a previous stage. To inspect existing evidence,
+run only the final check with the existing paths. For one configuration,
+use `node scripts/prepare-plugins.mjs --configuration Release --verify-stage`.
+Both `--archive-dir` and `--verify-stage` imply `--offline`.
+
+For a build with local plugins, put both ZIPs in `target/plugin-archives`
+and run `npm run release:build -- -OfflinePlugins`. This checks both ZIPs
+before `-Clean`, even with `-SkipChecks`, and disables plugin downloads during
+import. Full WinUI tests still need the pinned plugin and SDK Git objects.
+Configure offline Cargo, npm and NuGet sources separately. Without the
+switch, a normal build can download missing inputs.
+
+Run `scripts/test-plugin-staging.ps1 -Configuration Release` to exercise
+installer extraction and approval hashes against the Release stage. The
+default configuration is Debug.
 
 For compatibility testing when only unpacked files are available, run
 `node scripts/inspect-plugin-payload.mjs <folder>` on a clean copy of the
