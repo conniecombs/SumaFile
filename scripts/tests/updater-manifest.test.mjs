@@ -5,6 +5,8 @@ import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'no
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import test from 'node:test';
+import { checkUpdaterFiles } from '../check-winui-updater.mjs';
+import { parseVersion } from '../lib/release-version.mjs';
 
 const writer = resolve(import.meta.dirname, '../write-latest-winui.mjs');
 const version = '3.0.0';
@@ -28,7 +30,7 @@ function write(t, overrides, publicKey = key, content = bytes, fixture = setup) 
   const result = spawnSync(process.execPath, [writer, ...args], { env, encoding: 'utf8' });
   assert.ifError(result.error);
   const file = join(out, 'latest-winui.json');
-  return { ...result, manifest: existsSync(file) ? JSON.parse(readFileSync(file, 'utf8')) : null };
+  return { ...result, out, manifest: existsSync(file) ? JSON.parse(readFileSync(file, 'utf8')) : null };
 }
 
 test('the public beta feed identifies itself and keeps the numeric package version', t => {
@@ -51,6 +53,10 @@ test('signed release candidates refer to their own tag and leave the Public Beta
     assert.equal(result.manifest.notes.includes('Public Beta'), beta);
     assert.equal(result.manifest.platforms['windows-x86_64'].url,
       `https://github.com/conniecombs/SumaFile/releases/${path}/${name}`);
+    writeFileSync(join(result.out, name + '.sig'), signature + '\n');
+    const checked = checkUpdaterFiles(result.out, parseVersion(label), { key, requireSignature: true });
+    assert.equal(checked.installReady, true);
+    assert.equal(checked.publicKeySha256, createHash('sha256').update(Buffer.from(key, 'base64')).digest('hex'));
   }
 });
 
@@ -109,4 +115,57 @@ test('a missing key or a changed installer fails a signed release', t => {
     assert.equal(result.status, 1);
     assert.equal(result.manifest, null);
   }
+});
+
+test('an unsigned local package cannot pass the signed gate or reuse a signature', t => {
+  const { out } = write(t, { sha256, size: bytes.length });
+  const release = parseVersion(version);
+  assert.equal(checkUpdaterFiles(out, release).installReady, false);
+  assert.throws(() => checkUpdaterFiles(out, release, { key, requireSignature: true }), /signed setup/);
+  writeFileSync(join(out, setup + '.sig'), signature);
+  assert.throws(() => checkUpdaterFiles(out, release), /stale/);
+});
+
+test('package verification binds the detached signature to the exact setup and public key', t => {
+  const { out, manifest } = write(t, signed);
+  const check = () => checkUpdaterFiles(out, parseVersion(version), { key, requireSignature: true });
+  const sidecar = join(out, setup + '.sig');
+  assert.throws(check, /detached/);
+  const unrelated = sign(null, Buffer.from('older installer'), privateKey).toString('base64');
+  writeFileSync(sidecar, unrelated);
+  assert.throws(check, /detached/);
+  writeFileSync(sidecar, signature + '\r\n');
+  assert.throws(() => checkUpdaterFiles(out, parseVersion(version)), /PUBLIC_KEY/);
+  assert.equal(check().sha256, sha256);
+  writeFileSync(join(out, setup), Buffer.alloc(bytes.length));
+  assert.throws(check, /sha256/);
+  writeFileSync(join(out, setup), bytes);
+  // Matching metadata and sidecar still need independent verification.
+  manifest.platforms['windows-x86_64'].signature = unrelated;
+  writeFileSync(join(out, 'latest-winui.json'), JSON.stringify(manifest));
+  writeFileSync(sidecar, unrelated);
+  assert.throws(check, /did not verify/);
+});
+
+test('the package check rejects stale release fields before extraction', t => {
+  const { out, manifest } = write(t, signed);
+  const check = () => checkUpdaterFiles(out, parseVersion(version), { key });
+  writeFileSync(join(out, setup + '.sig'), signature);
+  const path = join(out, 'latest-winui.json');
+  const platform = manifest.platforms['windows-x86_64'];
+  for (const [fields, windows, reason] of [
+    [{ version: '3.0.1' }, {}, /version/],
+    [{ channel: 'prerelease' }, {}, /channel/],
+    [{ install_ready: false }, {}, /install_ready/],
+    [{ install_ready: undefined }, {}, /install_ready/],
+    [{}, { url: platform.url + '.old' }, /URL/],
+    [{}, { size: String(bytes.length) }, /byte count/],
+    [{}, { signature: null }, /signature field/],
+  ]) {
+    writeFileSync(path, JSON.stringify({ ...manifest, ...fields,
+      platforms: { 'windows-x86_64': { ...platform, ...windows } } }));
+    assert.throws(check, reason);
+  }
+  writeFileSync(path, Buffer.alloc(256 * 1024 + 1));
+  assert.throws(check, /256 KiB/);
 });

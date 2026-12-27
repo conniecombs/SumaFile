@@ -26,8 +26,7 @@ $source = $null
 $rows = @(foreach ($pair in $pairs) {
     Assert-HistoricalTextFields $pair @('CheckRun','PlanSha256')
     $run = $pair.CheckRun
-    $plan = Read-HistoricalRunPlan $run $pair.PlanSha256
-    if ($plan.HostName -ine [Environment]::MachineName) { throw 'Matrix prepared for a different host.' }
+    $plan = Read-HistoricalRunPlan $run $pair.PlanSha256 -VerifyInputsOnly:$VerifyInputsOnly
     if ($source -and $source -cne $plan.Source) { throw 'Mixed historical sources.' }
     $source = $plan.Source
 
@@ -41,17 +40,11 @@ $rows = @(foreach ($pair in $pairs) {
         throw "Different candidate packages for $kind."
     }
     $candidates[$kind] = $plan.Candidate.Sha256
-    foreach ($name in Get-HistoricalHelpers $kind) {
-        Assert-HistoricalDigest "$PSScriptRoot\lib\$name" $plan.Helpers.$name
-    }
 
     foreach ($case in Get-HistoricalCases $kind) {
         if (!$VerifyInputsOnly) {
             Read-HistoricalResult "$run\results\$case" $plan $case $pair.PlanSha256
             continue
-        }
-        if (Get-ChildItem -LiteralPath "$run\results\$case" -Force) {
-            throw "Expected empty output for $key $case. Prepare a fresh run."
         }
         [pscustomobject]@{
             Status = 'Prepared'; Source = $source; Kind = $kind; From = $plan.Previous.Version

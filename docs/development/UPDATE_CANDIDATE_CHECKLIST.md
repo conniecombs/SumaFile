@@ -16,6 +16,8 @@ This checklist records evidence for review. Publishing follows the
   Repeat on a clean release revision before promotion.
 - Record both package names, byte counts, SHA-256 hashes, manifest and
   signature identities, public key fingerprint and selected plugin versions.
+  [Recheck the local updater files](UPDATER_RELEASE.md#recheck-a-local-package)
+  with the expected public key and retain the result.
   Keep the verified source packages and per-file inventories. Distinguish
   updater signatures from Windows publisher signatures. Exclude secrets.
 - [Verify both pinned plugin archives](README.md#verify-plugin-archives-offline)

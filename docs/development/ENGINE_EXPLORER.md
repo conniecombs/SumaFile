@@ -124,6 +124,9 @@ folder**. Refresh the copy window to see **Folder created**.
 
 This command creates one empty directory with inherited permissions.
 It accepts empty source folders and leaves the full source tree intact.
+The review compares the names directly inside the source folder before
+and after confirmation, even when the folder timestamps are unchanged.
+If the listing changes, review the selection again.
 It does not copy children or folder settings. To prepare a deeper tree,
 open the matching folders on both sides and repeat for each missing child
 within the 32-level limit. Then copy or move the files separately.

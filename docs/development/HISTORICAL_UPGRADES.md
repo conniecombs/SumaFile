@@ -70,10 +70,12 @@ $check = @{ CheckRun = $run.CheckRun; PlanSha256 = $run.PlanSha256 }
 Get-ChildItem -LiteralPath $run.CheckRun -Filter '*.wsb'
 ```
 
-`Prepared` means that the inputs are ready. Run the preflight again if
-the files have been stored or moved. A changed path, digest, script or
-Sandbox configuration requires a fresh run. Save work on volatile storage
-before restarting Windows. Regenerate missing packages and plans.
+`Prepared` means the inputs are ready. Preflight requires empty output
+folders for every case in the pair. Both preflight and result verification
+require the original host and matching guest helpers in the current checkout.
+Run preflight again after storing or moving files. A changed path, digest,
+script or Sandbox configuration requires a fresh run. Save work on volatile
+storage before restarting Windows. Regenerate missing packages and plans.
 
 1. Confirm Windows Sandbox is available. If the feature requires a restart
    or client download, leave the run blocked until the environment is ready.
@@ -99,6 +101,13 @@ silent installer commands. Explicit `/D=` covers the argument passed to
 Setup. The signed in-app handoff, running desktop, shared-profile writers,
 collisions, rollback and full [release checklist](UPDATE_CANDIDATE_CHECKLIST.md)
 still require separate evidence.
+
+For each returned case, the host checks the reported guest installation
+path and the preserved plugin files, approvals and data. MSI receipts also
+require the seeded log digest. Setup receipts must identify the registry
+owner, include the roaming settings digest and record the application,
+service and uninstaller digests before and after upgrade. The application
+digest must change. These checks never open guest paths on the host.
 
 ## Check the complete matrix
 

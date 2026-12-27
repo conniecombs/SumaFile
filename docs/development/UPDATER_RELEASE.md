@@ -78,13 +78,39 @@ signed with the private key that matches the key it was built with.
 
 The release workflow passes `-RequireUpdaterSignature`. The build then fails
 when the private or public key is missing, when they do not match, or when the
-manifest would lack a signature, hash or size. Do not publish a release built
-without it.
+manifest would lack a signature, hash or size. It also reopens the finished
+manifest, Setup and detached signature to check the published file set.
+Do not publish a release built without it.
 
 `npm run check:updater`, part of `npm run check`, fails when this wiring is
 removed: when the manifest writer stops publishing under the GitHub release
 URL, when the signer, the build script or `updater.rs` lose their signing and
 verification steps, or when the version fields disagree.
+
+## Recheck a local package
+
+Run these checks from the matching checkout. Supply the expected
+`SIMPLEFILE_UPDATER_PUBLIC_KEY` from a trusted build record. The checks
+need no private key, download or installation.
+
+```powershell
+node scripts/check-winui-updater.mjs --require-signature
+npm run check:packages -- -RequireUpdaterSignature
+```
+
+The first command checks the version, channel and Windows URL against the
+checkout, then verifies the actual Setup size, SHA-256 and signature.
+The detached `.exe.sig` must match the manifest and `install_ready` must
+be true. Keep the JSON output with the release record. It includes the
+manifest digest and a SHA-256 fingerprint of the raw public key.
+
+The second command also compares the ZIP, Setup and administrative MSI
+image with the staged files. The MSI image must contain the rewritten
+installer database at its root and all app files under
+`Programs\SumaFile-WinUI`. Run without the signature switch for unsigned
+local packages. These require an empty signature, no leftover `.sig` and
+an explicit `install_ready=false`. A signed package still requires the
+public key. An intentional hold cannot pass the signed release check.
 
 ## What Settings -> Updates does
 

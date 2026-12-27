@@ -21,7 +21,7 @@ Set-StrictMode -Version 3
 . "$PSScriptRoot\lib\historical-host.ps1"
 
 if ($PSCmdlet.ParameterSetName -eq 'Check') {
-    $plan = Read-HistoricalRunPlan $CheckRun $PlanSha256
+    $plan = Read-HistoricalRunPlan $CheckRun $PlanSha256 -VerifyInputsOnly:$VerifyInputsOnly
     if ($VerifyInputsOnly) {
         return [pscustomobject]@{ Status = 'Prepared'; Source = $plan.Source; Kind = $plan.Kind; CheckRun = $CheckRun }
     }

@@ -595,6 +595,9 @@ $latestArgs = @(
     "--require-installable=$requireUpdaterSignatureValue"
 )
 Invoke-Native node $latestArgs
+if ($RequireUpdaterSignature) {
+    Invoke-Native node @("scripts/check-winui-updater.mjs", "--require-signature")
+}
 
 if (-not $SkipSmoke) {
     Invoke-Native powershell @("-NoProfile", "-ExecutionPolicy", "Bypass", "-File", "scripts\smoke-winui-startup.ps1")

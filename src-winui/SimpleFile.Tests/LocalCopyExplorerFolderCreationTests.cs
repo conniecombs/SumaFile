@@ -6,6 +6,32 @@ namespace SimpleFile.Tests;
 
 public sealed partial class LocalCopyPilotTests
 {
+    [Fact]
+    public void FolderReviewDetectsChildChangesEvenWhenTheDirectoryRevisionRepeats()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        var root = Directory.CreateTempSubdirectory("folder-review-");
+        try
+        {
+            var source = root.CreateSubdirectory("input").FullName;
+            var target = Path.Combine(root.FullName, "output");
+            EngineFolderReview Capture() => EngineFolderReview.Capture(source, target, CancellationToken.None);
+            var empty = Capture();
+            var child = Path.Combine(source, "写真.txt");
+            File.WriteAllText(child, "unchanged");
+            // Simulate a single timestamp tick without depending on the storage device's clock.
+            var added = Capture() with { Revision = empty.Revision };
+            Assert.NotEqual(empty, added);
+            Assert.Equal(added, Capture() with { Revision = empty.Revision });
+            File.Move(child, Path.Combine(source, "renamed.txt"));
+            Assert.NotEqual(added, Capture() with { Revision = empty.Revision });
+            Assert.Throws<OperationCanceledException>(() =>
+                EngineFolderReview.Capture(source, target, new CancellationToken(canceled: true)));
+            Assert.False(Directory.Exists(target));
+        }
+        finally { root.Delete(recursive: true); }
+    }
+
     [LocalEngineTheory]
     [InlineData(false)]
     [InlineData(true)]

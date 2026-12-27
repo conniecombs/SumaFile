@@ -112,7 +112,8 @@ test('each Setup and MSI case has isolated output, offline XML and a pinned logo
 // Exercise the real pair validator with inert guest logs and a complete manifest.
 const guestEvidence = String.raw`
   . ./scripts/lib/msi-feature-state.ps1
-  function Write-GuestEvidence($job, $case) {
+  . ./scripts/lib/plugin-staging.ps1
+  function Write-GuestEvidence($job, $case, [scriptblock]$change) {
     $root = $job.CheckRun
     $plan = Get-Content -LiteralPath "$root\inputs\plan.json" -Raw | ConvertFrom-Json
     $dir = "$root\results\$case"
@@ -125,14 +126,30 @@ const guestEvidence = String.raw`
       PreviousSha256=$plan.Previous.Sha256; CandidateSha256=$plan.Candidate.Sha256
       Uninstalled=$true; CleanupVerified=$true
     }
+    # Snapshot the same seeded files as the guest in a disposable fixture.
+    $seed = Join-Path $work ([guid]::NewGuid().ToString('N'))
+    New-UserPluginSeed -InstallDir $seed
+    $detail.InstallDir = 'C:\Users\Fixture\AppData\Local\Programs\SumaFile-WinUI'
     if ($plan.Kind -eq 'MSI') {
+      if ($location -eq 'Custom') { $detail.InstallDir = 'C:\SumaTest\work\Historical MSI' }
+      Set-Content -LiteralPath "$seed\plugins.log" -Value 'Disposable plugin log'
       $detail.UpgradeCode = $script:HistoricalUpgradeCode
       $detail.PreviousProductCode = $plan.Previous.ProductCode
       $detail.CandidateProductCode = $plan.Candidate.ProductCode
       $detail.SelectedFeatures = @(Get-LifecycleFeatures $location)
-    } else { $detail.Route = $route }
+    } else {
+      if ($location -eq 'Custom') { $detail.InstallDir = 'C:\SumaTest\work\Historical SumaFile' }
+      $detail.Route = $route
+      $detail.RegistryKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\SumaFile-WinUI'
+      $detail.SettingsSha256 = 'a' * 64
+      $detail.Before = @{ 'SumaFile.exe'='b'*64; 'simplefile-service.exe'='c'*64; 'uninstall.exe'='d'*64 }
+      $detail.After = $detail.Before.Clone()
+      $detail.After['SumaFile.exe'] = 'e' * 64
+    }
+    $detail.PreservedPluginState = Get-AppOwnedPluginState -InstallDir $seed
+    if ($change) { & $change $detail }
     foreach ($file in Get-HistoricalEvidence $plan.Kind $case) {
-      $detail | ConvertTo-Json | Set-Content -LiteralPath "$dir\$file"
+      $detail | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath "$dir\$file"
       $status.Evidence[$file] = Get-HistoricalDigest "$dir\$file"
     }
     $status | ConvertTo-Json | Set-Content -LiteralPath "$dir\result.json"
@@ -215,6 +232,22 @@ function Get-HistoricalIdentity($path) {
     Refuses { & $entry -Matrix $matrix -MatrixSha256 $pin -VerifyInputsOnly } 'Expected empty output'
     $results = @(& $verify)
     if ($results.Count -ne 12 -or ($results | Where-Object Result -cne 'Passed')) { throw 'Missing verified results.' }
+    # Re-hash each incomplete receipt. Its digest alone cannot prove a successful upgrade.
+    function Reject-SetupReceipt($change, $reason) {
+      $null = Write-GuestEvidence $jobs[0] 'Custom-Registry' $change
+      Refuses $verify $reason
+    }
+    Reject-SetupReceipt { $args[0].InstallDir = 'C:\SumaTest\work\Historical MSI' } 'installation path'
+    Reject-SetupReceipt { $args[0].RegistryKey = 'other' } 'Setup owner'
+    Reject-SetupReceipt { $args[0].SettingsSha256 = 'changed' } 'digest for SettingsSha256'
+    Reject-SetupReceipt { $args[0].Before.Remove('uninstall.exe') } 'string for evidence field uninstall.exe'
+    Reject-SetupReceipt { $args[0].After = $args[0].Before } 'unchanged application'
+    Reject-SetupReceipt { $args[0].PreservedPluginState = @{} } 'string for evidence field plugin-approvals.json'
+    Reject-SetupReceipt { $args[0].PreservedPluginState['plugins-data'] = 'file' } 'Missing preserved directory'
+    $null = Write-GuestEvidence $jobs[0] 'Custom-Registry'
+    $null = Write-GuestEvidence $jobs[1] 'Default' { $args[0].InstallDir = 'C:\SumaTest\work\Historical MSI' }
+    Refuses $verify 'default installation path'
+    $null = Write-GuestEvidence $jobs[1] 'Default'
     Add-Content -LiteralPath "$($jobs[-1].CheckRun)\results\Custom\repair.log" -Value 'changed'
     $published = [Collections.Generic.List[object]]::new()
     Refuses { & $verify | ForEach-Object { $published.Add($_) } } 'SHA-256 mismatch'
@@ -259,6 +292,23 @@ function Get-MsiPropertyValue($path, $name) {
     $verify = { & $entry -CheckRun $root -PlanSha256 $pin }
     $preflight = { & $entry -CheckRun $root -PlanSha256 $pin -VerifyInputsOnly }
     if ((& $preflight).Status -cne 'Prepared') { throw 'Missing preparation status.' }
+    # A single pair must enforce the same host and checkout as the full matrix.
+    . "$work\lib\historical-host.ps1"
+    $foreign = & $entry @params
+    $other = $foreign.CheckRun
+    $foreignPlan = Get-Content -LiteralPath "$other\inputs\plan.json" -Raw | ConvertFrom-Json
+    $foreignPlan.HostName = 'other-' + [Environment]::MachineName
+    $foreignPlan | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath "$other\inputs\plan.json"
+    $otherPin = Get-HistoricalDigest "$other\inputs\plan.json"
+    foreach ($case in $foreign.Cases) {
+      New-HistoricalSandboxXml $other $case $otherPin | Set-Content -LiteralPath "$other\$case.wsb"
+    }
+    Refuses { & $entry -CheckRun $other -PlanSha256 $otherPin -VerifyInputsOnly } 'different host'
+    $helper = "$work\lib\historical-msi.ps1"
+    $bytes = [IO.File]::ReadAllBytes($helper)
+    Add-Content -LiteralPath $helper -Value '# revised helper'
+    Refuses $preflight 'SHA-256 mismatch'
+    [IO.File]::WriteAllBytes($helper, $bytes)
     $config = "$root\Custom.wsb"
     $xml = Get-Content -LiteralPath $config -Raw
     $xml.Replace('<Networking>Disable','<Networking>Enable') | Set-Content -LiteralPath $config
@@ -266,6 +316,7 @@ function Get-MsiPropertyValue($path, $name) {
     $xml | Set-Content -LiteralPath $config -NoNewline
     Refuses $verify 'Missing sandbox result'
     foreach ($case in $job.Cases) { $dir, $status, $detail = Write-GuestEvidence $job $case }
+    Refuses $preflight 'Expected empty output'
     if (@(& $verify).Count -ne 2) { throw 'Missing case.' }
     $proof = "$dir\result.json"
     ConvertTo-Json -InputObject @($status) -Depth 4 | Set-Content -LiteralPath $proof
@@ -290,7 +341,7 @@ function Get-MsiPropertyValue($path, $name) {
       $status.Evidence['msi-Custom.json'] = Get-HistoricalDigest "$dir\msi-Custom.json"
       $status | ConvertTo-Json | Set-Content -LiteralPath $proof
     }
-    foreach ($field in 'Location','FromVersion','CandidateSha256','PreviousProductCode') {
+    foreach ($field in 'Location','InstallDir','FromVersion','CandidateSha256','PreviousProductCode') {
       $bad = $detail.Clone()
       $bad[$field] = @()
       Write-Detail $bad
@@ -300,6 +351,11 @@ function Get-MsiPropertyValue($path, $name) {
     $bad.SelectedFeatures = @($true,'TextInspector','FileMix')
     Write-Detail $bad
     Refuses $verify 'Incorrect MSI products or features'
+    $bad = $detail.Clone()
+    $bad.PreservedPluginState = $detail.PreservedPluginState + @{}
+    $bad.PreservedPluginState.Remove('plugins.log')
+    Write-Detail $bad
+    Refuses $verify 'string for evidence field plugins.log'
     $detail.CleanupVerified = 'false'
     Write-Detail $detail
     Refuses $verify 'Incomplete upgrade'

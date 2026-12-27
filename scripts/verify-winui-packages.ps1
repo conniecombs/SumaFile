@@ -3,7 +3,8 @@
 # -TestLauncher also tries the portable files in a disposable local workspace.
 [CmdletBinding()]
 # -TestCommands uses Windows UI Automation with that copy and disposable folders.
-param([string]$SevenZip = '7z.exe', [switch]$WriteHashes, [switch]$TestLauncher, [switch]$TestCommands)
+param([string]$SevenZip = '7z.exe', [switch]$WriteHashes, [switch]$TestLauncher,
+    [switch]$TestCommands, [switch]$RequireUpdaterSignature)
 
 Set-StrictMode -Version 3.0
 $ErrorActionPreference = 'Stop'
@@ -11,14 +12,17 @@ $ErrorActionPreference = 'Stop'
 $root = (Resolve-Path -LiteralPath "$PSScriptRoot\..").Path
 $dist = "$root\dist\winui"
 $payload = "$dist\payload"
-$metadata = Get-Content -LiteralPath "$dist\latest-winui.json" -Raw | ConvertFrom-Json
-if ($metadata.version -notmatch '^\d+\.\d+\.\d+(-[a-zA-Z0-9._-]+)?$') { throw 'Invalid local release version.' }
-$stem = "SumaFile_$($metadata.version)_x64-winui"
+$verifyArgs = @("$PSScriptRoot\check-winui-updater.mjs")
+if ($RequireUpdaterSignature) { $verifyArgs += '--require-signature' }
+$verifiedUpdater = & node @verifyArgs
+if ($LASTEXITCODE -ne 0) { throw 'The local updater files failed verification.' }
+$updater = $verifiedUpdater | ConvertFrom-Json
+Write-Host "Verified updater files $verifiedUpdater"
+$stem = "SumaFile_$($updater.version)_x64-winui"
 $archive = "$dist\$stem-portable.zip"
 $setup = "$dist\$stem-setup.exe"
 $msi = "$dist\$stem.msi"
 $program = (Get-Command -Name $SevenZip -CommandType Application | Select-Object -First 1).Source
-$updater = $metadata.platforms.'windows-x86_64'
 
 function Get-PackageDigest([string]$Path) {
     $file = [IO.File]::OpenRead($Path)
@@ -178,9 +182,6 @@ if ($notices.schema -ne 1 -or (Get-PackageDigest "$payload\THIRD-PARTY-NOTICES.t
     throw 'The release inventory is missing, incomplete or does not match the notice text.'
 }
 Write-Host "Verified notices for $($notices.packages.Count) resolved dependencies."
-if ((Get-PackageDigest $setup) -cne $updater.sha256 -or (Get-Item -LiteralPath $setup).Length -ne $updater.size) {
-    throw 'The local updater manifest does not identify this setup file.'
-}
 $temp = [IO.Path]::GetFullPath([IO.Path]::GetTempPath()).TrimEnd('\') + '\'
 $work = Join-Path $temp ('sumafile-packages-' + [guid]::NewGuid().ToString('N'))
 New-Item -ItemType Directory -Path $work | Out-Null
@@ -202,12 +203,14 @@ try {
     & $program x -y "-o$work\setup" $setup | Out-Null
     if ($LASTEXITCODE) { throw "7-Zip failed to extract the installer with code $LASTEXITCODE." }
     Assert-PayloadMatches 'NSIS setup' "$work\setup" -Nsis
-    $arguments = @('/a', ('"' + $msi + '"'), '/qn', ('TARGETDIR="' + $work + '\image"'))
-    $unpack = Start-Process -FilePath 'msiexec.exe' -ArgumentList $arguments -WindowStyle Hidden -Wait -PassThru
+    . "$PSScriptRoot\lib\msi-image.ps1"
+    $image = Join-Path $work 'image'
+    $arguments = @('/a', ('"' + $msi + '"'), '/qn', '/norestart', ('TARGETDIR="' + $image + '"'))
+    $unpack = Start-Process -FilePath "$env:SystemRoot\System32\msiexec.exe" -ArgumentList $arguments -WindowStyle Hidden -Wait -PassThru
     if ($unpack.ExitCode) { throw "MSI extraction failed with code $($unpack.ExitCode)." }
-    $hostFiles = @(Get-ChildItem -LiteralPath "$work\image" -Filter 'SumaFile.exe' -File -Recurse)
-    if ($hostFiles.Count -ne 1) { throw 'Expected exactly one app in the administrative MSI image.' }
-    Assert-PayloadMatches 'MSI' $hostFiles[0].DirectoryName
+    $msiPayload = Get-WinUIMsiPayload -Image $image -MsiPath $msi
+    Assert-PayloadMatches 'MSI' $msiPayload
+    if ((Get-PackageDigest $setup) -cne $updater.sha256) { throw 'Setup changed during package verification.' }
     $checksums = foreach ($file in @($archive, $setup, $msi)) {
         "$(Get-PackageDigest $file)  $([IO.Path]::GetFileName($file))"
     }

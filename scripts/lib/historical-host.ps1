@@ -71,7 +71,7 @@ function Assert-HistoricalTextFields($Record, [string[]]$Fields) {
     }
 }
 
-function Read-HistoricalRunPlan([string]$CheckRun, [string]$PlanSha256) {
+function Read-HistoricalRunPlan([string]$CheckRun, [string]$PlanSha256, [switch]$VerifyInputsOnly) {
     Assert-HistoricalDirectory $CheckRun
     $inputs = Join-Path $CheckRun 'inputs'
     Assert-HistoricalDirectory "$inputs\lib"
@@ -79,13 +79,22 @@ function Read-HistoricalRunPlan([string]$CheckRun, [string]$PlanSha256) {
     Assert-HistoricalDigest $file $PlanSha256
     $plan = Get-Content -LiteralPath $file -Raw | ConvertFrom-Json -NoEnumerate
     Assert-HistoricalTextFields $plan @('Id','Kind','Source','HostName')
+    if ($plan.HostName -ine [Environment]::MachineName) { throw 'Run prepared for a different host.' }
     foreach ($package in $plan.Previous, $plan.Candidate) {
         Assert-HistoricalTextFields $package @('File','Version','Sha256')
     }
     Assert-HistoricalInputs $inputs $plan
     if ([IO.Path]::GetFileName($CheckRun) -cne "run-$($plan.Id)") { throw 'Run directory mismatch.' }
+    # Bind both preflight and result checks to the current guest helpers.
+    foreach ($name in Get-HistoricalHelpers $plan.Kind) {
+        Assert-HistoricalDigest "$PSScriptRoot\$name" $plan.Helpers.$name
+    }
     foreach ($case in Get-HistoricalCases $plan.Kind) {
-        Assert-HistoricalDirectory "$CheckRun\results\$case"
+        $folder = "$CheckRun\results\$case"
+        Assert-HistoricalDirectory $folder
+        if ($VerifyInputsOnly -and (Get-ChildItem -LiteralPath $folder -Force)) {
+            throw "Expected empty output at $folder. Prepare a fresh run."
+        }
         $config = Join-Path $CheckRun "$case.wsb"
         $null = Get-HistoricalDigest $config
         $expected = New-HistoricalSandboxXml $CheckRun $case $PlanSha256.ToLowerInvariant()
@@ -94,6 +103,55 @@ function Read-HistoricalRunPlan([string]$CheckRun, [string]$PlanSha256) {
         }
     }
     return $plan
+}
+
+function Assert-HistoricalDigestFields($Record, [string[]]$Fields) {
+    Assert-HistoricalTextFields $Record $Fields
+    foreach ($field in $Fields) {
+        if ($Record.$field -notmatch '^[0-9a-f]{64}\z') { throw "Invalid digest for $field." }
+    }
+}
+
+function Assert-HistoricalInstallationEvidence($Detail, [string]$Kind) {
+    # Guest paths are evidence only. Never open them on the host.
+    Assert-HistoricalTextFields $Detail @('InstallDir')
+    $path = $Detail.InstallDir
+    $custom = if ($Kind -eq 'MSI') { 'Historical MSI' } else { 'Historical SumaFile' }
+    if ($Detail.Location -eq 'Default') {
+        if ($path -notmatch '^[a-z]:\\[^:]+\\Programs\\SumaFile-WinUI\z' -or [IO.Path]::GetFullPath($path) -cne $path) {
+            throw 'Incorrect default installation path.'
+        }
+    } elseif ($path -ine "C:\SumaTest\work\$custom") {
+        throw 'Incorrect custom installation path.'
+    }
+
+    # Both guests snapshot New-UserPluginSeed. Only the MSI guest also seeds a log.
+    $plugin = 'plugins\com.example.smoke-user'
+    $data = 'plugins-data\com.example.smoke-user'
+    $files = @('plugin-approvals.json', "$plugin\plugin.json", "$plugin\payload.txt", "$data\data.txt")
+    if ($Kind -eq 'MSI') { $files += 'plugins.log' }
+    $state = $Detail.PreservedPluginState
+    Assert-HistoricalDigestFields $state $files
+    $directories = @($plugin, 'plugins-data', $data)
+    Assert-HistoricalTextFields $state $directories
+    foreach ($directory in $directories) {
+        if ($state.$directory -cne '<dir>') { throw "Missing preserved directory $directory." }
+    }
+}
+
+function Assert-HistoricalSetupEvidence($Detail, [string]$Route) {
+    Assert-HistoricalTextFields $Detail @('Route','RegistryKey')
+    if ($Detail.Route -cne $Route) { throw 'Incorrect Setup route.' }
+    if ($Detail.RegistryKey -ine 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\SumaFile-WinUI') {
+        throw 'Incorrect Setup owner.'
+    }
+    Assert-HistoricalDigestFields $Detail @('SettingsSha256')
+    $files = @('SumaFile.exe','simplefile-service.exe','uninstall.exe')
+    Assert-HistoricalDigestFields $Detail.Before $files
+    Assert-HistoricalDigestFields $Detail.After $files
+    if ($Detail.Before.'SumaFile.exe' -ieq $Detail.After.'SumaFile.exe') {
+        throw 'Setup reported unchanged application bytes.'
+    }
 }
 
 function Read-HistoricalResult([string]$Folder, $Plan, [string]$Case, [string]$PlanSha256) {
@@ -123,6 +181,7 @@ function Read-HistoricalResult([string]$Folder, $Plan, [string]$Case, [string]$P
         $detail.Uninstalled -isnot [bool] -or !$detail.Uninstalled) {
         throw "Incomplete upgrade or cleanup evidence for $Case."
     }
+    Assert-HistoricalInstallationEvidence $detail $Plan.Kind
     if ($Plan.Kind -ceq 'MSI') {
         Assert-HistoricalTextFields $detail @('UpgradeCode','PreviousProductCode','CandidateProductCode')
         if ($detail.UpgradeCode -ne $script:HistoricalUpgradeCode -or
@@ -134,8 +193,7 @@ function Read-HistoricalResult([string]$Folder, $Plan, [string]$Case, [string]$P
             throw "Incorrect MSI products or features for $Case."
         }
     } else {
-        Assert-HistoricalTextFields $detail @('Route')
-        if ($detail.Route -cne $route) { throw "Incorrect Setup route for $Case." }
+        Assert-HistoricalSetupEvidence $detail $route
     }
     [pscustomobject]@{
         Source = $Plan.Source; Kind = $Plan.Kind; From = $detail.FromVersion; To = $detail.ToVersion

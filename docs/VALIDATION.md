@@ -2,6 +2,54 @@
 
 Keep an independent backup when trying the [Public Beta](../README.md#release-notes).
 
+## Offline 0.8.6 rehearsal
+
+**27 December 2026 UTC.** Windows x64 build 26300, RAM-backed NTFS,
+disposable profiles and local changes on top of `bc05a30`. This run used
+installed plugin copies and the earlier local 0.8.6 notices after checking
+the dependency locks, plugin files and dependency manifests. These are
+rehearsal artifacts. Their hashes do not identify published downloads.
+
+| Local artifact | SHA-256 |
+| --- | --- |
+| Portable ZIP | `1fd92bfba8753c3d67e921dafa1601e0033dbc781c508bb65e4096350edcf9e4` |
+| Setup | `c5e95deafb8181880efcf0c02a41195fc20605ffecd170adbfb1f5b321f10568` |
+| MSI | `c374d394c7d7b29547f554b6d7ed1b23249998f8a8fa3804f65ec3eafa30f72e` |
+
+- The initial managed pilot accepted a changed input folder during
+  confirmation. The revised check compares immediate child names even
+  when directory timestamps repeat. All 1,122 tests passed on the full
+  rerun, including the fixed-revision regression, five changed-path cases,
+  the desktop and installer fixtures, and 20 rounds of combined load.
+- The broader offline .NET run passed 4,604 tests. Of the 54 skips,
+  50 passed in the dedicated pilot and four required a live Windows
+  Search index. The transfer and IPC run passed 792 of 795 cases.
+  Three remote cases could not start without the SFTP test server.
+  Rerunning just the available cases passed all 792. These suites overlap.
+- All 173 release core cases passed with seed 4031, 10,000 generated
+  operations and three crash sweeps. The 15-minute run completed 16,861
+  cycles with 3,976 KiB of retained private memory growth, no handle
+  growth and four successful post-load checks. All 50 paired transfer
+  trials against `dceb31c` passed file verification. No workload reached
+  the throughput warning threshold. The engine sources were identical
+  and the pilot ran concurrently, so these timings cover this run only.
+- The corrected portable ZIP matched all 623 staged files. Both installers
+  matched 633 files including the optional plugin payloads. Relocation,
+  split, two-way sync and a missing-service repair prompt passed.
+  The [updater checks](development/UPDATER_RELEASE.md#recheck-a-local-package)
+  rejected missing and incorrect public keys. The release-mode Rust
+  updater verified the test-signed Setup over loopback without running it.
+  The portable app restored its window on the secondary display and
+  met the startup budget at 396 ms internally and 859 ms from launch.
+- Both rebuilt predecessors passed the [portable queue and history
+  handoff](development/HISTORICAL_UPGRADES.md#portable-queue-and-history-handoff).
+  All twelve installer cases passed preflight. No Sandbox guests ran.
+
+The pinned plugin ZIPs, plugin source and external test tools were
+unavailable. The isolated .NET project excluded tests requiring those
+inputs and a mapped-drive probe. Original historical packages, installed
+upgrades and production signing still need separate evidence.
+
 ## Unpack folder here and 0.8.6
 
 **20–21 December 2026 UTC.** Windows x64, [priority 8A](development/TECHNICAL_DEBT.md#8a-unpack-folders)

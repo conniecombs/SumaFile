@@ -16,6 +16,9 @@ function readText(relativePath) {
 }
 
 const writer = readText('scripts/write-latest-winui.mjs');
+const artifacts = readText('scripts/lib/updater-artifacts.mjs');
+const verifier = readText('scripts/check-winui-updater.mjs');
+const packages = readText('scripts/verify-winui-packages.ps1');
 const signer = readText('scripts/sign-update-payload.mjs');
 const releaseScript = readText('scripts/build-winui-release.ps1');
 const releaseWorkflow = readText('.github/workflows/release.yml');
@@ -33,8 +36,12 @@ const expectedEndpoint =
 if (!writer.includes('latest-winui.json')) {
   fail('scripts/write-latest-winui.mjs must write latest-winui.json.');
 }
-if (!writer.includes(expectedEndpoint)) {
-  fail(`scripts/write-latest-winui.mjs must publish under ${expectedEndpoint}.`);
+if (!artifacts.includes(expectedEndpoint) || !writer.includes('updaterTarget(release)')) {
+  fail(`The updater target must publish under ${expectedEndpoint}.`);
+}
+if (!writer.includes('verifySetup(') || !verifier.includes('verifySetup(') ||
+    !verifier.includes('readReleaseVersion(root)') || !packages.includes('check-winui-updater.mjs')) {
+  fail('Build and package checks must verify the same versioned Setup payload.');
 }
 if (!writer.includes('windows-x86_64')) {
   fail('scripts/write-latest-winui.mjs must include the windows-x86_64 platform.');
@@ -57,6 +64,7 @@ for (const snippet of [
 for (const snippet of [
   'RequireUpdaterSignature',
   'sign-update-payload.mjs',
+  '"scripts/check-winui-updater.mjs", "--require-signature"',
   'Get-Sha256Hash',
   'SIMPLEFILE_UPDATER_PUBLIC_KEY',
   'Remove-PathWithRetry',

@@ -1,9 +1,36 @@
+using System.Runtime.InteropServices;
+using System.Security.Cryptography;
 using SimpleFile.Ipc;
 
 namespace SimpleFile.Core;
 
 internal sealed record EngineFolderReview(string Source, string Destination, string Revision,
-    string SourceParent, string DestinationParent);
+    string SourceParent, string DestinationParent, string ChildNamesHash)
+{
+    internal static EngineFolderReview Capture(string source, string target, CancellationToken ct)
+    {
+        ct.ThrowIfCancellationRequested();
+        const FileAttributes unsafeFlags = FileAttributes.ReparsePoint | FileAttributes.Device | FileAttributes.Offline;
+        if ((File.GetAttributes(source) & unsafeFlags) != 0)
+            throw new IOException("Choose an ordinary input folder.");
+        if (!LocalCopyScope.Vacant(target)) throw new IOException("The output name is already in use.");
+
+        // NTFS can give two directory changes the same timestamp. Compare the immediate
+        // names as well, without opening children, descending into links or retaining a list.
+        var revision = FileRevision.Read(source);
+        using var names = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+        foreach (var entry in Directory.EnumerateFileSystemEntries(source))
+        {
+            ct.ThrowIfCancellationRequested();
+            names.AppendData(MemoryMarshal.AsBytes(Path.GetFileName(entry.AsSpan())));
+            names.AppendData([0, 0]); // A UTF-16 NUL cannot occur in a filename.
+        }
+        if (revision.Length == 0 || FileRevision.Read(source) != revision)
+            throw new IOException("The input folder changed while it was being checked.");
+        return new(source, target, revision, LocalCopyScope.Identity(source), LocalCopyScope.Identity(target),
+            Convert.ToHexString(names.GetHashAndReset()));
+    }
+}
 
 internal sealed partial class ExplorerEngineRoute
 {
@@ -26,7 +53,7 @@ internal sealed partial class ExplorerEngineRoute
                 if (!PilotInstallation.SupportsFolderCreation(_profile))
                     throw new InvalidDataException("This installation cannot read folder creation tickets.");
                 using var held = LocalCopyScope.Hold(_profile, source, destinationFolder);
-                return InspectFolder(source, target);
+                return EngineFolderReview.Capture(source, target, ct);
             }, ct);
             RequireCurrent();
             if (!await confirm(selection)) return null;
@@ -43,15 +70,6 @@ internal sealed partial class ExplorerEngineRoute
         finally { Volatile.Write(ref _preparing, 0); }
     }
 
-    private static EngineFolderReview InspectFolder(string source, string target)
-    {
-        const FileAttributes unsafeFlags = FileAttributes.ReparsePoint | FileAttributes.Device | FileAttributes.Offline;
-        if ((File.GetAttributes(source) & unsafeFlags) != 0)
-            throw new IOException("Choose an ordinary input folder.");
-        if (!LocalCopyScope.Vacant(target)) throw new IOException("The output name is already in use.");
-        return new(source, target, FileRevision.Read(source), LocalCopyScope.Identity(source), LocalCopyScope.Identity(target));
-    }
-
     private async Task<LocalCopyReceipt> CreateReviewedFolderAsync(EngineFolderReview review, CancellationToken ct)
     {
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(ct);
@@ -64,7 +82,7 @@ internal sealed partial class ExplorerEngineRoute
             throw new IOException("The engine changed or stopped accepting work. Check the copy window.");
         RequireOwner();
         using var held = LocalCopyScope.Hold(_profile, review.Source, Path.GetDirectoryName(review.Destination)!);
-        if (InspectFolder(review.Source, review.Destination) != review)
+        if (EngineFolderReview.Capture(review.Source, review.Destination, token) != review)
             throw new IOException("A reviewed folder changed. Check both locations.");
         token.ThrowIfCancellationRequested();
         var id = LocalCopyPilot.ReserveFolder(_profile, review.Source, review.Destination, review.Revision);

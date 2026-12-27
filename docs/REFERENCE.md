@@ -708,7 +708,7 @@ Run these from the repository root.
 | `npm run check:winui-release-hash` | Verify production release artifact hashing |
 | `npm run check:winui-startup-budget` | Check the startup timings the last run recorded against the startup budget |
 | `npm run smoke:desktop` | Exercise the Public Beta workflows on a Windows desktop with private profiles and generated files |
-| `npm run check:packages` | Verify the portable ZIP and both installers against the staged files, including the extra plugin files for setup. Add `-- -TestLauncher` to open a disposable local copy, or `-- -TestCommands` to check Home, search, file splitting, two-way sync and recovery instructions for a missing service. Requires PowerShell 7.2+ and 7-Zip |
+| `npm run check:packages` | Verify the ZIP, both installer payloads and [updater files](development/UPDATER_RELEASE.md#recheck-a-local-package). Add `-- -RequireUpdaterSignature` for a signed release. Signed packages require the expected public key. Use `-- -TestLauncher` to open a disposable copy, or `-- -TestCommands` to check Home, search, split, sync and recovery instructions for a missing service. Requires PowerShell 7.2+ and 7-Zip |
 | `npm run smoke:winui-ui` | Check rendering, large folders, layout, navigation, plugins and cancellation in the real app |
 | `npm run validate:transfers -- --plan` | Preview the transfer validation plan without running it |
 | `npm run smoke:winui` | Launch smoke for the built payload |
