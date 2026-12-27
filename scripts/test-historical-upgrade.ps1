@@ -50,6 +50,14 @@ $plan = [pscustomobject]@{
     Helpers = [pscustomobject]$helpers
 }
 Assert-HistoricalPlan $plan
+if ($kind -eq 'MSI') {
+    # A valid ProductCode alone cannot tell us which features would migrate.
+    . "$PSScriptRoot\lib\plugin-staging.ps1"
+    . "$PSScriptRoot\lib\msi-feature-tables.ps1"
+    . "$PSScriptRoot\lib\msi-feature-map.ps1"
+    Get-MsiFeatureMap (Read-MsiFeatureTables $PreviousInstaller) $previous.Version | Out-Null
+    Get-MsiFeatureMap (Read-MsiFeatureTables $CandidateInstaller) $candidate.Version | Out-Null
+}
 $run = Join-Path $WorkRoot "run-$($plan.Id)"
 $inputs = Join-Path $run 'inputs'
 New-Item -ItemType Directory -Path $run, "$inputs\lib", "$run\results" | Out-Null

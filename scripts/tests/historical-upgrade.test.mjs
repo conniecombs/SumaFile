@@ -2,17 +2,19 @@
 // files, register products or run installers from the maintenance suite.
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
+import { tables } from './msi-feature-fixture.mjs';
 
 const windows = { skip: process.platform !== 'win32' && 'Windows Sandbox contracts' };
 
-function check(t, shell, body) {
+function check(t, shell, body, setup) {
   const work = mkdtempSync(join(tmpdir(), 'historical & local-'));
   t.after(() => rmSync(work, { recursive: true, force: true }));
+  setup?.(work);
   const run = spawnSync(shell, ['-NoProfile', '-NonInteractive', '-Command', String.raw`
     $ErrorActionPreference = 'Stop'
     Set-StrictMode -Version 3
@@ -113,6 +115,15 @@ test('each Setup and MSI case has isolated output, offline XML and a pinned logo
 const guestEvidence = String.raw`
   . ./scripts/lib/msi-feature-state.ps1
   . ./scripts/lib/plugin-staging.ps1
+  function Add-TableFixture {
+    Copy-Item ./scripts/lib/msi-feature-map.ps1 -Destination "$work\lib"
+    Set-Content -LiteralPath "$work\lib\msi-feature-tables.ps1" -Value @'
+function Read-MsiFeatureTables($path) {
+    $version = (Get-HistoricalIdentity $path).Version
+    Get-Content -LiteralPath "$env:SF_HISTORY_TEST\$version.json" -Raw | ConvertFrom-Json
+}
+'@
+  }
   function Write-GuestEvidence($job, $case, [scriptblock]$change) {
     $root = $job.CheckRun
     $plan = Get-Content -LiteralPath "$root\inputs\plan.json" -Raw | ConvertFrom-Json
@@ -157,14 +168,22 @@ const guestEvidence = String.raw`
   }
 `;
 
+function checkWithTables(t, body) {
+  check(t, 'pwsh.exe', guestEvidence + body, dir => {
+    for (const version of ['0.8.0', '0.8.5', '0.8.6'])
+      writeFileSync(join(dir, version + '.json'), JSON.stringify(tables(version)));
+  });
+}
+
 test('the matrix requires four consistent pinned pairs and separates preparation from twelve results', windows, t => {
-  check(t, 'pwsh.exe', guestEvidence + String.raw`
+  checkWithTables(t, String.raw`
     Copy-Item ./scripts/test-historical-upgrade.ps1,./scripts/test-historical-matrix.ps1 -Destination $work
     New-Item -ItemType Directory -Path "$work\lib" | Out-Null
     foreach ($name in @(Get-HistoricalHelpers MSI) + 'historical-setup.ps1' + 'historical-host.ps1') {
       Copy-Item -LiteralPath "./scripts/lib/$name" -Destination "$work\lib"
     }
-    # Only package identity is synthetic. The files contain the version as plain text.
+    Add-TableFixture
+    # Synthetic packages store their version as plain text.
     Add-Content -LiteralPath "$work\lib\historical-common.ps1" -Value @'
 
 function Get-HistoricalIdentity($path) {
@@ -256,13 +275,14 @@ function Get-HistoricalIdentity($path) {
 });
 
 test('preparation and result checks reject mismatched, incomplete, stale and modified inputs', windows, t => {
-  check(t, 'pwsh.exe', guestEvidence + String.raw`
+  checkWithTables(t, String.raw`
     # Fake only MSI metadata, in the test copy. No package or guest code runs.
     Copy-Item ./scripts/test-historical-upgrade.ps1 -Destination $work
     New-Item -ItemType Directory -Path "$work\lib" | Out-Null
     foreach ($name in @(Get-HistoricalHelpers MSI) + 'historical-host.ps1') {
       Copy-Item -LiteralPath "./scripts/lib/$name" -Destination "$work\lib"
     }
+    Add-TableFixture
     Set-Content -LiteralPath "$work\lib\wix-msi.ps1" -Value @'
 function Get-MsiPropertyValue($path, $name) {
     $old = $path.EndsWith('old.msi')
@@ -284,6 +304,13 @@ function Get-MsiPropertyValue($path, $name) {
     }
     Refuses { & $entry @params } 'SHA-256 mismatch'
     $params.PreviousSha256 = Get-HistoricalDigest "$work\old.msi"
+    foreach ($version in '0.8.5','0.8.6') {
+      $table = "$work\$version.json"
+      $original = Get-Content -LiteralPath $table -Raw
+      $original.Replace('"InstallLevel":"1"', '"InstallLevel":"2"') | Set-Content -LiteralPath $table
+      Refuses { & $entry @params } 'install level'
+      $original | Set-Content -LiteralPath $table
+    }
     $job = & $entry @params
     if ($job.Status -cne 'Prepared' -or $job.Source -cne 'Rebuilt') { throw 'False qualification.' }
     $root = $job.CheckRun

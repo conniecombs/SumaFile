@@ -47,6 +47,26 @@ Get-FileHash .\dist\winui\SumaFile_* -Algorithm SHA256
 Record fresh hashes for every build. Product and component GUIDs can
 change on rebuild. The skipped checks still apply to release candidates.
 
+## Inspect compiled MSI features
+
+An administrative image contains optional files even when the default
+installation omits them. The package verifier and the historical preparation
+script also check the compiled MSI tables. To inspect one trusted package
+without installing or extracting it, run this in PowerShell 7 on Windows.
+
+```powershell
+$map = & .\scripts\check-msi-features.ps1 -MsiPath $path -Sha256 $trustedDigest -Version '0.8.6'
+$map.FileCounts
+$map | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath $report -NoClobber
+```
+
+The read-only check verifies product identity, upgrade bounds, migration
+flags, directory layout, feature defaults and each file's component owner.
+Compare the `Files` map with the separately extracted inventory. Filter on
+`MainFeature` plus the chosen features for each installation. A new feature
+can be selected only in releases that offered it. Registered feature
+states, repair and removal still require guest tests.
+
 ## Prepare and run
 
 Use the current repository for these commands. Supply an existing local

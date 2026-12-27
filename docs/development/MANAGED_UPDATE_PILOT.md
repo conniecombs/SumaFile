@@ -327,7 +327,8 @@ Use `-Delta` to build the [offline Rust worker](../../tools/SumaFile.PilotDelta/
 and include signed compressed packages. No worker ships in an installer.
 The local package builder uses the existing locked Zstandard dependency
 with a raw prefix and the built-in .NET Brotli codec for whole replacements.
-Release selection still requires comparison on verified distribution binaries.
+Use the [distribution measurements](#distribution-file-measurements) for
+separate comparisons on verified distribution binaries.
 
 * The [fixture packager](../../tools/SumaFile.PilotTests/DeltaPackageBuilder.cs)
   accepts up to three distinct earlier signed inputs. Each representation
@@ -696,6 +697,45 @@ downloads or benchmark a delta codec. A missing or unreadable base fails
 the comparison. For a runner smoke check use `trial-baseline` and
 `trial-source` in the same stage. Keep those measurements separate from
 signed Release comparisons.
+
+### Distribution file measurements
+
+Start from a trusted local pilot stage built with `-Delta`. Run the
+[comparison](../../scripts/measure-updater-deltas.ps1) in unelevated
+PowerShell 7 on Windows. Supply four independently verified extractions
+on fixed NTFS and an existing scratch folder outside all inputs. Use the
+same distribution format throughout a run. The pilot stage must be
+separate from every distribution. Only the trusted pilot worker runs.
+
+```powershell
+$comparison = @{
+    Stage = $pilotStage
+    WorkRoot = $scratch
+    Baselines = @($oldest, $middle, $newest)
+    Candidate = $candidateDirectory
+}
+& .\scripts\measure-updater-deltas.ps1 @comparison
+```
+
+The runner uses local NuGet packages and accepts `-OfflinePackages` for a
+different cache. Keep `inventories.json`, `measure.trx`, `rescan.json`
+and `measurements.json` together. The last file appears only after a
+successful test and a matching second scan. Each predecessor must exercise
+at least one patch. Missing workers, decode errors and changed inputs
+invalidate the run. No installer or application from the inputs runs.
+
+For files within the worker budget, the test verifies each Brotli
+replacement and decodes every eligible Zstandard patch, including patches
+rejected on cost. Each entry cost includes its body and serialized pilot
+metadata. Empty files and files above 8 MiB use raw bytes. `wholeCost`
+counts changed and added replacements. `selectedCost` applies the 20%
+per-file threshold. To model a plugin selection, sum the rows owned by
+the host and selected features in the [compiled file map](HISTORICAL_UPGRADES.md#inspect-compiled-msi-features).
+Check the selected paths and raw bytes against the direct inventories.
+
+These totals omit bundle and feed overhead. They do not establish signed
+download size or authorize a delta. The five-entry bundle limit and 5%
+whole-package savings policy remain in force for the signed pilot.
 
 ## Limits before release
 

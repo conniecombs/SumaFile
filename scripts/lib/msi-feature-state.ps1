@@ -43,6 +43,14 @@ function Get-LifecycleFeatures([string]$Profile) {
     }
 }
 
+# Keep the same feature contract in the host's read-only table check and
+# in the guest's check of Windows Installer's registered feature states.
+function Get-MsiFeaturesForVersion([version]$Version) {
+    Get-LifecycleFeatures 'All' | Where-Object {
+        $_ -cne 'IntelligentAutoTagger' -or $Version -gt [version]'0.8.5'
+    }
+}
+
 function Assert-MsiFeatureSelection {
     [CmdletBinding()]
     param(

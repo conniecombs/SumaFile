@@ -41,7 +41,7 @@ for fixtures, installed packages and physical storage separate.
 | --- | --- | --- |
 | Source and contracts | Run `npm run check`, [live Windows Search](../CONTRIBUTING.md#live-windows-search) and [recovery validation](TRANSFER_VALIDATION.md). Check catalog replay, interrupted copies, command availability and Undo after two restarts. | |
 | Managed pilot | Run [the expanded offline suite](MANAGED_UPDATE_PILOT.md#g12-installation-ownership) with `-DesktopSmoke -Bridge -Delta -Msi -Soak` from unelevated PowerShell. Review [the six journeys](MANAGED_UPDATE_PILOT.md#g11-local-candidate-check) against one unchanged build. Attach the TRX, evidence JSON and reports. Account for optional skips and repeat the installed cases separately. Require one selection and one receipt per completed operation. | |
-| Delivery | Record [installer component comparisons](MANAGED_UPDATE_PILOT.md#installer-component-comparisons). Compare full, whole-file and binary delta paths against the same signed target. Verify exact final paths, lengths and hashes. Exercise corrupt or missing bases, truncated changes, output limits and low space. Record fallback, transferred bytes including overhead, temporary disk, CPU, peak memory and wall time idle and while copying. | |
+| Delivery | Record [installer component comparisons](MANAGED_UPDATE_PILOT.md#installer-component-comparisons) and [distribution file measurements](MANAGED_UPDATE_PILOT.md#distribution-file-measurements). Compare full, whole-file and binary delta paths against the same signed target. Verify exact final paths, lengths and hashes. Exercise corrupt or missing bases, truncated changes, output limits and low space. Record fallback, transferred bytes including overhead, temporary disk, CPU, peak memory and wall time idle and while copying. | |
 | Package contents | Run [package verification](../../scripts/verify-winui-packages.ps1) against the candidate. Check ZIP, Setup and MSI payloads, optional components and startup. Save extraction results separately from installation. | |
 | Installed lifecycle | Complete the disposable VM checks below with the actual historic and candidate packages. Record setup logs and ownership before and after each transition. | |
 | Physical storage | Follow [remaining validation](../VALIDATION.md#remaining-validation) on disposable SSD, HDD, removable and network storage. Test interruption, disconnection and power loss separately from process exits. Reconnect, restart twice and verify independent copies. | |
@@ -72,7 +72,7 @@ for fixtures, installed packages and physical storage separate.
   command, a missing or partial registration, an overlapping MSI location
   and a registration change during download.
 - **Shared profile** — Run the [portable queue and history handoff](HISTORICAL_UPGRADES.md#portable-queue-and-history-handoff)
-  for both predecessors. Then start a portable and an installed copy under one
+  for all three portable baselines. Then start a portable and an installed copy under one
   account. Keep one transfer pending. Require deferral while any writer
   is unaccounted for. Verify both copies see the latest queue and plugin
   state after recovery. Preserve unrelated installations and user files.

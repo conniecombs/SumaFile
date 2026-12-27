@@ -2,6 +2,55 @@
 
 Keep an independent backup when trying the [Public Beta](../README.md#release-notes).
 
+## Compiled installer and delta checks
+
+**27 December 2026 UTC.** Windows x64, local changes on `450d4b3`,
+RAM-backed NTFS. This run reused the [rebuilt packages](#local-package-comparisons)
+and the disposable public key for the 0.8.6 rehearsal.
+
+- The [compiled MSI check](development/HISTORICAL_UPGRADES.md#inspect-compiled-msi-features)
+  verified upgrade bounds, migration flags, defaults and component ownership.
+  All 2,518 file paths across four MSIs matched the administrative images.
+  Filtering those paths by feature reproduced all 64 projected inventories
+  for each version. All twelve historical Setup and MSI cases passed
+  preparation. The verifier refused missing guest results. No guest ran.
+- The package check matched 623 portable files, 633 files in each
+  installer and notices for 384 dependencies. The Rust release updater
+  verified the test-signed Setup over loopback without starting it.
+- The maintenance pilot passed 555 cases, including bridge, MSI and
+  delta recovery. Its 40 rounds recorded 160 copies of 8 MiB. All 120
+  paired staging operations overlapped their copies.
+- The Rust workspace passed 2,228 cases with nine opt-in tests ignored.
+  Six 7-Zip tests initially lacked their backend. The successful rerun
+  used the verified files from the local portable rebuild. Four opt-in
+  tests passed separately, covering the updater, 4,097 catalog tickets,
+  filtering 250,000 rows and duplicate scanning with and without a cache.
+- Formatting, Clippy, source and architecture checks passed. The offline
+  maintenance suite passed 583 cases, including eleven workflow tests
+  using a local GitHub CLI fixture on Windows. One POSIX test skipped and
+  the pinned plugin source check remained excluded.
+
+### Measured file costs
+
+The [offline codec comparison](development/MANAGED_UPDATE_PILOT.md#distribution-file-measurements)
+decoded every eligible patch and compared it with the target bytes.
+Each baseline had 14 eligible changes, of which 11 saved at least 20%
+including entry metadata. The same eligible files occurred in both the
+portable and complete installer trees. Three changed executables exceeded
+the 8 MiB limit and contributed 51,401,216 raw bytes per comparison.
+
+| From | Portable whole bytes | Portable with patches | All features whole bytes | All features with patches |
+| --- | ---: | ---: | ---: | ---: |
+| 0.8.0 | 56,929,796 | 55,366,641 | 57,003,427 | 55,440,272 |
+| 0.8.2 | 56,928,041 | 55,333,873 | 57,001,672 | 55,407,504 |
+| 0.8.5 | 56,927,218 | 55,319,569 | 57,000,849 | 55,393,200 |
+
+Using compiled MSI ownership to select files, the 192 direct comparisons
+saved 1.92% to 3.31% over compressed whole replacements. Keep whole-file
+delivery as the baseline. None reached the pilot's 5% savings threshold
+in this model. Signed bundle overhead and actual network transfer remain
+unmeasured for these packages. No shipping update policy changed.
+
 ## Indexed search and offline release checks
 
 **27 December 2026 UTC.** Windows x64, local changes on `3125e8c`.

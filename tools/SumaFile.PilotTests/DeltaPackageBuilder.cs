@@ -1,7 +1,7 @@
-using System.IO.Compression;
 using System.Security.Cryptography;
 using System.Text.Json;
 using SimpleFile.Core;
+using static SimpleFile.Tests.DeltaBlocks;
 
 namespace SimpleFile.Tests;
 
@@ -9,8 +9,6 @@ namespace SimpleFile.Tests;
 // installation and recovery. Every plan goes directly to the same target.
 internal static class DeltaPackageBuilder
 {
-    private sealed record Input(PilotInventoryEntry Entry, byte[] Bytes);
-    private sealed record Block(PilotChunk Chunk, byte[] Bytes);
     private sealed record Plan(PilotBundle Bundle, Block[] Blocks);
 
     internal static PilotBundleSet Create(PilotGeneration build, string directory, PilotRelease target,
@@ -104,32 +102,18 @@ internal static class DeltaPackageBuilder
         return [.. result];
     }
 
-    private static Block Compress(Input input)
-    {
-        using var stream = new MemoryStream();
-        using (var encoder = new BrotliStream(stream, CompressionLevel.Optimal, leaveOpen: true))
-            encoder.Write(input.Bytes);
-        var bytes = stream.ToArray();
-        return new(new(input.Entry.Path, "br-v1", bytes.Length, Hash(bytes)), bytes);
-    }
-
     private static Block ChooseBlock(PilotGeneration build, Input? old, Input current, Block whole)
     {
-        const int minimum = 128 * 1024;
         if (!build.HasDelta || old is null || old.Entry.Component != current.Entry.Component ||
-            old.Bytes.Length is < minimum or > PilotDeltaWorker.MaxBytes ||
-            current.Bytes.Length is < minimum or > PilotDeltaWorker.MaxBytes) return whole;
+            !Eligible(old.Bytes.Length, current.Bytes.Length)) return whole;
 
-        byte[] patch;
-        try { patch = PilotDeltaWorker.Encode(build, old.Bytes, current.Bytes); }
+        Block patch;
+        try { patch = Encode(build, old, current); }
         catch (Exception error) when (error is InvalidDataException or IOException or TimeoutException)
         { return whole; } // No bounded frame available. Unknown process exit still aborts.
-        var chunk = new PilotChunk(current.Entry.Path, "zstd-dict-v1", patch.Length, Hash(patch),
-            old.Entry.Length, old.Entry.Sha256);
-        if (Cost(chunk) * 100 > Cost(whole.Chunk) * 80) return whole;
-        var decoded = PilotDeltaWorker.Decode(build, old.Bytes, patch, current.Bytes.Length);
-        if (!decoded.AsSpan().SequenceEqual(current.Bytes)) throw new InvalidDataException("Delta round trip failed.");
-        return new(chunk, patch);
+        if (!PreferPatch(whole, patch)) return whole;
+        VerifyPatch(build, old, current, patch);
+        return patch;
     }
 
     private static Plan BuildPlan(string kind, string? basis, Block[] blocks)
@@ -140,7 +124,5 @@ internal static class DeltaPackageBuilder
             blocks.Select(b => b.Chunk).ToArray()), blocks);
     }
 
-    private static long Cost(PilotChunk entry) => entry.Length + JsonSerializer.SerializeToUtf8Bytes(entry).LongLength;
     private static long Cost(PilotBundle plan) => plan.Length + JsonSerializer.SerializeToUtf8Bytes(plan).LongLength;
-    private static string Hash(byte[] bytes) => Convert.ToHexStringLower(SHA256.HashData(bytes));
 }

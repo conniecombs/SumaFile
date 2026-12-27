@@ -204,12 +204,22 @@ try {
     if ($LASTEXITCODE) { throw "7-Zip failed to extract the installer with code $LASTEXITCODE." }
     Assert-PayloadMatches 'NSIS setup' "$work\setup" -Nsis
     . "$PSScriptRoot\lib\msi-image.ps1"
+    # An administrative image always contains every feature. Check the
+    # compiled ownership of each staged file before extracting that image.
+    $msiHash = Get-PackageDigest $msi
+    $features = & "$PSScriptRoot\check-msi-features.ps1" -MsiPath $msi -Sha256 $msiHash -Version ($updater.version.Split('-')[0])
+    if ($features.Files.Count -ne $expected.Count) { throw 'Unexpected compiled MSI file count.' }
+    foreach ($file in $expected.Keys) {
+        if (!$features.Files.Contains($file.Replace('\','/'))) { throw "Missing compiled MSI file: $file." }
+    }
+    Write-Host "Verified MSI feature ownership for all $($features.Files.Count) files."
     $image = Join-Path $work 'image'
     $arguments = @('/a', ('"' + $msi + '"'), '/qn', '/norestart', ('TARGETDIR="' + $image + '"'))
     $unpack = Start-Process -FilePath "$env:SystemRoot\System32\msiexec.exe" -ArgumentList $arguments -WindowStyle Hidden -Wait -PassThru
     if ($unpack.ExitCode) { throw "MSI extraction failed with code $($unpack.ExitCode)." }
     $msiPayload = Get-WinUIMsiPayload -Image $image -MsiPath $msi
     Assert-PayloadMatches 'MSI' $msiPayload
+    if ((Get-PackageDigest $msi) -cne $msiHash) { throw 'MSI changed during package verification.' }
     if ((Get-PackageDigest $setup) -cne $updater.sha256) { throw 'Setup changed during package verification.' }
     $checksums = foreach ($file in @($archive, $setup, $msi)) {
         "$(Get-PackageDigest $file)  $([IO.Path]::GetFileName($file))"

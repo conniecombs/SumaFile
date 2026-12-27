@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import test from 'node:test';
@@ -299,16 +299,16 @@ test('the README links to the latest release and nightly downloads in the SumaFi
   assert.ok(readme.includes(repo + '/actions/workflows/nightly.yml/badge.svg'), 'whether the last nightly build passed');
 });
 
-// The commands themselves, run as the workflow runs them, against a repository made for the test and a stand-in for
-// the GitHub CLI that answers from a list and records what it was asked. The stand-in is a script, which Windows
-// does not start by name.
-const offWindows = { skip: process.platform === 'win32' && 'the stand-in for gh is a script' };
-
+// Exercise the command against a disposable repository and a recording GitHub CLI fixture.
 function sandbox(t) {
   const dir = mkdtempSync(join(tmpdir(), 'sumafile-nightly-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const gitEnv = {
+    HOME: dir, PATH: process.env.PATH, SystemRoot: process.env.SystemRoot, TEMP: dir, TMP: dir, TMPDIR: dir,
+    GIT_ALLOW_PROTOCOL: 'file', GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: join(dir, '.gitconfig'),
+  };
   const sh = (cwd, ...args) => {
-    const result = spawnSync('git', args, { cwd, encoding: 'utf8' });
+    const result = spawnSync('git', args, { cwd, encoding: 'utf8', env: gitEnv });
     assert.equal(result.status, 0, `git ${args.join(' ')}: ${result.stderr}`);
     return result.stdout.trim();
   };
@@ -331,11 +331,9 @@ function sandbox(t) {
   const work = join(dir, 'work');
   sh(dir, 'clone', '--quiet', pathToFileURL(origin).href, work);
 
-  const bin = join(dir, 'bin');
-  mkdirSync(bin);
   const log = join(dir, 'gh.log');
   const answers = join(dir, 'gh.json');
-  writeFileSync(join(bin, 'gh'), `#!/usr/bin/env node
+  writeFileSync(join(dir, 'gh.cjs'), `
 const fs = require('node:fs');
 const args = process.argv.slice(2);
 fs.appendFileSync(${JSON.stringify(log)}, JSON.stringify(args) + '\\n');
@@ -348,17 +346,17 @@ if (reply.stderr) process.stderr.write(reply.stderr);
 if (reply.stdout !== undefined) process.stdout.write(typeof reply.stdout === 'string' ? reply.stdout : JSON.stringify(reply.stdout));
 process.exit(reply.status ?? 0);
 `);
-  chmodSync(join(bin, 'gh'), 0o755);
   const output = join(dir, 'output.txt');
   const nightly = (command, env = {}, rules = []) => {
     writeFileSync(answers, JSON.stringify(rules));
     writeFileSync(log, '');
     writeFileSync(output, '');
-    const result = spawnSync(process.execPath, [resolve(root, 'scripts/nightly.mjs'), ...command], {
+    const preload = new URL('./offline-github.mjs', import.meta.url).href;
+    const result = spawnSync(process.execPath, ['--import', preload, resolve(root, 'scripts/nightly.mjs'), ...command], {
       // A command that waits for something that will not come is ended here, not after its own two-hour limit.
       cwd: work, encoding: 'utf8', timeout: 30_000,
       env: {
-        PATH: `${bin}:${process.env.PATH}`, HOME: dir, GITHUB_REPOSITORY: 'example/SumaFile', NIGHTLY_REF: 'WorkingBranch',
+        ...gitEnv, PATH: dir, TEST_GIT_PATH: gitEnv.PATH, GITHUB_REPOSITORY: 'example/SumaFile', NIGHTLY_REF: 'WorkingBranch',
         GITHUB_OUTPUT: output, ...env,
       },
     });
@@ -374,7 +372,7 @@ process.exit(reply.status ?? 0);
 const notFound = { status: 1, stderr: 'gh: Not Found (HTTP 404)' };
 const latestIs = tag => ({ match: '^api repos/example/SumaFile/releases/latest ', replies: [{ stdout: { tag_name: tag } }] });
 
-test('plan: the first nightly of a branch is built, with the version of that night', offWindows, t => {
+test('plan: the first nightly of a branch is built, with the version of that night', t => {
   const box = sandbox(t);
   const result = box.nightly(['plan'], {}, [latestIs('v1.1.4')]);
 
@@ -385,7 +383,7 @@ test('plan: the first nightly of a branch is built, with the version of that nig
   assert.equal(result.outputs.version, `1.2.0-nightly.${nightlyDate(new Date())}.g${box.head.slice(0, 7)}`);
 });
 
-test('plan: a branch at the commit of the last nightly is left alone, and a newer one is built', offWindows, t => {
+test('plan: a branch at the commit of the last nightly is left alone, and a newer one is built', t => {
   const box = sandbox(t);
   box.sh(box.origin, 'tag', 'nightly', box.head);
   const same = box.nightly(['plan'], {}, [latestIs('v1.1.4')]);
@@ -401,7 +399,7 @@ test('plan: a branch at the commit of the last nightly is left alone, and a newe
   assert.match(moved.outputs.version, /^1\.2\.1-nightly\./u, 'the release with these numbers is out');
 });
 
-test('plan: a repository without any release, and a branch name that is no branch name', offWindows, t => {
+test('plan: a repository without any release, and a branch name that is no branch name', t => {
   const box = sandbox(t);
   const none = box.nightly(['plan'], {}, [{ match: '^api repos/example/SumaFile/releases/latest ', replies: [notFound] }]);
   const odd = box.nightly(['plan'], { NIGHTLY_REF: 'main; rm -rf .' });
@@ -415,7 +413,7 @@ test('plan: a repository without any release, and a branch name that is no branc
 
 const ciRuns = runs => ({ match: '^api repos/example/SumaFile/actions/workflows/ci.yml/runs', replies: [{ stdout: [{ workflow_runs: runs }] }] });
 
-test('gate: a CI run of this commit that passed lets the nightly through, and one that failed stops it', offWindows, t => {
+test('gate: a CI run of this commit that passed lets the nightly through, and one that failed stops it', t => {
   const box = sandbox(t);
   const ciRun = conclusion => ({ ...run(7, conclusion), head_sha: box.head });
   const passed = box.nightly(['gate'], { NIGHTLY_SHA: box.head }, [ciRuns([ciRun('success')])]);
@@ -430,7 +428,7 @@ test('gate: a CI run of this commit that passed lets the nightly through, and on
   assert.match(failed.stderr, /CI failed .* this commit is not published/u);
 });
 
-test('gate: with no CI run, a branch that has moved on is not vouched for by a run of another commit', offWindows, t => {
+test('gate: with no CI run, a branch that has moved on is not vouched for by a run of another commit', t => {
   const box = sandbox(t);
   const result = box.nightly(['gate'], { NIGHTLY_SHA: box.first }, [ciRuns([])]);
 
@@ -450,7 +448,7 @@ const published = { prerelease: true, draft: false, published_at: new Date().toI
   assets: ['SumaFile_nightly_x64-winui-setup.exe', 'SumaFile_nightly_x64-winui.msi', 'SumaFile_nightly_x64-winui-portable.zip'].map(name => ({ name })) };
 const publishEnv = box => ({ NIGHTLY_SHA: box.head, NIGHTLY_VERSION: '1.2.0-nightly.20261128.gabc1234', NIGHTLY_PREVIOUS: box.first });
 
-test('publish: the files go up under their lasting names, and the result is read back', offWindows, t => {
+test('publish: the files go up under their lasting names, and the result is read back', t => {
   const box = sandbox(t);
   const assets = built(box);
   box.sh(box.origin, 'tag', 'nightly', box.head);
@@ -471,7 +469,7 @@ test('publish: the files go up under their lasting names, and the result is read
   assert.match(result.stdout, /Published/u);
 });
 
-test('publish: a release that came out unmarked, or as the latest, fails the run', offWindows, t => {
+test('publish: a release that came out unmarked, or as the latest, fails the run', t => {
   const box = sandbox(t);
   box.sh(box.origin, 'tag', 'nightly', box.head);
   const release = '^api repos/example/SumaFile/releases/tags/nightly ';
@@ -489,7 +487,7 @@ test('publish: a release that came out unmarked, or as the latest, fails the run
   assert.match(latest.stderr, /shown as the latest release/u);
 });
 
-test('publish: a release still dated by an earlier night fails the run', offWindows, t => {
+test('publish: a release still dated by an earlier night fails the run', t => {
   const box = sandbox(t);
   box.sh(box.origin, 'tag', 'nightly', box.head);
   const result = box.nightly(['publish', built(box)], publishEnv(box), [
@@ -501,7 +499,7 @@ test('publish: a release still dated by an earlier night fails the run', offWind
   assert.match(result.stderr, /still dated 2026-11-29/u);
 });
 
-test('publish: a build without all three installers publishes nothing', offWindows, t => {
+test('publish: a build without all three installers publishes nothing', t => {
   const box = sandbox(t);
   const assets = built(box);
   rmSync(join(assets, 'SumaFile_1.2.0-nightly.1.gabc_x64-winui.msi'));

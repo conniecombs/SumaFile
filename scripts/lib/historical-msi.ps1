@@ -38,10 +38,7 @@ function Invoke-HistoricalMsi {
         Assert-MsiPluginItem $Path $false
         $identity = Get-HistoricalIdentity $Path
         if ($identity.Version -cne $Version) { throw "Unexpected MSI version at $Path." }
-        # The 0.8.0 and 0.8.5 packages predate IntelligentAutoTagger.
-        $features = @(Get-LifecycleFeatures 'All' | Where-Object {
-            [version]$Version -gt [version]'0.8.5' -or $_ -ne 'IntelligentAutoTagger'
-        })
+        $features = @(Get-MsiFeaturesForVersion $Version)
         [pscustomobject]@{
             Path = $Path; Code = $identity.ProductCode; Sha256 = Get-HistoricalDigest $Path
             Version = $Version; Features = $features; Payload = $null
