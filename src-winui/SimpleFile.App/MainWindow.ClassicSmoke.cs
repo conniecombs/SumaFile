@@ -30,6 +30,7 @@ public sealed partial class MainWindow
         var times = new List<double>();
         var rows = new Dictionary<string, string[]>();
         MenuLayoutProbe.Layout[]? layouts = null;
+        Dictionary<string, int>? contextRows = null;
         MenuProbe.Sample[]? load = null;
         MenuPluginProbe.Report? manifests = null;
         string? failure = null;
@@ -88,6 +89,8 @@ public sealed partial class MainWindow
             await Task.Delay(300);
             Require(headings.Visibility == Visibility.Visible, "Expanded strip");
             layouts = await MenuLayoutProbe.RunAsync(view, PrimaryViewButton, WorkspaceProfileButton);
+            contextRows = await ContextMenuProbe.RunAsync(buttons[0], PopulateContextItems, CreateColumnsFlyout,
+                _workspace.ColumnsFor(PaneId.Primary));
             if (Environment.GetEnvironmentVariable("SUMAFILE_MENU_LOAD") == "1")
             {
                 PrimaryDetailsFileList.Visibility = Visibility.Collapsed;
@@ -114,7 +117,7 @@ public sealed partial class MainWindow
         {
             _workspace = null;
             using var file = File.Open(report, FileMode.CreateNew, FileAccess.Write, FileShare.None);
-            JsonSerializer.Serialize(file, new { passed = failure is null, failure, openMilliseconds = times, rows, layouts, load, manifests });
+            JsonSerializer.Serialize(file, new { passed = failure is null, failure, openMilliseconds = times, rows, contextRows, layouts, load, manifests });
             file.Flush(true);
             Close();
         }

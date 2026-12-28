@@ -219,7 +219,7 @@ resumable data. Removing an unconfirmed report preserves recovery files.
 | Command | Shortcut | Where to find it |
 | --- | --- | --- |
 | **Copy**, **Cut**, **Paste** | `Ctrl+C`, `Ctrl+X`, `Ctrl+V` | Context menu or command palette |
-| **Paste as** | — | Context menu or palette. Creates a **Hard link**, **Symbolic link** or **Junction**. |
+| **Paste as** | — | After copying, right-click empty space and choose **Paste as**, or right-click a selection and open **Clipboard**. Creates a **Hard link**, **Symbolic link** or **Junction**. |
 | **Copy to other pane**, **Move to other pane** | `Ctrl+Alt+C`, `Ctrl+Alt+M` | **Transfer**, **Send to** or command palette |
 | **Compare with other pane…** | — | **Send to** or command palette |
 | **Show transfers** | — | Command palette or status button |

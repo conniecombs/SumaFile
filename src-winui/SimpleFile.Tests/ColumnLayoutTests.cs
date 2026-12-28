@@ -9,6 +9,39 @@ namespace SimpleFile.Tests;
 public class ColumnLayoutTests
 {
     [Fact]
+    public void HeaderAndBackgroundPickerCoverEachOptionalColumnOnceInTaskOrder()
+    {
+        var layout = new ColumnLayout();
+        var groups = ColumnMenuGroup.For(layout).ToArray();
+        Assert.Null(groups[0].Label);
+        Assert.Equal(["Size", "Modified", "Type"], groups[0].Columns.Select(column => column.Label));
+        Assert.Equal(["File details", "Paths and status", "Ratings and notes", "Media and documents"],
+            groups.Skip(1).Select(group => group.Label));
+        Assert.Equal(["items", "created", "accessed", "attributes", "availability", "extension"],
+            groups[1].Columns.Select(column => column.Id));
+        Assert.Equal(["git", "symlink", "path", "parent"], groups[2].Columns.Select(column => column.Id));
+        Assert.Equal(["labels", "rating", "note"], groups[3].Columns.Select(column => column.Id));
+        Assert.Equal(["dimensions", "duration", "date_taken", "camera", "pages", "names"],
+            groups[4].Columns.Select(column => column.Id));
+        Assert.Equal(layout.Columns.Where(column => column.Id != "name").OrderBy(column => column.Id),
+            groups.SelectMany(group => group.Columns).OrderBy(column => column.Id));
+    }
+
+    [Fact]
+    public void PickerUsesCurrentDisplayRulesAndKeepsNewColumnsReachable()
+    {
+        var layout = new ColumnLayout();
+        var rule = new DisplayRule("Age", "age");
+        layout.SetRules(new DisplayRules([rule, new DisplayRule("Large", "size > 100", DisplayEffect.Blue)]));
+        var custom = Assert.Single(ColumnMenuGroup.For(layout), group => group.Label == "Custom columns");
+        Assert.Same(layout.Find(rule.ColumnId), Assert.Single(custom.Columns));
+        layout.SetRules(DisplayRules.Empty);
+        layout.Columns.Add(new FileListColumn("future", "Future", "future", 100, 20, 160));
+        Assert.DoesNotContain(ColumnMenuGroup.For(layout), group => group.Label == "Custom columns");
+        Assert.Contains(ColumnMenuGroup.For(layout).SelectMany(group => group.Columns), column => column.Id == "future");
+    }
+
+    [Fact]
     public void VisibleColumnsFollowDirectChangesAndReplacement()
     {
         var layout = new ColumnLayout();

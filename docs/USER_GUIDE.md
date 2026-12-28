@@ -54,6 +54,23 @@ Under **Plugins**, choose a plugin by name to see its commands.
 Open **Plugins → Pinned** for pinned actions. A pinned panel action shows
 or hides its panel.
 
+Right-click a file or folder to cut, copy, rename or delete it. For several
+items, choose **Advanced rename**. Use **Copy or move to** to pick a folder.
+When another pane or an upload destination is available, look under **Send to**.
+
+| Right-click | Where to look |
+| --- | --- |
+| A selection | **Clipboard** for Copy path, Paste as file and link options |
+| A folder | **Organize** to bookmark it, create a shortcut or edit labels |
+| An archive | **Archive** to inspect or extract its contents |
+| A selection | **More actions** for checksums, the Windows context menu and Delete permanently |
+| Empty space | **Storage** for a disk map or duplicates, **Tools** for workflows and terminals |
+| A column header in Details | **Presets**, **Move column** or **Size to fit** |
+
+Customized right-click menus keep their saved order. To use the new layout
+for one menu, open **Settings → Context menus**, select it and choose
+**Reset this menu**. Saving replaces your custom arrangement for that menu.
+
 **Settings → Toolbar** keeps your saved command order, separators and
 plugin pins when you save settings or export and import them. **Icons only**
 and **Icons and labels** change how **Second pane** and **View** appear.

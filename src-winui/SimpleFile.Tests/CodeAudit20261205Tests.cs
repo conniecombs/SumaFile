@@ -100,9 +100,8 @@ public class CodeAudit20261205Tests
         Assert.Contains("flyout.Opening +=", items);
         Assert.Contains("stop.Visibility =", items);
 
-        var columns = App("MainWindow.Columns.cs");
-        var toggles = Slice(columns, "private IEnumerable<MenuFlyoutItemBase> ColumnMenuItems(PaneId pane)", "yield return toggle;");
-        Assert.Contains("workspace.SetColumnVisible(pane, id, toggle.IsChecked);", toggles);
+        Assert.Contains("setVisible(id, toggle.IsChecked);", App("ColumnPickerView.cs"));
+        Assert.Contains("workspace.SetColumnVisible(pane, id, visible);", App("MainWindow.Columns.cs"));
     }
 
     /// <summary>B37: an async void handler that throws ends the app; this one saved settings unguarded.</summary>

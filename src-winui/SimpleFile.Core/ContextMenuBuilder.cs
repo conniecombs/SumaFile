@@ -6,7 +6,7 @@ public enum ContextMenuKind
     Divider,
 }
 
-public sealed class ContextMenuEntry
+public sealed record ContextMenuEntry
 {
     public ContextMenuKind Kind { get; init; } = ContextMenuKind.Item;
     public string Id { get; init; } = "";
@@ -94,8 +94,7 @@ public sealed class ContextMenuRequest
 /// </summary>
 public static class ContextMenuBuilder
 {
-    public static IReadOnlyList<ContextMenuEntry> Build(ContextMenuRequest request) =>
-        VisibleEntries(BuildAll(request));
+    public static IReadOnlyList<ContextMenuEntry> Build(ContextMenuRequest request) => Build(request, null);
 
     /// <summary>
     /// The menu arranged as the user's layout says. Every item is still built here with its rules; the layout only
@@ -105,9 +104,8 @@ public static class ContextMenuBuilder
     {
         var built = BuildAll(request);
         var menu = ContextMenuLayout.MenuFor(request);
-        return layout?.MenuEntries(menu) is { } saved
-            ? VisibleEntries(ContextMenuLayout.Arrange(built, menu, saved, layout.OfferedMenuItems))
-            : VisibleEntries(built);
+        var arranged = ContextMenuLayout.Arrange(built, menu, layout?.MenuEntries(menu), layout?.OfferedMenuItems ?? []);
+        return VisibleEntries(ContextMenuTasks.Present(arranged));
     }
 
     /// <summary>Every item of the request's menu with its rules, hidden ones included, before any is left out.</summary>
@@ -383,18 +381,7 @@ public static class ContextMenuBuilder
                     continue;
                 }
 
-                visible.Add(new ContextMenuEntry
-                {
-                    Kind = entry.Kind,
-                    Id = entry.Id,
-                    Label = entry.Label,
-                    Shortcut = entry.Shortcut,
-                    IconGlyph = entry.IconGlyph,
-                    CommandParameter = entry.CommandParameter,
-                    Disabled = entry.Disabled,
-                    UnavailableReason = entry.UnavailableReason,
-                    Children = children,
-                });
+                visible.Add(entry with { Children = children });
                 continue;
             }
 

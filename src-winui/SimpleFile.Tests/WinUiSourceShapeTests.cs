@@ -54,12 +54,14 @@ public class WinUiSourceShapeTests
         Assert.Contains("ColumnResizeTarget", mainWindow);
         Assert.Contains("Size Column to Fit", mainWindow);
         // The column picker: a toggle per column and the presets, on the header's and the list background's menus.
-        Assert.Contains("new ToggleMenuFlyoutItem", mainWindow);
-        Assert.Contains("Text = \"Presets\"", mainWindow);
+        var picker = File.ReadAllText(Path.Combine(root, "SimpleFile.App", "ColumnPickerView.cs"));
+        Assert.Contains("ColumnPickerView.Items(workspace.ColumnsFor(pane)", mainWindow);
+        Assert.Contains("new ToggleMenuFlyoutItem", picker);
+        Assert.Contains("Text = \"Presets\"", picker);
         Assert.Contains("Text = \"Columns\"", mainWindow);
         Assert.Contains("workspace.SetColumnVisible(", mainWindow);
         var settingsMarkup = File.ReadAllText(Path.Combine(root, "SimpleFile.App", "SettingsWindow.xaml"));
-        Assert.Contains("ColumnLayout.PresetLabel(preset)", mainWindow);
+        Assert.Contains("ColumnLayout.PresetLabel(preset)", picker);
         foreach (var key in SimpleFile.Core.ColumnLayout.Presets.Keys)
             Assert.Contains($"Content=\"{SimpleFile.Core.ColumnLayout.PresetLabel(key)}\" Tag=\"{key}\"", settingsMarkup);
         Assert.Contains("workspace.ApplyColumnPreset(", mainWindow);

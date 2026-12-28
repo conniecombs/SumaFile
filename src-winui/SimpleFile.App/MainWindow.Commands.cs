@@ -721,9 +721,16 @@ public sealed partial class MainWindow
 
         var targetPane = ActivatePaneForMenu(pane);
         var selected = SelectedRowsForPane(targetPane);
+        PopulateContextItems(flyout, targetPane, BuildContextMenuRequest(selected));
+    }
 
-        PopulateMenuFlyout(flyout, ContextMenuBuilder.Build(BuildContextMenuRequest(selected), _workspace?.Settings.CommandSurface));
-        AppendColumnsMenu(flyout, targetPane);
+    private void PopulateContextItems(MenuFlyout flyout, PaneId targetPane, ContextMenuRequest request)
+    {
+        PopulateMenuFlyout(flyout, ContextMenuBuilder.Build(request, _workspace?.Settings.CommandSurface));
+        if (request.SelectionCount == 0 || request.InRecycleBin)
+        {
+            AppendColumnsMenu(flyout, targetPane);
+        }
     }
 
     private async void PopulatePaneMoreMenu(MenuFlyout? flyout, PaneId pane)

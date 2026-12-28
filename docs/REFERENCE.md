@@ -74,13 +74,18 @@ The [user guide](USER_GUIDE.md) walks through the same tools with sample files.
   subfolders ("Remember this view for" in the view menu), and applied to both
   panes at once
 - Details can show Name, Size, Items, Modified, Created, Accessed, Attributes,
-  Type, Ext, Status, Link, Path, Parent, Dimensions, Duration, Date taken,
-  Camera, Pages and Names. **Names** shows how many names point to the file. The Link
+  Availability, Type, Ext, Status, Link, Path, Parent, Labels, Rating, Note,
+  Dimensions, Duration, Date taken, Camera, Pages and Names.
+  **Names** shows how many names point to the file. The Link
   column identifies junctions, symbolic links, broken links and mounted
   drives. A badge marks links. **Attributes** uses Explorer’s letters.
-- Right-click a column header or open **Columns** in the background menu to
-  choose a preset and toggle individual columns. Each pane remembers its
-  own layout. Resize columns, fit them to their contents or scroll horizontally.
+- Right-click a column header or right-click empty space in Details and open
+  **Columns**. Toggle **Size**, **Modified** and **Type** directly. The other
+  columns are under **File details**, **Paths and status**, **Ratings and notes**
+  and **Media and documents**. Fields you define in **Columns and highlights**
+  appear under **Custom columns**. Each pane remembers its own layout.
+- On a header, **Move column** shifts that column left or right. **Size to fit**
+  fits just that column or all visible columns to their contents.
 - Some values require a separate read, including image dimensions, media
   duration, photo dates and camera models, PDF page counts, folder sizes
   and item counts. Click an ellipsis to calculate one value.

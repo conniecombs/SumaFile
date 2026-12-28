@@ -133,7 +133,7 @@ public sealed class ContextMenuLayoutTests
     public void BuiltInSubmenusAreOrdinarySubmenusOfTheDefaultAndOpenWithStaysOneItem()
     {
         var file = ContextMenuLayout.DefaultMenu(ContextMenuLayout.File);
-        var tools = Assert.Single(file, entry => entry.Id == "ctx-tools-menu");
+        var tools = Assert.Single(file, entry => entry.Id == "ctx-more-actions-menu");
         Assert.True(tools.IsSubmenu);
         Assert.Contains(tools.Children!, entry => entry.Id == "ctx-terminal");
         Assert.Contains(file, entry => entry.IsSubmenu && entry.Id == "ctx-send-to-menu");
@@ -143,7 +143,8 @@ public sealed class ContextMenuLayoutTests
         var openWith = Assert.Single(file, entry => entry.Id == "ctx-open-with");
         Assert.Equal(ContextMenuLayoutEntry.CommandKind, openWith.Kind);
         Assert.Null(openWith.Children);
-        Assert.Equal(ContextMenuLayoutEntry.CommandKind, Assert.Single(file, entry => entry.Id == "ctx-paste-as").Kind);
+        var clipboard = Assert.Single(file, entry => entry.Id == "ctx-clipboard-menu");
+        Assert.Equal(ContextMenuLayoutEntry.CommandKind, Assert.Single(clipboard.Children!, entry => entry.Id == "ctx-paste-as").Kind);
     }
 
     [Fact]
@@ -205,6 +206,43 @@ public sealed class ContextMenuLayoutTests
     }
 
     [Fact]
+    public void RenamedAndEmptyTaskGroupsRespectTheSavedLayout()
+    {
+        var saved = AllDefaultsSpelledOut();
+        var file = saved.ContextMenus[ContextMenuLayout.File];
+        saved.OfferedMenuItems = ContextMenuLayout.Flatten(file).Select(entry => entry.Id).OfType<string>()
+            .Select(id => ContextMenuLayout.OfferKey(ContextMenuLayout.File, id)).ToList();
+        file.Single(entry => entry.Id == "ctx-send-to-menu").Name = "Destinations";
+        file.Single(entry => entry.Id == "ctx-more-actions-menu").Children =
+            [ContextMenuLayoutEntry.Command("ctx-compare")];
+        saved.ContextMenus[ContextMenuLayout.Background].Single(entry => entry.Id == "ctx-paste-options-menu")
+            .Name = "Paste options";
+        var layout = CommandSurfaceLayout.FromJson(saved.ToJson());
+        var menu = ContextMenuBuilder.Build(ContextMenuLayout.Sample(ContextMenuLayout.File), layout);
+        Assert.Equal("ctx-transfer-to", Assert.Single(menu.Single(entry => entry.Label == "Destinations").Children).Id);
+        Assert.DoesNotContain(menu, entry => entry.Id == "ctx-more-actions-menu");
+        var background = ContextMenuBuilder.Build(ContextMenuLayout.Sample(ContextMenuLayout.Background), layout);
+        Assert.Equal("ctx-paste-as-file", Assert.Single(background.Single(entry => entry.Label == "Paste options").Children).Id);
+    }
+
+    [Fact]
+    public void DynamicWorkflowsStayIntactBesidePluginGroupsAfterSavingAndReopening()
+    {
+        var workflow = new Workflow { Name = "Review", Input = WorkflowInput.Selection };
+        var request = new ContextMenuRequest
+        {
+            SelectionCount = 1, AllSelectedAreFiles = true, Workflows = [workflow], PluginMenus = Plugins,
+        };
+        var saved = CommandSurfaceLayout.FromJson(AllDefaultsSpelledOut().ToJson());
+        var menu = ContextMenuBuilder.Build(request, saved);
+        var workflows = Assert.Single(menu, entry => entry.Id == "ctx-workflows-menu");
+        Assert.Equal([workflow.CommandId, "ctx-workflows"], workflows.Children.Select(item => item.Id));
+        Assert.Equal("Review…", workflows.Children[0].Label);
+        Assert.Equal("ctx-plugin-menu:git", menu[menu.ToList().IndexOf(workflows) + 1].Id);
+        Assert.Equal(Text(ContextMenuBuilder.Build(request)), Text(menu));
+    }
+
+    [Fact]
     public void APluginGroupIsPutAtItsPlaceOnceAndStaysRemovedAfterThat()
     {
         var request = new ContextMenuRequest { SelectionCount = 1, AllSelectedAreFiles = true, PluginMenus = Plugins };
@@ -241,7 +279,7 @@ public sealed class ContextMenuLayoutTests
     [Fact]
     public void ABuiltInItemTheSavedMenuWasNeverOfferedIsAddedAtItsDefaultPlace()
     {
-        // A layout saved by a version that did not know Quick Look or the Tools submenu's terminal item.
+        // A layout saved before Quick Look and the terminal item in More actions.
         var known = ContextMenuLayout.Flatten(ContextMenuLayout.DefaultMenu(ContextMenuLayout.File))
             .Select(entry => entry.Id).OfType<string>()
             .Where(id => id is not ("ctx-preview" or "ctx-terminal"))
@@ -250,13 +288,13 @@ public sealed class ContextMenuLayoutTests
         [
             ContextMenuLayoutEntry.Command("ctx-go-to-target"),
             ContextMenuLayoutEntry.Command("ctx-open"),
-            ContextMenuLayoutEntry.Submenu("ctx-tools-menu", null, [ContextMenuLayoutEntry.Command("ctx-compare")]),
+            ContextMenuLayoutEntry.Submenu("ctx-more-actions-menu", null, [ContextMenuLayoutEntry.Command("ctx-compare")]),
         ];
 
         var withNew = ContextMenuLayout.WithNewItems(ContextMenuLayout.File, saved, [.. known.Select(id => ContextMenuLayout.OfferKey(ContextMenuLayout.File, id))], []);
 
-        // Quick Look follows Go to link target, as in the default; the terminal goes into Tools.
-        Assert.Equal(["ctx-go-to-target", "ctx-preview", "ctx-open", "ctx-tools-menu"], withNew.Select(entry => entry.Id));
+        // Quick Look follows Go to link target, as in the default. The terminal goes into More actions.
+        Assert.Equal(["ctx-go-to-target", "ctx-preview", "ctx-open", "ctx-more-actions-menu"], withNew.Select(entry => entry.Id));
         Assert.Equal(["ctx-compare", "ctx-terminal"], withNew[^1].Children!.Select(entry => entry.Id));
         // The saved list itself is not changed.
         Assert.Equal(3, saved.Count);
@@ -360,6 +398,8 @@ public sealed class ContextMenuLayoutTests
 
         static IEnumerable<string> Ids(IEnumerable<ContextMenuEntry> entries) =>
             entries.Where(entry => entry.Kind == ContextMenuKind.Item)
-                .SelectMany(entry => entry.Id is "ctx-open-with" or "ctx-paste-as" ? [entry.Id] : Ids(entry.Children).Prepend(entry.Id));
+                .SelectMany(entry => entry.Id is "ctx-open-with" or "ctx-paste-as" ? [entry.Id] : Ids(entry.Children).Prepend(entry.Id))
+                .Select(id => id is "ctx-paste-as-hard-link" or "ctx-paste-as-symbolic-link" or "ctx-paste-as-junction"
+                    ? "ctx-paste-as" : id);
     }
 }
