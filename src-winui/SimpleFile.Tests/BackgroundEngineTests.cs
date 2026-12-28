@@ -2,13 +2,18 @@ using System.Diagnostics;
 using SimpleFile.Core;
 using SimpleFile.Ipc;
 using Xunit;
+using Xunit.Abstractions;
 
 namespace SimpleFile.Tests;
 
 // The external process test requires an isolated copy of the actual desktop,
 // supervisor and production Rust binaries. Never resolve an installed copy.
-public sealed partial class BackgroundEngineTests
+public sealed partial class BackgroundEngineTests(ITestOutputHelper testOutput)
 {
+    // The outer test also runs with optional branches disabled. Only these
+    // per-result observations establish which branches actually completed.
+    private void Checked(string scenario) => testOutput.WriteLine($"SumaFile checked {scenario}");
+
     private sealed class TestProfile : IDisposable
     {
         private const string Home = "SIMPLEFILE_APP_DATA_DIR", Database = "SIMPLEFILE_METADATA_DB";
@@ -19,6 +24,10 @@ public sealed partial class BackgroundEngineTests
         {
             Assert.True(Guid.TryParseExact(Path.GetFileName(root), "N", out _));
             Assert.Equal(Path.Combine(root, "app"), BackgroundTransfers.Install, ignoreCase: true);
+            // Compare the actual staged Core resource with the ordered list
+            // the packager used, independent of the source tree location.
+            Assert.Equal(Environment.GetEnvironmentVariable("SUMAFILE_BACKGROUND_TEST_RUNTIME"),
+                string.Join(';', BackgroundTransfers.RuntimeFiles));
             var state = Path.Combine(root, name);
             Assert.False(Directory.Exists(state));
             Environment.SetEnvironmentVariable(Home, state);
@@ -34,10 +43,12 @@ public sealed partial class BackgroundEngineTests
 
     private sealed class StagedFactAttribute : FactAttribute
     {
-        public StagedFactAttribute()
+        public StagedFactAttribute(bool installationGate = false)
         {
             if (Environment.GetEnvironmentVariable("SUMAFILE_BACKGROUND_TEST_ROOT") is null)
                 Skip = "Run scripts/test-background-transfers.ps1 in a fresh local staging directory.";
+            else if (installationGate && Environment.GetEnvironmentVariable("SUMAFILE_BACKGROUND_GATE_PROBE") != "1")
+                Skip = "Use -InstallationGate for the Windows installation probe.";
         }
     }
 
@@ -116,10 +127,16 @@ public sealed partial class BackgroundEngineTests
             recovered, ct);
         Assert.Empty(Directory.EnumerateFiles(profile, "metadata.db*"));
         if (Environment.GetEnvironmentVariable("SUMAFILE_BACKGROUND_SECOND_DRIVE") is { Length: 1 } second)
+        {
             await QualifyVolumesAsync(build.Root, profile, root, second[0], recovered, ct);
+            Checked("two volumes");
+        }
         if (Environment.GetEnvironmentVariable("SUMAFILE_BACKGROUND_DESKTOP_SMOKE") == "1")
+        {
             await TestDesktopAsync(build, profile, Path.GetDirectoryName(source)!, Path.GetDirectoryName(target)!,
                 recovered, containment, ct);
+            Checked("desktop recovery");
+        }
         Assert.True(await BackgroundRuntime.StopAsync(ct));
         await using var reopened = await BackgroundRuntime.OpenAsync(ct, containment);
         Assert.False((await reopened.Client.GetLocalCopyAdmissionAsync(ct)).Frozen);

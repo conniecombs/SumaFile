@@ -7,8 +7,11 @@ param(
     [string] $OfflinePackages = (Join-Path $HOME '.nuget\packages'),
     [switch] $Desktop,
     [switch] $DesktopSmoke,
+    [switch] $MenuLoad,
+    [string] $MenuManifests,
     [switch] $MaintenanceOnly,
     [switch] $Bridge,
+    [string] $BridgePackages,
     [switch] $Delta,
     [switch] $Msi,
     [switch] $Soak,
@@ -18,6 +21,13 @@ $ErrorActionPreference = 'Stop'
 & (Join-Path $PSScriptRoot 'lib\assert-pilot-token.ps1')
 if ($MaintenanceOnly -and ($DesktopSmoke -or $Desktop)) { throw 'Run desktop and maintenance-only suites separately.' }
 if ($Soak -and !$Delta) { throw 'The combined soak requires -Delta.' }
+if ($PSBoundParameters.ContainsKey('BridgePackages') -and (!$Bridge -or !$BridgePackages)) {
+    throw 'Use -BridgePackages with -Bridge and a list of verified local installers.'
+}
+if ($MenuLoad -and !$DesktopSmoke) { throw 'Use -MenuLoad with -DesktopSmoke.' }
+if ($PSBoundParameters.ContainsKey('MenuManifests') -and (!$MenuLoad -or !$MenuManifests)) {
+    throw 'Use -MenuManifests with -MenuLoad and the absolute path of the staged plugins folder.'
+}
 if ($PSBoundParameters.ContainsKey('SoakRounds') -and !$Soak) { throw 'Use -SoakRounds with -Soak.' }
 if ($SoakRounds % 4) { throw 'Use a multiple of four rounds so every mode starts equally often.' }
 $WorkRoot = [IO.Path]::GetFullPath($WorkRoot)
@@ -49,6 +59,10 @@ $env:SIMPLEFILE_APP_DATA_DIR = Join-Path $env:TEMP ('pilot-' + [guid]::NewGuid()
 $env:SIMPLEFILE_METADATA_DB = Join-Path $env:SIMPLEFILE_APP_DATA_DIR 'metadata.db'
 $stage = Join-Path $WorkRoot ('stage-' + [guid]::NewGuid().ToString('N'))
 New-Item -ItemType Directory -Path $env:SIMPLEFILE_APP_DATA_DIR, $stage -Force | Out-Null
+if ($MenuManifests) {
+    . (Join-Path $PSScriptRoot 'lib\pilot-menu-manifests.ps1')
+    Copy-PilotMenuManifests $MenuManifests $stage
+}
 if ($Msi) {
     & (Join-Path $PSScriptRoot 'build-pilot-msi.ps1') -Stage $stage
     if ($LASTEXITCODE) { exit $LASTEXITCODE }
@@ -56,6 +70,10 @@ if ($Msi) {
 if ($Bridge) {
     & (Join-Path $PSScriptRoot 'build-pilot-bridge.ps1') -WorkRoot $WorkRoot -OutputFile (Join-Path $stage 'SumaFile.PilotBridge.exe')
     if ($LASTEXITCODE) { exit $LASTEXITCODE }
+    if ($BridgePackages) {
+        . (Join-Path $PSScriptRoot 'lib\pilot-bridge-packages.ps1')
+        Import-PilotBridgePackages $stage $BridgePackages
+    }
 }
 if ($Delta) {
     if ($Soak) { $env:SUMAFILE_DELTA_SOAK_ROUNDS = '8192' }
@@ -110,14 +128,22 @@ if ($DesktopSmoke) { $Desktop = $true }
 if ($Desktop) {
     dotnet build src-winui\SimpleFile.App\SimpleFile.App.csproj @common -c Release -p:Platform=x64 -p:SumaFilePilotDesktop=true -o (Join-Path $stage 'desktop')
     if ($LASTEXITCODE) { exit $LASTEXITCODE }
+    if ($MenuLoad) {
+        cargo build --offline --locked --release -p simplefile-service --bin simplefile-service
+        if ($LASTEXITCODE) { exit $LASTEXITCODE }
+        Copy-Item -LiteralPath "$env:CARGO_TARGET_DIR\release\simplefile-service.exe" -Destination "$stage\desktop"
+    }
 }
 $env:SUMAFILE_ENGINE_TEST_ROOT = $stage
 $env:SUMAFILE_BRIDGE_PILOT = if ($Bridge) { '1' } else { $null }
+$env:SUMAFILE_BRIDGE_PACKAGES = if ($BridgePackages) { '1' } else { $null }
 $env:SUMAFILE_DELTA_PILOT = if ($Delta) { '1' } else { $null }
 $env:SUMAFILE_MSI_PILOT = if ($Msi) { '1' } else { $null }
 $env:SUMAFILE_PILOT_SOAK = if ($Soak) { '1' } else { $null }
 $env:SUMAFILE_PILOT_LOAD_ROUNDS = if ($Soak) { [string]$SoakRounds } else { $null }
 $env:SUMAFILE_ENGINE_DESKTOP_SMOKE = if ($DesktopSmoke) { '1' } else { $null }
+$env:SUMAFILE_MENU_LOAD = if ($MenuLoad) { '1' } else { $null }
+$env:SUMAFILE_MENU_MANIFESTS = if ($MenuManifests) { '1' } else { $null }
 $env:SUMAFILE_COPY_TEST_SERVICE = Join-Path $stage 'simplefile-service.exe'
 $filter = @()
 if ($MaintenanceOnly) {
@@ -134,7 +160,8 @@ if ($LASTEXITCODE) { exit $LASTEXITCODE }
 if ($Delta) {
     Write-PilotEvidence $stage $results $sourceInputs $binaries ([ordered]@{
         bridge=[bool]$Bridge; delta=$true; desktopSmoke=[bool]$DesktopSmoke; maintenanceOnly=[bool]$MaintenanceOnly
-        msi=[bool]$Msi; soak=[bool]$Soak; soakRounds=if ($Soak) { $SoakRounds } else { 0 }
+        bridgePackages=[bool]$BridgePackages; menuManifests=[bool]$MenuManifests
+        msi=[bool]$Msi; menuLoad=[bool]$MenuLoad; soak=[bool]$Soak; soakRounds=if ($Soak) { $SoakRounds } else { 0 }
     })
 }
 if ($Desktop) {

@@ -1,6 +1,6 @@
 # Hand off one queued copy to the isolated engine
 
-For the desktop's explicit **Saved copies…** handoff, see
+For the desktop's explicit **Saved transfers…** copy and move handoff, see
 [Background transfers](BACKGROUND_TRANSFERS.md#scope-and-recovery).
 The developer command below applies only to a disposable fixture.
 

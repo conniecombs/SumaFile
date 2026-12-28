@@ -41,7 +41,7 @@ public sealed partial class BackgroundEngineTests
         WriteSample(source);
         var hash = Hash(source);
         BackgroundWindowSession.Save(input, output);
-        using var desktop = await LaunchWindowAsync(build.Root, input, output, true, containment, ct);
+        using var desktop = await LaunchWindowAsync(build.Root, input, output, WindowProbe.Open, containment, ct);
         await VerifyWindowAsync(desktop, build.Root, containment, "-ExplorerReady", ct);
         await TestBrowserLossAsync(build, profile, input, output, peer, containment, desktop, ct);
         using var browser = await FindBrowserAsync(build.Root, desktop, ct);
@@ -90,7 +90,7 @@ public sealed partial class BackgroundEngineTests
         while (!PilotUiLifetime.Status(profile).ManualOnly || PilotUiLifetime.Status(profile).CrashCount != 3)
             await Task.Delay(50, limit.Token);
         Assert.False(PilotUiLifetime.Status(profile).CanRestart);
-        using var manual = await LaunchWindowAsync(build.Root, input, output, false, containment, ct);
+        using var manual = await LaunchWindowAsync(build.Root, input, output, WindowProbe.Safe, containment, ct);
         Assert.True(manual.CloseMainWindow());
         await manual.WaitForExitAsync(ct);
         Assert.Equal(0, manual.ExitCode);
@@ -202,22 +202,24 @@ public sealed partial class BackgroundEngineTests
         throw new IOException("The staged Explorer did not start a listing service.");
     }
 
-    private static async Task<Process> LaunchWindowAsync(string root, string input, string output, bool open,
-        JobObject containment, CancellationToken ct, bool conflict = false)
+    private enum WindowProbe { Safe, Open, Conflict, Frozen, SavedMove, HistoryPages }
+
+    private static async Task<Process> LaunchWindowAsync(string root, string input, string output, WindowProbe mode,
+        JobObject containment, CancellationToken ct)
     {
         var start = new ProcessStartInfo(Path.Combine(root, "SumaFile.exe"))
         {
             UseShellExecute = false, CreateNoWindow = true, WindowStyle = ProcessWindowStyle.Hidden,
             WorkingDirectory = root,
         };
-        if (open || conflict) start.ArgumentList.Add("--background-transfers");
+        if (mode != WindowProbe.Safe) start.ArgumentList.Add("--background-transfers");
         start.Environment["SUMAFILE_BACKGROUND_INPUT"] = input;
         start.Environment["SUMAFILE_BACKGROUND_OUTPUT"] = output;
         var window = Process.Start(start)!;
         try
         {
             containment.Assign(window);
-            await VerifyWindowAsync(window, root, containment, conflict ? "-Conflict" : open ? "-Open" : "-Safe", ct);
+            await VerifyWindowAsync(window, root, containment, "-" + mode, ct);
             return window;
         }
         catch { window.Dispose(); throw; }

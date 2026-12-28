@@ -47,18 +47,3 @@ internal sealed class ExplorerBrowserRecovery(ExplorerWorkspace workspace,
         status("Close and reopen Explorer to reload the folders. Check Transfers for accepted work.");
     }
 }
-
-// Called under BackendSession's lifecycle lock. Count failed replacements
-// too, so an unavailable browser cannot trigger an unbounded launch loop.
-internal sealed class BrowserRestartBudget
-{
-    private readonly Queue<long> _attempts = new();
-    internal void Reserve(long now)
-    {
-        while (_attempts.TryPeek(out var last) && now - last >= PilotEndpoint.CrashWindowSeconds * 1000L)
-            _attempts.Dequeue();
-        if (_attempts.Count >= PilotEndpoint.CrashLimit - 1)
-            throw new IOException("The folder service keeps stopping. Close and reopen Explorer.");
-        _attempts.Enqueue(now);
-    }
-}

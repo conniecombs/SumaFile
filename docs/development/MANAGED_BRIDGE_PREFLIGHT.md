@@ -12,12 +12,14 @@ It exercises the [selection and recovery protocol](../../src-winui/SimpleFile.Co
 without registering or upgrading SumaFile.
 
 The [local NSIS exercise](MANAGED_UPDATE_PILOT.md#g8-local-nsis-bridge)
-uses synthetic 0.8.0 and 0.8.5 labels, inert legacy files and a file-backed
-registration. It checks a custom path with spaces, six setup choices, both
-bundle manifests and a known user plugin, its data, approvals and log.
-Unexpected files cause refusal. The labels do not establish compatibility
-with historical binaries. A disposable helper also runs as `SumaFile.exe`
-inside the synthetic legacy folder for the process exit checks.
+uses inert files and a file-backed registration by default. It checks a
+custom path with spaces, the five original setup choices, both bundle
+manifests and a known user plugin, its data, approvals and log. A disposable
+helper runs as `SumaFile.exe` inside the synthetic legacy folder for the
+process exit checks. Add [historical Setup inputs](MANAGED_UPDATE_PILOT.md#historical-setup-inputs)
+to verify the selected files from 0.8.0, 0.8.2 and 0.8.5. Intelligent
+Auto-Tagger was introduced later and must remain unselected. Neither mode
+changes Windows registrations or demonstrates an installed transition.
 
 The adapter compiles a wait-only version of the
 [process scan](../../packaging/winui/InstalledProcesses.nsh). It shares a

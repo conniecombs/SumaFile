@@ -11,7 +11,7 @@ public sealed partial class BackgroundTransferWindow : Window
     private readonly DispatcherTimer _timer = new() { Interval = TimeSpan.FromSeconds(1) };
     private readonly UiActionRunner _actions;
     private Task _poll = Task.CompletedTask;
-    private PilotDesktopController? _controller;
+    private BackgroundMonitor? _monitor;
     private PilotDesktopState? _state;
     private MainWindow? _explorer;
     private bool _closed, _busy, _rendering;
@@ -33,7 +33,7 @@ public sealed partial class BackgroundTransferWindow : Window
         };
         Body.Loaded += (_, _) =>
         {
-            if (_controller is null) Run("Connect to transfers", () => UpdateAsync());
+            if (_monitor is null) Run("Connect to transfers", () => UpdateAsync());
         };
         Closed += (_, _) =>
         {
@@ -63,8 +63,8 @@ public sealed partial class BackgroundTransferWindow : Window
 
     private async Task DetachAsync()
     {
-        var old = _controller;
-        _controller = null;
+        var old = _monitor;
+        _monitor = null;
         if (old is not null) await old.DisposeAsync();
     }
 
@@ -84,15 +84,13 @@ public sealed partial class BackgroundTransferWindow : Window
             using var timeout = CancellationTokenSource.CreateLinkedTokenSource(_lifetime.Token);
             timeout.CancelAfter(TimeSpan.FromSeconds(45));
             var ct = timeout.Token;
-            if (_controller is null)
+            if (_monitor is null)
             {
                 await RegisterWindowAsync(ct);
                 if (_closed) return;
-                var session = await Task.Run(() => BackgroundRuntime.OpenAsync(ct), ct);
-                _controller = new(BackgroundTransfers.Install, BackgroundTransfers.Profile, _safeMode, attached: session);
+                _monitor = new(_safeMode);
             }
-            if (action is not null) await Task.Run(() => action(_controller, ct), ct);
-            var next = await Task.Run(() => _controller.RefreshAsync(manual, ct), ct);
+            var next = await Task.Run(() => _monitor.UpdateAsync(manual, action, ct), ct);
             _hasReminder = await Task.Run(() => BackgroundConflict.Pending, ct);
             if (_closed) return;
             Render(next);
@@ -153,10 +151,19 @@ public sealed partial class BackgroundTransferWindow : Window
         Interrupted.Visibility = _hasReminder && _explorer is null ? Visibility.Visible : Visibility.Collapsed;
         Interrupted.IsEnabled = writable && !_reviewing;
         Refresh.IsEnabled = !_busy;
+        var page = _state?.HistoryPage;
+        HistoryBar.Visibility = page is { HasOlder: true } or { Pinned: true } ? Visibility.Visible : Visibility.Collapsed;
+        PageLabel.Text = page is { Pinned: true } ? $"History · Page {page.Number}" : "Latest transfers";
+        Latest.IsEnabled = ready && page?.Pinned == true;
+        Newer.IsEnabled = ready && page is { Number: > 1 };
+        Older.IsEnabled = ready && page?.HasOlder == true;
         Stop.IsEnabled = ready && !_safeMode && !_reviewing && _explorer is null && !_state!.Copies.Any(c => c.Active);
-        Pause.IsEnabled = writable && copy?.CanPauseOrResume == true;
+        // A drain blocks new admissions. A captured worker must still be
+        // able to leave a pause or cancel under its original epoch.
+        var control = ready && _state is { SafeMode: false } && copy?.CanControl == true;
+        Pause.IsEnabled = control && copy?.CanPauseOrResume == true;
         Pause.Content = copy?.Pause?.Requested == true ? "Resume" : "Pause";
-        CancelJob.IsEnabled = writable && copy?.CanControl == true;
+        CancelJob.IsEnabled = control;
         History.IsEnabled = writable && copy is { UndoEligible: true } or { RedoEligible: true };
         History.Content = copy?.RedoEligible == true ? "Redo" : "Undo";
         Review.Visibility = copy?.RequiresReview == true ? Visibility.Visible : Visibility.Collapsed;
@@ -178,6 +185,13 @@ public sealed partial class BackgroundTransferWindow : Window
     }
 
     private void RefreshClick(object sender, RoutedEventArgs args) => Run("Refresh", () => UpdateAsync());
+    private void BrowseClick(object sender, RoutedEventArgs args) => Run("Browse transfers", () =>
+    {
+        if (_state?.HistoryPage is not { } page) return Task.CompletedTask;
+        var direction = ReferenceEquals(sender, Older) ? HistoryDirection.Older :
+            ReferenceEquals(sender, Newer) ? HistoryDirection.Newer : HistoryDirection.Latest;
+        return UpdateAsync(action: (monitor, ct) => monitor.BrowseHistoryAsync(page, direction, ct));
+    });
     private void PauseClick(object sender, RoutedEventArgs args)
     {
         if (Selected is { Pause: { } pause } copy)

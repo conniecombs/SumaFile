@@ -12,6 +12,7 @@
   </ItemGroup>
   <ItemGroup>
     <ProjectReference Include="..\SimpleFile.Ipc\SimpleFile.Ipc.csproj" />
+    <EmbeddedResource Include="BackgroundRuntime.files" LogicalName="SimpleFile.Core.BackgroundRuntime.files" />
   </ItemGroup>
   <ItemGroup>
     <InternalsVisibleTo Include="SumaFile" />

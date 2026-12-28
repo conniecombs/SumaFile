@@ -14,7 +14,8 @@ public sealed partial class BackgroundEngineTests
         var root = Environment.GetEnvironmentVariable("SUMAFILE_BACKGROUND_TEST_ROOT");
         if (root is null || Path.GetFileName(root) != token ||
             BackgroundTransfers.Install != Path.Combine(root, "app") ||
-            SumaFilePaths.DataDirectory != Path.Combine(root, returning ? "legacy-return" : "legacy") ||
+            (SumaFilePaths.DataDirectory != Path.Combine(root, returning ? "legacy-return" : "legacy") &&
+                SumaFilePaths.DataDirectory != Path.Combine(root, "legacy-moves")) ||
             File.ReadAllText(Path.Combine(root, "handoff.token")) != $"{operation}:{cut}") return 3;
         WriterModeGate.ProtectBackground();
         var item = BackgroundQueue.Available(default).Single(candidate => candidate.Job.Id == id);
@@ -40,7 +41,7 @@ public sealed partial class BackgroundEngineTests
     }
 
     [StagedFact]
-    public async Task ReturnOfAnUnacceptedCopySurvivesBothRenamesWithOfflineFolders()
+    public async Task ReturningUnacceptedTransfersSurvivesBothRenamesWithOfflineFolders()
     {
         var root = Environment.GetEnvironmentVariable("SUMAFILE_BACKGROUND_TEST_ROOT")!;
         using var state = new TestProfile(root, "legacy-return");
@@ -49,11 +50,12 @@ public sealed partial class BackgroundEngineTests
         var store = new TransferQueueStore();
         using (WriterModeGate.EnterOrdinary())
         {
+            foreach (var move in new[] { false, true })
             foreach (var cut in new[] { "withdrawn", "returned", "archived" })
             {
-                var file = Path.Combine(input, cut + ".bin");
+                var file = Path.Combine(input, cut + (move ? ".move" : ".copy"));
                 File.WriteAllText(file, cut);
-                using var ticket = store.Reserve([file], output, false, null,
+                using var ticket = store.Reserve([file], output, move, null,
                     cut == "returned" ? null : FileRevision.CheckTransferFolder(output));
             }
         }
@@ -64,11 +66,11 @@ public sealed partial class BackgroundEngineTests
         await using var session = await BackgroundRuntime.OpenAsync(ct, containment);
         var profile = BackgroundTransfers.Profile;
         var jobs = BackgroundQueue.Available(ct);
-        Assert.Equal(3, jobs.Length);
+        Assert.Equal(6, jobs.Length);
         foreach (var job in jobs)
         {
             var review = BackgroundQueue.Prepare(job, ct);
-            if (Path.GetFileName(job.Job.FirstSource) == "archived.bin")
+            if (Path.GetFileNameWithoutExtension(job.Job.FirstSource) == "archived")
                 Assert.Throws<OperationCanceledException>(() => BackgroundQueue.TransferOwnership(review, ct,
                     at => { if (at == "archived") throw new OperationCanceledException(); }));
             else BackgroundQueue.TransferOwnership(review, ct);
@@ -88,22 +90,24 @@ public sealed partial class BackgroundEngineTests
             using (new TransferTicket(id, engine.TicketPrefix(id), requireNewLease: true))
                 Assert.Throws<IOException>(() => BackgroundQueue.ReturnUnaccepted(item, ct));
             await Assert.ThrowsAsync<InvalidOperationException>(() =>
-                monitor.ReturnSavedCopyAsync(item, "stale", ct));
+                monitor.ReturnSavedTransferAsync(item, "stale", ct));
             if (cut != "archived")
             {
                 await InterruptHandoffAsync(root, id, cut, containment, ct);
                 Assert.Equal(cut == "returned", File.Exists(ordinary));
             }
             Assert.False(File.Exists(proposal));
-            if (cut != "returned") await monitor.ReturnSavedCopyAsync(item, shown.Epoch!, ct);
+            if (cut != "returned") await monitor.ReturnSavedTransferAsync(item, shown.Epoch!, ct);
             Assert.Equal(item.Hash, Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(File.ReadAllBytes(ordinary))));
             Assert.Throws<IOException>(() => BackgroundQueue.ReturnUnaccepted(item, ct));
         }
         Assert.Equal(0, (await session.Client.GetLocalCopyPageAsync("", 0, 0, 64, ct)).HighWater);
         Assert.True(await BackgroundRuntime.StopAsync(ct));
-        Assert.Equal(3, store.Available().Count);
+        var restored = store.Available();
+        Assert.Equal(6, restored.Count);
+        Assert.Equal(3, restored.Count(job => job.Move));
         Assert.Empty(Directory.EnumerateFileSystemEntries(output + "-away"));
-        Assert.Equal(3, Directory.EnumerateFiles(input + "-away").Count());
+        Assert.Equal(6, Directory.EnumerateFiles(input + "-away").Count());
     }
 
     [StagedFact]
@@ -133,7 +137,7 @@ public sealed partial class BackgroundEngineTests
                         requests.Count % 2 == 1 ? FileRevision.CheckTransferFolder(output) : null);
                     requests.Add(cut, ticket.Header.Id);
                 }
-                using var move = store.Reserve([ignored], output, true);
+                using var move = store.Reserve([ignored, Path.Combine(input, "published.bin")], output, true);
                 using var started = store.Reserve([ignored], output, false);
                 started.Mark(SavedTransferState.Running);
             }

@@ -1,6 +1,3 @@
-using System.Runtime.InteropServices;
-using Microsoft.Win32.SafeHandles;
-
 namespace SimpleFile.Core;
 
 internal sealed record EngineConflictReview(IReadOnlyList<string> Existing, int NewFiles,
@@ -24,13 +21,7 @@ internal sealed partial class ExplorerEngineRoute
     {
         internal string Original => Path.Combine(Folder, Path.GetFileName(Source));
         internal string Target => Alternate ?? Original;
-        // The authenticated identities bind the volume and directory on
-        // each side. A different letter also requires explicit staged move
-        // consent even when the reported volume numbers coincide.
-        // A missing parent is only a preview. The scan rejects mount
-        // points. Verify the actual destination identity after creation.
-        internal bool AcrossVolumes => Source[0] != Folder[0] || To.Length > 0 &&
-            !From.AsSpan(0, From.IndexOf('.')).SequenceEqual(To.AsSpan(0, To.IndexOf('.')));
+        internal bool AcrossVolumes => new TransferParents(From, To).RequiresVerifiedMove(Source, Folder);
     }
 
     internal Task<TransferOperationViewModel[]> EnqueueAsync(TransferManagerViewModel manager,
@@ -257,23 +248,8 @@ internal sealed partial class ExplorerEngineRoute
         if (revision.Length == 0 || revision.EndsWith(".0", StringComparison.Ordinal) ||
             !NativePath.VerbatimForm(path).Equals(SyncPaths.ResolvedPath(file.SafeFileHandle), StringComparison.OrdinalIgnoreCase))
             throw new IOException($"Cannot verify {path}.");
-        RequireSingleStream(file.SafeFileHandle, path);
+        if (!move && !FileRevision.HasSingleDataStream(file.SafeFileHandle))
+            throw new IOException($"Cannot copy files with additional or unverifiable data streams. Check {path}.");
         return revision;
     }
-
-    private static void RequireSingleStream(SafeFileHandle handle, string source)
-    {
-        // FILE_STREAM_INFO. One unnamed stream fits easily. Refuse multiple
-        // entries, a named first entry, or incomplete enumeration. The engine
-        // makes the authoritative check again through its own handle.
-        const uint fileStreamInfo = 7;
-        var info = new byte[64];
-        if (!ReadStreams(handle, fileStreamInfo, info, (uint)info.Length) ||
-            BitConverter.ToUInt32(info, 0) != 0 || BitConverter.ToUInt32(info, 4) != 14 ||
-            System.Text.Encoding.Unicode.GetString(info, 24, 14) != "::$DATA")
-            throw new IOException($"Cannot copy files with additional or unverifiable data streams. Check {source}.");
-    }
-
-    [DllImport("kernel32.dll", EntryPoint = "GetFileInformationByHandleEx")]
-    private static extern bool ReadStreams(SafeFileHandle file, uint kind, [Out] byte[] info, uint size);
 }

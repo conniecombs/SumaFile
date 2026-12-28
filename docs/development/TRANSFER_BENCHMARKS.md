@@ -7,6 +7,7 @@ Choose the measurement that answers your question.
 | Does a change add a read, write, flush or directory listing? | [Operation budgets](#operation-budgets) |
 | How fast are these drives for common copies? | [Quick comparison](#measuring-a-transfer) |
 | Which writer, route or setting accounts for a difference? | [Paired hardware kit](#paired-windows-and-synology-measurements) |
+| Can one stalled observer slow another transfer? | [Paired background engine measurements](BACKGROUND_TRANSFERS.md#measure-a-stalled-observer) |
 | Did performance change between two SumaFile revisions? | [Transfer validation](TRANSFER_VALIDATION.md#interpreting-performance) and the [measurement protocol](TECHNICAL_DEBT.md#measuring-regressions) |
 | How does Automatic select a starting limit? | [Route calibration](TRANSFER_CALIBRATION.md) |
 

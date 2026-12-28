@@ -118,10 +118,10 @@ internal sealed partial class PilotInstallation
         // Bind the service's decoding of full and retained changes to the
         // exact bytes we will inspect after the owner exits.
         var catalog = atFreeze ? null : CatalogDigest(profile);
-        var page = await client.GetLocalCopyPageAsync("", 0, 0, 64, ct);
-        LocalCopyReplay.ValidatePage(page, "", 0, 0, 64);
+        var scan = await LocalCopyScan.StartAsync(client, 64, ct);
+        var page = scan.First;
         var capturedActive = page.ActiveOperations;
-        if (page.Epoch != owner.Epoch || page.HighWater > 65536) throw new InvalidDataException("Invalid catalog prefix.");
+        if (page.Epoch != owner.Epoch) throw new InvalidDataException("Invalid catalog prefix.");
         long receipt = 0;
         while (true)
         {
@@ -142,10 +142,7 @@ internal sealed partial class PilotInstallation
                 operations[change.OperationId] = change.State;
             }
             if (!page.HasMore) break;
-            var after = page.NextSequence;
-            var through = page.HighWater;
-            page = await client.GetLocalCopyPageAsync(owner.Epoch, after, through, 64, ct);
-            LocalCopyReplay.ValidatePage(page, owner.Epoch, after, through, 64);
+            page = await scan.ReadAsync(page.NextSequence, ct);
         }
         var accepted = Fingerprint(operations.Keys.Order(StringComparer.Ordinal).ToArray());
         if (capturedActive is not null && !capturedActive.ToHashSet(StringComparer.Ordinal)

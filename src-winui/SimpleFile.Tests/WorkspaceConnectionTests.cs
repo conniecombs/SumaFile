@@ -96,7 +96,7 @@ public sealed partial class WorkspaceConnectionTests
     [Fact]
     public void BrowserRestartBudgetAgesAttemptsIndependently()
     {
-        var budget = new BrowserRestartBudget();
+        var budget = new ProcessRestartBudget("Service restart limit.");
         var window = PilotEndpoint.CrashWindowSeconds * 1000L;
         budget.Reserve(0);
         budget.Reserve(200);

@@ -110,6 +110,7 @@ public sealed partial class BackgroundEngineTests
             })!;
             await probe.WaitForExitAsync(ct);
             Assert.Equal(expected, probe.ExitCode);
+            Checked(expected == 0 ? "writer released" : "writer held");
         }
     }
 }

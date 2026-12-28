@@ -51,7 +51,7 @@ internal static class LocalCopyMigration
         var archived = Exists(archive);
         var fenced = Exists(owner);
         if (archived && !fenced) throw new InvalidDataException("The saved ticket has no migration owner.");
-        var original = Inspect(ticket, archived ? archive : path, source, destination, folder);
+        var original = Inspect(ticket, archived ? archive : path, source, destination, folder, move: false);
         var operation = id.ToString("N");
         var binding = string.Join('\0', "queued-copy-v1", profile, operation, original.Hash, source, revision,
             destination, folder.Resolved, folder.Identity);
@@ -173,7 +173,7 @@ internal static class LocalCopyMigration
     }
 
     internal static (string Revision, string Hash) Inspect(TransferTicket ticket, string path,
-        string source, string destination, TransferTarget folder)
+        string source, string destination, TransferTarget folder, bool move)
     {
         using var file = OpenTicket(path);
         using var db = new LocalDatabase(path, readOnly: true);
@@ -183,8 +183,8 @@ internal static class LocalCopyMigration
             db.Scalar("SELECT count(*) FROM sqlite_schema WHERE type='table' AND name IN ('job','items')") != 2 ||
             db.Scalar("SELECT count(*) FROM sqlite_schema WHERE type='table' AND name='folder'") != version - 1 ||
             db.Scalar("SELECT count(*) FROM items") != 1)
-            throw new InvalidDataException("Expected a single queued version 1 or 2 copy. Sync reviews stay in the original queue.");
-        ticket.RequireQueuedCopy(db, source, destination, folder);
+            throw new InvalidDataException("Expected a single queued version 1 or 2 transfer. Sync reviews stay in the original queue.");
+        ticket.RequireQueuedTransfer(db, source, destination, folder, move);
         return (FileRevision.ViewerVersion(file), Convert.ToHexString(SHA256.HashData(file)));
     }
 }

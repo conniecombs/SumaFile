@@ -6,10 +6,10 @@ namespace SimpleFile.Tests;
 
 public sealed partial class BackgroundEngineTests
 {
-    [StagedFact]
+    [StagedFact(installationGate: true)]
     public async Task InstallationExcludesMaintenanceAndWaitsForVoluntaryExit()
     {
-        if (Environment.GetEnvironmentVariable("SUMAFILE_BACKGROUND_GATE_PROBE") != "1") return;
+        Assert.Equal("1", Environment.GetEnvironmentVariable("SUMAFILE_BACKGROUND_GATE_PROBE"));
         var root = Environment.GetEnvironmentVariable("SUMAFILE_BACKGROUND_TEST_ROOT")!;
         var app = BackgroundTransfers.Install;
         using var profile = new TestProfile(root, "installation-gate");
@@ -44,7 +44,7 @@ public sealed partial class BackgroundEngineTests
         using (WriterModeGate.EnterInstallation()) await Probe(3);
         // The ordinary Rust service opens the same shared event itself.
         using var handoff = WriterModeGate.EnterInstallation();
-        await using (var session = new BackendSession())
+        await using (var session = new BackendSession { PreloadShellLocations = false })
         {
             await session.StartAsync(ct);
             handoff.Dispose();
@@ -81,5 +81,6 @@ public sealed partial class BackgroundEngineTests
         }
         await Probe(0);
         using (WriterModeGate.EnterInstallation()) { }
+        Checked("installation gate");
     }
 }

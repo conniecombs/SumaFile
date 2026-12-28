@@ -357,7 +357,35 @@ an archive, an active provider and a pinned panel. Change selection while
 a menu is open and verify that a stale command cannot act on the new
 selection. Check text scaling, high contrast and screen reader output.
 The offscreen probe covers menu construction, light and dark themes,
-compact layout and command availability. It does not load external plugins.
+compact layout and command availability. It checks the styled buttons
+for horizontal and vertical clipping and measures the gap before Commands
+over 16 layouts. At a fixed width of 680 effective pixels it tries 100%,
+125%, 150% and 200% font sizes, then restores them. It also sweeps across
+the caption threshold in both directions and checks that each native menu
+closes when its anchor disappears during a resize. This leaves Windows
+accessibility and display settings untouched.
+
+For a manifest-only run, add **-MenuLoad -MenuManifests** followed by
+the absolute path to a trusted, locally staged **plugins** directory
+on a fixed drive. The runner copies the bundled list and three plugin
+manifests. It checks their hashes and runs discovery with backend startup
+disabled. It verifies Git and Remote command labels on all 28 visits each
+to Plugins and the palette, then disables Git with a disposable approval
+store and checks the previous command is stale. The report records the
+versions, hashes and command counts. This exercises the contribution
+catalog. It cannot verify the original ZIPs, activation or remote I/O.
+
+Add **-MenuLoad** alongside **-DesktopSmoke** for the optional load test.
+It stages the browsing service and creates disposable directories with
+10,000 and 100,000 real entries. Each size runs idle and while copying.
+The probe checks destination bytes and retires each temporary copy.
+The runner records raw samples in the results directory and summarizes
+menu, palette and dispatcher timing with process resource measurements
+in the menuLoad section of pilot-evidence.json. Run
+`node scripts/summarize-menu-load.mjs <menu-report.json>` to check
+the samples again. The 100 ms menu opening p95 is a local target.
+A run at one display scale cannot establish a regression against a
+previous build or qualify the accessibility and plugin combinations.
 
 ## Ownership and recovery
 

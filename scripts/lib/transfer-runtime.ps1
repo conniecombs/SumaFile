@@ -1,4 +1,20 @@
 #requires -Version 5.1
+# The desktop and supervisor embed this inventory. Keep its order stable
+# because each file name participates in the generation digest.
+function Get-TransferRuntimeFiles {
+    $path = Join-Path $PSScriptRoot '..\..\src-winui\SimpleFile.Core\BackgroundRuntime.files'
+    $names = @(Get-Content -LiteralPath $path -Encoding UTF8 -ErrorAction Stop)
+    $seen = @{}
+    foreach ($name in $names) {
+        if ($name -cnotmatch '^[A-Za-z0-9][A-Za-z0-9._-]*\.(exe|dll|json|xbf|pri)$' -or $seen.ContainsKey($name)) {
+            throw "Invalid or repeated transfer runtime file: $name"
+        }
+        $seen[$name] = $true
+    }
+    if (!$names.Count) { throw 'Missing transfer runtime inventory.' }
+    $names
+}
+
 # A solution build maps the app to x64. A project build (dotnet run)
 # has no platform segment. Both directories may exist after a rebuild.
 function Get-DebugDesktopDirectory {

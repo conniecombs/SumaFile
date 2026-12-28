@@ -3,6 +3,7 @@ using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Input;
 using SimpleFile.Core;
+using Windows.Foundation;
 using Windows.System;
 
 namespace SimpleFile.App;
@@ -28,9 +29,12 @@ internal sealed class ClassicMenuView : Grid
     private readonly StackPanel _headings = new() { Orientation = Orientation.Horizontal, Spacing = 1 };
     private readonly Button _compact;
     private readonly Button _commands;
+    private readonly FontIcon _commandIcon = new() { Glyph = "\uE756", FontSize = 14 };
+    private readonly TextBlock _captionMeasure = new();
     private readonly TextBlock _caption = new() { Text = "Commands", FontSize = 13 };
     private readonly List<Button> _buttons = [];
     private Button? _open;
+    private Button? _returnHeading;
     private string[] _shortcuts = [];
 
     internal ClassicMenuView(Style? style, Func<ClassicMenuSnapshot?> capture, Func<MenuFlyoutItem, Task> invoke,
@@ -56,24 +60,64 @@ internal sealed class ClassicMenuView : Grid
         {
             Style = style, Padding = new Thickness(10, 0, 10, 0), MinHeight = 32,
             Content = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 7,
-                Children = { new FontIcon { Glyph = "\uE756", FontSize = 14 }, _caption } },
+                Children = { _commandIcon, _caption } },
         };
         Identify(_commands, "Commands", "Commands");
         _commands.Click += (_, _) => commands();
         SetColumn(_commands, 1);
         Children.Add(_commands);
-        SizeChanged += (_, e) =>
+    }
+
+    protected override Size MeasureOverride(Size availableSize)
+    {
+        // Font or text scale changes can invalidate the strip without changing
+        // its bounds. Measure the individual headings even in compact mode.
+        var unconstrained = new Size(double.PositiveInfinity, double.PositiveInfinity);
+        foreach (var button in _buttons) button.Measure(unconstrained);
+        var headings = _buttons.Sum(b => b.DesiredSize.Width) + (_buttons.Count - 1) * _headings.Spacing;
+        var remaining = availableSize.Width - Padding.Left - Padding.Right - Math.Max(560, headings);
+        _commandIcon.Measure(unconstrained);
+        var icon = _commandIcon.DesiredSize.Width + _commands.Padding.Left + _commands.Padding.Right
+            + _commands.BorderThickness.Left + _commands.BorderThickness.Right;
+        // A collapsed caption reports zero. Measure its text separately to
+        // avoid repeatedly showing and hiding it during the same layout pass.
+        _captionMeasure.Text = _caption.Text;
+        _captionMeasure.FontSize = _caption.FontSize;
+        _captionMeasure.FontFamily = _caption.FontFamily;
+        _captionMeasure.FontWeight = _caption.FontWeight;
+        _captionMeasure.Measure(unconstrained);
+        var labeled = icon + ((StackPanel)_commands.Content).Spacing + _captionMeasure.DesiredSize.Width;
+        const double gap = 8;
+        var compact = remaining < icon + gap;
+        _caption.Visibility = remaining >= labeled + gap ? Visibility.Visible : Visibility.Collapsed;
+        SetCompact(compact);
+        return base.MeasureOverride(availableSize);
+    }
+
+    private void SetCompact(bool compact)
+    {
+        if (compact == (_compact.Visibility == Visibility.Visible)) return;
+        // Expose the replacement before hiding a focused button. Otherwise
+        // XAML can move keyboard focus into an unrelated toolbar or pane.
+        var focused = XamlRoot is null ? null : FocusManager.GetFocusedElement(XamlRoot) as Button;
+        UIElement next = compact ? _compact : _headings;
+        UIElement previous = compact ? _headings : _compact;
+        next.Visibility = Visibility.Visible;
+        if (compact && focused is not null && _buttons.Contains(focused))
         {
-            // A collapsed StackPanel reports a width of zero. Measure the
-            // buttons for the active text scale even when expanding again.
-            foreach (var button in _buttons)
-                button.Measure(new Windows.Foundation.Size(double.PositiveInfinity, double.PositiveInfinity));
-            var needed = Math.Max(560, _buttons.Sum(b => b.DesiredSize.Width) + (_buttons.Count - 1) * _headings.Spacing);
-            var compact = e.NewSize.Width < needed + 76;
-            _caption.Visibility = e.NewSize.Width < needed + 158 ? Visibility.Collapsed : Visibility.Visible;
-            _headings.Visibility = compact ? Visibility.Collapsed : Visibility.Visible;
-            _compact.Visibility = compact ? Visibility.Visible : Visibility.Collapsed;
-        };
+            _returnHeading = focused;
+            _compact.Focus(FocusState.Keyboard);
+        }
+        else if (!compact && focused == _compact)
+            (_returnHeading ?? _buttons[0]).Focus(FocusState.Keyboard);
+        previous.Visibility = Visibility.Collapsed;
+        // WinUI popups outlive a collapsed anchor. Dismiss the old snapshot
+        // after layout, unless another heading opened or the strip reverted.
+        if (_open is not { } owner || (owner == _compact) == compact) return;
+        DispatcherQueue.TryEnqueue(() =>
+        {
+            if (_open == owner && previous.Visibility == Visibility.Collapsed) owner.Flyout.Hide();
+        });
     }
 
     internal void SetKeys(IEnumerable<string> shortcuts, string? commandKeys)

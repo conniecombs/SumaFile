@@ -4,11 +4,12 @@
 [CmdletBinding()]
 # -TestCommands uses Windows UI Automation with that copy and disposable folders.
 param([string]$SevenZip = '7z.exe', [switch]$WriteHashes, [switch]$TestLauncher,
-    [switch]$TestCommands, [switch]$RequireUpdaterSignature)
+    [switch]$TestCommands, [switch]$RequireUpdaterSignature, [string]$BackgroundResults)
 
 Set-StrictMode -Version 3.0
 $ErrorActionPreference = 'Stop'
 . "$PSScriptRoot\lib\payload-ownership.ps1"
+. "$PSScriptRoot\lib\transfer-runtime.ps1"
 $root = (Resolve-Path -LiteralPath "$PSScriptRoot\..").Path
 $dist = "$root\dist\winui"
 $payload = "$dist\payload"
@@ -172,9 +173,13 @@ if ($TestCommands) { . "$PSScriptRoot\lib\smoke-release-commands.ps1" }
 
 Assert-WinUIPayloadOwnership -Path $payload
 $expected = Read-Payload $payload
-foreach ($required in 'SumaFile.exe','simplefile-service.exe','sumafile-engine.exe','SumaFile.Supervisor.exe',
-    'SumaFile.Supervisor.dll','SumaFile.Supervisor.runtimeconfig.json','SumaFile.Supervisor.deps.json','BackgroundTransferWindow.xbf') {
+foreach ($required in Get-TransferRuntimeFiles) {
     if (!$expected.ContainsKey($required)) { throw "The WinUI payload is missing $required." }
+}
+if ($PSBoundParameters.ContainsKey('BackgroundResults')) {
+    . "$PSScriptRoot\lib\background-evidence.ps1"
+    Assert-BackgroundPackageResults $BackgroundResults $expected
+    Write-Host 'Verified the production process results against the packaged transfer runtime.'
 }
 $notices = Get-Content -LiteralPath "$payload\THIRD-PARTY.json" -Raw | ConvertFrom-Json
 if ($notices.schema -ne 1 -or (Get-PackageDigest "$payload\THIRD-PARTY-NOTICES.txt") -cne $notices.noticesSha256 -or

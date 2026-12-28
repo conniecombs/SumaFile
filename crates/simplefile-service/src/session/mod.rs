@@ -1,3 +1,5 @@
+#[cfg(all(windows, feature = "durable-transfers"))]
+mod copy_replies;
 mod fact_jobs;
 mod io;
 mod jobs;
@@ -63,8 +65,7 @@ where
     #[cfg(not(all(windows, feature = "engine")))]
     let login_deadline: Option<tokio::time::Instant> = None;
     #[cfg(all(windows, feature = "durable-transfers"))]
-    let copy_replies =
-        crate::local_copy::active().then(|| std::sync::Arc::new(tokio::sync::Semaphore::new(32)));
+    let mut copy_replies = crate::local_copy::active().then(copy_replies::CopyReplies::new);
     let operations = std::sync::Arc::new(OperationRegistry::default());
     let searches = std::sync::Arc::new(OperationRegistry::default());
     let duplicate_scans = std::sync::Arc::new(OperationRegistry::default());
@@ -152,6 +153,14 @@ where
             match action {
                 Dispatch::Reply(response) => write_response(&writer, &response, deadline).await?,
                 #[cfg(all(windows, feature = "durable-transfers"))]
+                Dispatch::ReadLocalSnapshot { id, lookup } => {
+                    copy_replies
+                        .as_mut()
+                        .ok_or("No copy session")?
+                        .observe(id, lookup, &writer, &scheduler)
+                        .await?;
+                }
+                #[cfg(all(windows, feature = "durable-transfers"))]
                 Dispatch::WaitLocalCopy { id, mut waiter } => {
                     let sink = writer.clone();
                     tokio::spawn(async move {
@@ -171,13 +180,7 @@ where
                     // pipe. Already admitted workers never need these permits.
                     #[cfg(all(windows, feature = "durable-transfers"))]
                     let slot = match &copy_replies {
-                        Some(limit) => Some(
-                            limit
-                                .clone()
-                                .acquire_owned()
-                                .await
-                                .map_err(|e| e.to_string())?,
-                        ),
+                        Some(replies) => Some(replies.reserve().await?),
                         None => None,
                     };
                     jobs::spawn_blocking_reply(

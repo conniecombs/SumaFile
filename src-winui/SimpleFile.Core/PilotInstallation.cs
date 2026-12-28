@@ -73,6 +73,7 @@ internal sealed record PilotSelection(int Version, string InstallId, string Runt
         9 => (Replacements, 4),
         10 => (VerifiedMoves, 5),
         11 => (FolderCreation, 6),
+        12 => throw new InvalidDataException("Cross-volume folder tickets require the production background profile."),
         _ => throw new InvalidDataException("Unknown or unsettled ticket layout."),
     };
 

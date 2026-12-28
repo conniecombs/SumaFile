@@ -94,10 +94,9 @@ function Resolve-Tool {
 function Assert-Payload {
     param([Parameter(Mandatory = $true)][string]$Directory)
 
-    foreach ($required in @("SumaFile.exe", "simplefile-service.exe", "sumafile-engine.exe", "SumaFile.Supervisor.exe",
-        "SumaFile.Supervisor.dll", "SumaFile.Supervisor.deps.json", "SumaFile.Supervisor.runtimeconfig.json",
-        "BackgroundTransferWindow.xbf", "sumafile-media.exe", "sumafile-video.exe", "LICENSE-oculante.txt",
-        "LICENSE.txt", "THIRD-PARTY-NOTICES.txt", "THIRD-PARTY.json", "resources.pri", "MainWindow.xbf")) {
+    $requiredFiles = @(Get-TransferRuntimeFiles) + @("sumafile-media.exe", "sumafile-video.exe",
+        "LICENSE-oculante.txt", "LICENSE.txt", "THIRD-PARTY-NOTICES.txt", "THIRD-PARTY.json")
+    foreach ($required in $requiredFiles) {
         $path = Join-Path $Directory $required
         if (-not (Test-Path -LiteralPath $path)) {
             throw "WinUI payload is missing $required under $Directory."

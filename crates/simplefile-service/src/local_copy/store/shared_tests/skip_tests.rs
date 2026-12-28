@@ -105,7 +105,7 @@ fn skip_only_survives_restart_and_failed_conversion_then_replays_the_original_re
             drop(shared);
 
             let shared = Shared::open(profile).unwrap();
-            let job = attached(profile, &shared, FIRST);
+            let mut job = attached(profile, &shared, FIRST);
             assert_eq!(job.replay_skip(SECOND, &version).unwrap(), Some(receipt));
             assert_committed_outcome(profile, &shared, 3, "failed");
         });

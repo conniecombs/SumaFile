@@ -40,11 +40,18 @@ for fixtures, installed packages and physical storage separate.
 | Check | Evidence required | Result and evidence |
 | --- | --- | --- |
 | Source and contracts | Run `npm run check`, [live Windows Search](../CONTRIBUTING.md#live-windows-search) and [recovery validation](TRANSFER_VALIDATION.md). Check catalog replay, interrupted copies, command availability and Undo after two restarts. | |
+| Production transfers | Run the [process suite](BACKGROUND_TRANSFERS.md#local-qualification) against the packaged desktop with `-DesktopSmoke -InstallationGate -TransferLoad`. Keep its results together. Run `verify-winui-packages.ps1 -RequireUpdaterSignature -BackgroundResults <results-directory>` and inspect each performance warning. Record physical drive checks separately. | |
 | Managed pilot | Run [the expanded offline suite](MANAGED_UPDATE_PILOT.md#g12-installation-ownership) with `-DesktopSmoke -Bridge -Delta -Msi -Soak` from unelevated PowerShell. Review [the six journeys](MANAGED_UPDATE_PILOT.md#g11-local-candidate-check) against one unchanged build. Attach the TRX, evidence JSON and reports. Account for optional skips and repeat the installed cases separately. Require one selection and one receipt per completed operation. | |
 | Delivery | Record [installer component comparisons](MANAGED_UPDATE_PILOT.md#installer-component-comparisons) and [distribution file measurements](MANAGED_UPDATE_PILOT.md#distribution-file-measurements). Compare full, whole-file and binary delta paths against the same signed target. Verify exact final paths, lengths and hashes. Exercise corrupt or missing bases, truncated changes, output limits and low space. Record fallback, transferred bytes including overhead, temporary disk, CPU, peak memory and wall time idle and while copying. | |
 | Package contents | Run [package verification](../../scripts/verify-winui-packages.ps1) against the candidate. Check ZIP, Setup and MSI payloads, optional components and startup. Save extraction results separately from installation. | |
 | Installed lifecycle | Complete the disposable VM checks below with the actual historic and candidate packages. Record setup logs and ownership before and after each transition. | |
 | Physical storage | Follow [remaining validation](../VALIDATION.md#remaining-validation) on disposable SSD, HDD, removable and network storage. Test interruption, disconnection and power loss separately from process exits. Reconnect, restart twice and verify independent copies. | |
+
+For a delivery rehearsal attach the [seven reconstructed trees and independent
+check](MANAGED_UPDATE_PILOT.md#reconstruct-the-extracted-distributions)
+before retiring scratch copies. Record which predecessor, feature set and
+file-size policy each result covers. Keep the signed-release row open when
+using a local key or reconstructed source packages.
 
 ## Disposable Windows installations
 

@@ -43,6 +43,7 @@ pub(crate) fn submit_move(request: SubmitMove) -> Result<LocalCopyReceipt, Strin
     }
     let from = Path::new(&request.source);
     let to = Path::new(&request.destination);
+    super::scope::require_rename_drive(from, to)?;
     let reservation = shared.admission.try_reserve(id, &[], &[from, to])?;
     job.check_parents(&reservation)?;
     let file = history::hold_owned(from, stamp)?;

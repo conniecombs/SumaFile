@@ -52,7 +52,7 @@ public sealed partial class BackgroundTransferWindow
         });
     }
 
-    private void ImportClick(object sender, RoutedEventArgs args) => Run("Saved copies", ImportAsync);
+    private void ImportClick(object sender, RoutedEventArgs args) => Run("Saved transfers", ImportAsync);
 
     private async Task ImportAsync()
     {
@@ -62,14 +62,15 @@ public sealed partial class BackgroundTransferWindow
         if (_closed) return;
         if (available.Length == 0)
         {
-            Notice.Text = _warning = "No eligible saved copies. Only unstarted single-file copies without a saved policy can move to background mode.";
+            Notice.Text = _warning = "No eligible saved transfers. Choose an unstarted single-file copy or move without a saved policy.";
             return;
         }
         var jobs = new ListView { ItemsSource = available, MaxHeight = 320, SelectionMode = ListViewSelectionMode.Single };
-        Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(jobs, "Unstarted copies");
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(jobs, "Unstarted transfers");
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetAutomationId(jobs, "BackgroundSavedJobs");
         var choose = new ContentDialog
         {
-            XamlRoot = Content.XamlRoot, Title = "Choose an unstarted copy", Content = jobs,
+            XamlRoot = Content.XamlRoot, Title = "Choose an unstarted transfer", Content = jobs,
             PrimaryButtonText = "Review", SecondaryButtonText = "Return to queue…", CloseButtonText = "Cancel",
             IsPrimaryButtonEnabled = false, IsSecondaryButtonEnabled = false,
             DefaultButton = ContentDialogButton.Close,
@@ -89,14 +90,18 @@ public sealed partial class BackgroundTransferWindow
         if (result != ContentDialogResult.Primary) return;
         var review = await Task.Run(() => BackgroundQueue.Prepare(item, ct), ct);
         if (_closed) return;
+        var effect = review.VerifiedMove
+            ? "SumaFile will verify the copy on the other drive before moving the source file into recovery storage. Keep both drives connected."
+            : item.Job.Move ? "The file will leave its current folder and move to the selected destination."
+            : "The original file will stay in place.";
         var confirm = new ContentDialog
         {
-            XamlRoot = Content.XamlRoot, Title = "Start this copy in the background?",
+            XamlRoot = Content.XamlRoot, Title = item.Job.Move ? "Move this file in the background?" : "Copy this file in the background?",
             Content = EngineConflictDialog.ReviewContent(
-                "SumaFile will move the saved job out of the ordinary queue and copy this version of the file. " +
-                "The original job record will be archived. Existing files will stay untouched.",
-                [$"Copy from\n{item.Job.FirstSource}", $"To\n{item.Target}", $"Job {item.Job.Id:N}"]),
-            PrimaryButtonText = "Start copy", CloseButtonText = "Cancel", DefaultButton = ContentDialogButton.Close,
+                effect + " SumaFile will archive the original queue record. No existing file will be replaced.",
+                [$"{item.Verb} from\n{item.Job.FirstSource}", $"To\n{item.Target}", $"Job {item.Job.Id:N}"]),
+            PrimaryButtonText = item.Job.Move ? "Start move" : "Start copy",
+            CloseButtonText = "Cancel", DefaultButton = ContentDialogButton.Close,
         };
         if (await DialogHost.ShowAsync(confirm) != ContentDialogResult.Primary || _closed) return;
         await _poll;
@@ -107,16 +112,16 @@ public sealed partial class BackgroundTransferWindow
     {
         var confirm = new ContentDialog
         {
-            XamlRoot = Content.XamlRoot, Title = "Return this saved copy to the ordinary queue?",
+            XamlRoot = Content.XamlRoot, Title = "Return this transfer to the ordinary queue?",
             Content = EngineConflictDialog.ReviewContent(
-                "The job will stay queued. This won’t start the copy or change either file.",
-                [$"Copy from {item.Job.FirstSource}", $"Copy to {item.Target}"]),
+                "The job will stay queued. This won’t start the transfer or change either file.",
+                [$"{item.Verb} from {item.Job.FirstSource}", $"To {item.Target}"]),
             PrimaryButtonText = "Return to queue", CloseButtonText = "Cancel", DefaultButton = ContentDialogButton.Close,
         };
         if (await DialogHost.ShowAsync(confirm) != ContentDialogResult.Primary || _closed) return;
         await _poll;
         if (_closed) return;
-        await UpdateAsync(action: (monitor, token) => monitor.ReturnSavedCopyAsync(item, epoch, token));
+        await UpdateAsync(action: (monitor, token) => monitor.ReturnSavedTransferAsync(item, epoch, token));
         if (!_closed && _state is not null)
             Notice.Text = _warning = "Returned to the ordinary queue. Stop background mode before opening that queue.";
     }

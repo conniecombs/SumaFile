@@ -46,10 +46,9 @@ internal sealed partial class ExplorerEngineRoute
 
     private async Task<List<Observed>> DiscoverAsync(NamedPipeJsonClient client, CancellationToken ct)
     {
-        var page = await client.GetLocalCopyPageAsync("", 0, 0, 64, ct).ConfigureAwait(false);
-        LocalCopyReplay.ValidatePage(page, "", 0, 0, 64);
-        if (page.Epoch != _epoch) throw new InvalidDataException("Unexpected engine restart.");
-        var active = await LocalCopyReplay.ActiveAsync(client, page, ct).ConfigureAwait(false);
+        var scan = await LocalCopyScan.StartAsync(client, 64, ct).ConfigureAwait(false);
+        if (scan.First.Epoch != _epoch) throw new InvalidDataException("Unexpected engine restart.");
+        var active = await scan.ActiveAsync(ct).ConfigureAwait(false);
         var result = new List<Observed>();
         foreach (var id in active)
         {

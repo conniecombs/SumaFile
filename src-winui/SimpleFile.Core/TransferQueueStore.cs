@@ -386,16 +386,16 @@ public sealed class TransferTicket : IDisposable
 
     // Read only an already pinned database. This path must never create a
     // missing job, recover a journal, or relax a saved destination check.
-    internal void RequireQueuedCopy(LocalDatabase db, string source, string destination, TransferTarget folder)
+    internal void RequireQueuedTransfer(LocalDatabase db, string source, string destination, TransferTarget folder, bool move)
     {
         ReadHeader(db);
-        if (!_hasChecksums || Header is not { State: SavedTransferState.Queued, Move: false, Count: 1, Policy: null }
+        if (!_hasChecksums || Header is not { State: SavedTransferState.Queued, Count: 1, Policy: null } || Header.Move != move
             || Header.Destination != folder.Path || Header.FirstSource != source
             || Header.ChosenFolder is { } chosen && (chosen.Identity.Length == 0 || chosen != folder))
-            throw new InvalidDataException("Only a verified, never-started single copy can be migrated.");
+            throw new InvalidDataException("Expected the reviewed, never-started single-file transfer.");
         var item = ReadItems(db, 0, null, default).Single();
         if (item.Source != source || item.Destination != destination)
-            throw new InvalidDataException("The queued copy differs from the reviewed file.");
+            throw new InvalidDataException("The queued transfer differs from the reviewed file.");
     }
 
     private TransferItemRequest[] ReadItems(LocalDatabase db, int offset, int? limit, CancellationToken token)

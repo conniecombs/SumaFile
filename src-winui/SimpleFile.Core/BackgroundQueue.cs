@@ -3,7 +3,7 @@ using System.Security.Cryptography;
 
 namespace SimpleFile.Core;
 
-// Only user-selected, never-started single copies can change owners. An
+// Only user-selected, never-started single files can change owners. An
 // original and a published engine proposal may never both be runnable.
 // An interruption between the two renames leaves the original intact in
 // the background profile and requires another explicit user review.
@@ -11,11 +11,24 @@ internal static class BackgroundQueue
 {
     internal sealed record Candidate(SavedTransfer Job, string Hash, string TicketRevision, bool Archived)
     {
-        public override string ToString() => (Archived ? "Continue handoff · " : "") + Job.Route;
+        internal string Verb => Job.Move ? "Move" : "Copy";
+        public override string ToString() => (Archived ? "Continue handoff · " : "") + Verb + " · " + Job.Route;
         internal string Target => Path.Combine(Job.Destination, Path.GetFileName(Job.FirstSource));
     }
 
-    internal sealed record Review(Candidate Copy, string Revision, TransferParents Parents);
+    internal sealed record Review(Candidate Selection, string Revision, TransferParents Parents)
+    {
+        internal bool VerifiedMove => Selection.Job.Move && Parents.RequiresVerifiedMove(Selection.Job.FirstSource, Selection.Target);
+
+        internal void RequireProposal(LocalCopyPilot.Intent intent)
+        {
+            var job = Selection.Job;
+            if (!intent.IsUnacceptedHandoff(job.FirstSource, Selection.Target, job.Move) ||
+                intent.Revision != Revision || intent.SourceParent != Parents.Source ||
+                intent.DestinationParent != Parents.Destination)
+                throw new IOException("The saved proposal changed or was already accepted. Check the transfer status.");
+        }
+    }
 
     private static string Profile => BackgroundTransfers.Profile;
     private static string Ordinary => SumaFilePaths.DataDirectory;
@@ -52,7 +65,7 @@ internal static class BackgroundQueue
                 using var file = OpenLegacy(path);
                 using var db = new LocalDatabase(path, ct, readOnly: true);
                 ticket.ReadHeader(db);
-                if (ticket.Header is not { State: SavedTransferState.Queued, Move: false, Count: 1, Policy: null } job)
+                if (ticket.Header is not { State: SavedTransferState.Queued, Count: 1, Policy: null } job)
                     continue;
                 var revision = FileRevision.ViewerVersion(file);
                 if (revision.Length == 0) continue;
@@ -90,7 +103,7 @@ internal static class BackgroundQueue
         Check(choice, null, ct, null);
 
     internal static Guid TransferOwnership(Review reviewed, CancellationToken ct, Action<string>? checkpoint = null) =>
-        Check(reviewed.Copy, reviewed, ct, checkpoint).Copy.Job.Id;
+        Check(reviewed.Selection, reviewed, ct, checkpoint).Selection.Job.Id;
 
     private sealed record Tickets(TransferTicket Legacy, string Ordinary, string Archived, string Proposal);
 
@@ -112,7 +125,7 @@ internal static class BackgroundQueue
         var proposal = newPrefix + ".queue";
         if (choice.Archived != LocalCopyScope.Vacant(path) || choice.Archived == LocalCopyScope.Vacant(archive)
             || !choice.Archived && !LocalCopyScope.Vacant(proposal))
-            throw new IOException("The saved copy already changed owners. Refresh the list.");
+            throw new IOException("The saved transfer already changed owners. Refresh the list.");
         RequireNoSidecars(path);
         RequireNoSidecars(archive);
         RequireNoSidecars(proposal);
@@ -125,7 +138,7 @@ internal static class BackgroundQueue
     }
 
     private static Review Check(Candidate choice, Review? approved, CancellationToken ct, Action<string>? checkpoint) =>
-        WithTickets(choice, ct, tickets => CheckCopy(tickets, choice, approved, ct, checkpoint));
+        WithTickets(choice, ct, tickets => CheckTransfer(tickets, choice, approved, ct, checkpoint));
 
     // No source or destination I/O. The user may be returning this record
     // precisely because one of the drives has gone away. Restoring the
@@ -138,7 +151,7 @@ internal static class BackgroundQueue
             var (legacy, path, archive, proposal) = tickets;
             var job = choice.Job;
             var savedFolder = job.ChosenFolder ?? new TransferTarget(job.Destination, "", "");
-            var original = LocalCopyMigration.Inspect(legacy, archive, job.FirstSource, choice.Target, savedFolder);
+            var original = LocalCopyMigration.Inspect(legacy, archive, job.FirstSource, choice.Target, savedFolder, job.Move);
             if (legacy.Header != job || original.Hash != choice.Hash || original.Revision != choice.TicketRevision)
                 throw new IOException("The archived job changed. Reopen the list.");
 
@@ -148,8 +161,7 @@ internal static class BackgroundQueue
                 using (var file = OpenLegacy(proposal))
                 {
                     var draft = LocalCopyPilot.ReadIntent(Profile, job.Id, ct);
-                    if (draft is not { Layout: 5, Accepted: false } || draft.Source != job.FirstSource ||
-                        draft.Destination != choice.Target)
+                    if (!draft.IsUnacceptedHandoff(job.FirstSource, choice.Target, job.Move))
                         throw new IOException("The engine proposal changed or was already accepted.");
                     revision = FileRevision.ViewerVersion(file);
                 }
@@ -173,7 +185,7 @@ internal static class BackgroundQueue
         });
     }
 
-    private static Review CheckCopy(Tickets tickets, Candidate choice, Review? approved, CancellationToken ct,
+    private static Review CheckTransfer(Tickets tickets, Candidate choice, Review? approved, CancellationToken ct,
         Action<string>? checkpoint)
     {
         var (legacy, path, archive, proposal) = tickets;
@@ -181,18 +193,22 @@ internal static class BackgroundQueue
         var source = choice.Job.FirstSource;
         var target = choice.Target;
         var output = choice.Job.Destination;
+        LocalCopyScope.RequireSelectable(source, target);
         using var parents = LocalCopyScope.Hold(Profile, Path.GetDirectoryName(source)!, output);
         using var input = FileRevision.OpenOrdinaryFile(source);
         if (!FileRevision.IsPlainInventoryFile(input.SafeFileHandle) || !LocalCopyScope.Vacant(target))
             throw new IOException("Choose one ordinary file and a vacant destination.");
         var reviewed = new Review(choice, FileRevision.ViewerVersion(input), TransferParents.Read(source, target));
         if (reviewed.Revision.Length == 0 || approved is not null && approved != reviewed)
-            throw new IOException("The source or one of its folders changed. Review the copy again.");
+            throw new IOException("The source or one of its folders changed. Review the transfer again.");
+        LocalCopyPilot.RequireSelectedSource(input, source, target,
+            choice.Job.Move ? reviewed.Revision : null, reviewed.VerifiedMove);
         var original = choice.Archived ? archive : path;
         using (OpenLegacy(original)) { }
-        var evidence = LocalCopyMigration.Inspect(legacy, original, source, target, FileRevision.CheckTransferFolder(output));
+        var evidence = LocalCopyMigration.Inspect(legacy, original, source, target,
+            FileRevision.CheckTransferFolder(output), choice.Job.Move);
         if (legacy.Header != choice.Job || evidence.Hash != choice.Hash || evidence.Revision != choice.TicketRevision)
-            throw new IOException("The queued copy changed. Reopen the list.");
+            throw new IOException("The queued transfer changed. Reopen the list.");
         if (!LocalCopyScope.Vacant(proposal)) VerifyProposal(reviewed, ct);
         if (approved is null) return reviewed;
 
@@ -206,7 +222,8 @@ internal static class BackgroundQueue
         if (LocalCopyScope.Vacant(proposal))
         {
             var draft = Path.Combine(Profile, $"proposal-{id:N}-{Guid.NewGuid():N}.tmp");
-            LocalCopyPilot.CreateBackgroundProposal(draft, id, source, target);
+            LocalCopyPilot.CreateBackgroundProposal(draft, id, source, target,
+                reviewed.Revision, reviewed.Parents, choice.Job.Move);
             checkpoint?.Invoke("prepared");
             FileRevision.MoveConfirmed(draft, proposal, FileRevision.Read(draft));
         }
@@ -217,12 +234,8 @@ internal static class BackgroundQueue
 
     private static void VerifyProposal(Review review, CancellationToken ct)
     {
-        var job = review.Copy.Job;
+        var job = review.Selection.Job;
         using var file = LocalCopyMigration.OpenTicket(Prefix(job.Id, true) + ".queue");
-        var proposal = LocalCopyPilot.ReadIntent(Profile, job.Id, ct);
-        if (proposal is not { Layout: 5, Accepted: false } || proposal.Source != job.FirstSource ||
-            proposal.Destination != review.Copy.Target || proposal.Revision != review.Revision ||
-            proposal.SourceParent != review.Parents.Source || proposal.DestinationParent != review.Parents.Destination)
-            throw new IOException("The saved proposal changed or was already accepted. Check the transfer status.");
+        review.RequireProposal(LocalCopyPilot.ReadIntent(Profile, job.Id, ct));
     }
 }

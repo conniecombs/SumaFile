@@ -302,7 +302,7 @@ public sealed partial class LocalCopyPilotTests
             switch (change)
             {
                 case "occupied": File.WriteAllText(f.Target, "occupied"); break;
-                case "hardlink": Assert.True(CreateHardLinkW(sentinel + ".link", f.Source, IntPtr.Zero)); break;
+                case "hardlink": NtfsTestFile.Link(sentinel + ".link", f.Source); break;
                 case "stream": File.WriteAllText(f.Source + ":extra", "stream"); break;
                 case "offline":
                     // Use a fresh revision. Rejection must come from the live

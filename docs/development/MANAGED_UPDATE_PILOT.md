@@ -69,7 +69,9 @@ requires the readers promised by that selection, even in an empty profile.
 The probe reads a version 2 shadow for the original copy layouts, version 3
 for moves or Keep both, version 4 for replacements, version 5 for verified
 moves and version 6 for folder creation. A mixed profile uses the highest
-required version.
+required version. Layout 6 is a pending conflict decision. Layout 12
+belongs to the production background profile and binds a second volume
+for folder creation. Neither layout is eligible for this trial.
 
 For [folder creation](ENGINE_EXPLORER.md#create-a-matching-folder) the
 trial checks the accepted proposal, terminal receipt and both parent
@@ -294,6 +296,38 @@ follow both shortcuts through another update and a rollback, preserve
 newer plugin data and reject damaged files or membership. Interrupted
 activation rechecks the old installation before rollback. See the
 [remaining VM matrix](MANAGED_BRIDGE_PREFLIGHT.md).
+
+### Historical Setup inputs
+
+With 7-Zip on PATH, add `-BridgePackages` to a run with `-Bridge`. Supply
+an absolute path to a UTF-8 text file with exactly three lines. Each line
+has a trusted SHA-256, two spaces and the absolute path to a Setup file
+on a fixed local drive. Include one each of 0.8.0, 0.8.2 and 0.8.5.
+Keep the [input provenance](HISTORICAL_UPGRADES.md#inputs-and-provenance)
+with the report. Use separate runs for rebuilds and original packages.
+
+~~~powershell
+pwsh -NoProfile -File .\scripts\test-engine-pilot.ps1 -WorkRoot (Join-Path $env:TEMP 'SumaFile-Pilot') -MaintenanceOnly -Bridge -BridgePackages C:\Fixtures\setups.sha256 -Delta
+~~~
+
+The runner verifies the Setup metadata and pinned bytes, then extracts
+each package without executing it. The temporary NSIS System helper stays
+outside the installation. The preflight checks both bundled lists and
+the five original plugin manifests. A separate fixture signature binds
+the inventory, version and Setup hash. Each selected file must match the
+signed length and digest before approval and again during activation.
+Missing or extra children, unexpected plugins, links and changed sources
+block the handoff.
+
+The three disposable handoffs exercise core only, the default three
+plugins and all five, respectively. They preserve the original files
+and resolve the trial shortcut again after replay. With `-Delta`, the
+runner independently recomputes all 32 file sets per predecessor from
+the installer lists and records `bridgeSources` in the local evidence.
+Without `-BridgePackages`, the same selection tests use small inert
+files and no historical package claim is recorded. The six choices in
+the candidate comparison include the new optional Intelligent Auto-Tagger.
+It cannot be inherited from any of these predecessors.
 
 ## G9 whole-file delivery
 
@@ -641,8 +675,13 @@ recovery. Neither test enrolls the ZIP for managed updates.
   indicate observed pacing. Memory and handle samples cover the test host,
   with separate measurements for the delta child. Use `-SoakRounds 120` with
   `-Delta -Soak` for 480 observations. Values from 20 through 120 must be
-  multiples of four to balance the starting positions. Allow 72 MiB per
-  round plus 512 MiB of headroom in addition to build space. The evidence
+  multiples of four to balance the starting positions. After timing each
+  copy, the test checks the operation, both names, both receipt revisions
+  and both content hashes against the original generated data. It removes
+  only that verified pair by handle. On a mismatch the test stops before
+  removing either file. Staged generations and receipts remain available.
+  Allow 8 MiB per round plus 528 MiB for a live pair and headroom in
+  addition to build and other fixture space. The evidence
   reader checks the requested round count, order, byte totals and percentiles.
   Compare separate runs with the same inputs and flags. UI responsiveness, physical
   drives, metered downloads and release budgets remain unqualified.
@@ -822,6 +861,38 @@ node scripts/summarize-updater-measurements.mjs $measurementDirectory `
 Keep the inputs together. The reader compares recorded measurements,
 without executing or reopening any distribution binaries. A successful
 summary still carries `releaseQualified: false`.
+
+### Reconstruct the extracted distributions
+
+Add `-Reconstruct` to the same command to write and restore seven separate
+deliveries. The first delivers the full candidate. Each of the three
+predecessors then gets a whole-file delivery and a delivery with the
+selected patches. Use `-Segmented -Reconstruct` to include large components.
+Allow space for seven full copies, the encoded bodies and the test build.
+The preflight checks available space before writing the bodies.
+
+The test signs a local index with a fresh, disposable P-256 key. Restore
+reads the serialized index, the bodies and the applicable baseline.
+Each output goes to a new tree under the measurement folder. The decoder
+has no candidate files to copy from. No installed files change.
+
+Before publishing `measurements.json`, the
+[independent reader](../../scripts/check-updater-reconstruction.mjs)
+checks the signature, inventory binding, codec and base choices, serialized
+entry costs, body hashes, worker counts and all seven file trees. To repeat
+the check while the trees are present, run
+`node scripts/check-updater-reconstruction.mjs $measurementDirectory`.
+Retain the scans, signed index, signature, public key, bodies, test
+results, `reconstruction.json` and `verified-reconstruction.json`.
+After review, the seven generated `tree-0` through `tree-6` directories
+may be retired. Repeating the tree comparison then requires a fresh run.
+
+For each delivery, `totalBytes` includes its body plus the shared inventory,
+index and signature once. Feed metadata, network framing and key distribution
+are outside this count. These numbers describe this rehearsal format.
+The local key authenticates no publisher and the production updater cannot
+activate these files. The signed pilot still enforces its own size and
+file-count limits. Use separate measurements for each distribution type.
 
 ## Limits before release
 

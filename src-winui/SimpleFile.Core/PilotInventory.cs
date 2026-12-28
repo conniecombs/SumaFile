@@ -5,7 +5,6 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
-using Microsoft.Win32.SafeHandles;
 
 namespace SimpleFile.Core;
 
@@ -426,23 +425,4 @@ internal sealed partial class PilotInventory : IDisposable
 
     [DllImport("kernel32.dll", CharSet = CharSet.Unicode, ExactSpelling = true)]
     private static extern bool CreateDirectoryW(string path, IntPtr security);
-}
-
-internal static partial class FileRevision
-{
-    // An exact NTFS payload has one name and just the unnamed data stream.
-    internal static bool IsPlainInventoryFile(SafeFileHandle handle)
-    {
-        const int fileStreamInfo = 7;
-        var stream = new byte[64];
-        return GetFileInformationByHandle(handle, out var info) && info.Links == 1
-            && ((FileAttributes)info.Attributes & (FileAttributes.Directory | FileAttributes.Device |
-                FileAttributes.Offline | FileAttributes.ReparsePoint)) == 0
-            && ReadStreams(handle, fileStreamInfo, stream, (uint)stream.Length)
-            && BitConverter.ToUInt32(stream, 0) == 0 && BitConverter.ToUInt32(stream, 4) == 14
-            && Encoding.Unicode.GetString(stream, 24, 14) == "::$DATA";
-    }
-
-    [DllImport("kernel32.dll", EntryPoint = "GetFileInformationByHandleEx")]
-    private static extern bool ReadStreams(SafeFileHandle handle, int kind, [Out] byte[] data, uint length);
 }

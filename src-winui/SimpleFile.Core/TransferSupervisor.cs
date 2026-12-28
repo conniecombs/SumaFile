@@ -43,6 +43,7 @@ internal static class TransferSupervisor
         startup?.Dispose();
         while (true)
         {
+            if (WindowsSession.Ending) return 3;
             var now = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
             var failures = prior?.RecentFailures(now) ?? [];
             if (failures.Length >= PilotEndpoint.CrashLimit) return 4;
@@ -81,6 +82,7 @@ internal static class TransferSupervisor
             start.Environment["SIMPLEFILE_APP_DATA_DIR"] = launch.Profile;
             start.Environment["SIMPLEFILE_METADATA_DB"] = Path.Combine(launch.Profile, "metadata.db");
             using var registration = PilotInstallation.Enter(launch.Profile, build.Digest);
+            if (WindowsSession.Ending) return 3;
             using var engine = Process.Start(start) ?? throw new IOException("Engine startup failed.");
             var record = new PilotEndpoint
             {
@@ -117,12 +119,18 @@ internal static class TransferSupervisor
     {
         // Persist the failure and retirement atomically, even when the budget is
         // exhausted. Restarting the supervisor cannot charge the same death again.
-        if (exitCode != 0)
-            record.Failures = record.Failures.Append(DateTimeOffset.UtcNow.ToUnixTimeSeconds())
-                .TakeLast(PilotEndpoint.CrashLimit).ToArray();
-        record.LastExitCode = exitCode;
-        record.Retired = true;
+        RecordExit(record, exitCode, WindowsSession.Ending, DateTimeOffset.UtcNow.ToUnixTimeSeconds());
         record.Save(profile);
+    }
+
+    internal static void RecordExit(PilotEndpoint record, int? exitCode, bool sessionEnding, long now)
+    {
+        // A witnessed sign-out is neither a crash nor a confirmed handoff.
+        // Keep earlier failures and require normal recovery at the next login.
+        if (!sessionEnding && exitCode != 0)
+            record.Failures = record.Failures.Append(now).TakeLast(PilotEndpoint.CrashLimit).ToArray();
+        record.LastExitCode = sessionEnding ? null : exitCode;
+        record.Retired = true;
     }
 
     private static async Task<int> Observe(Process engine, PilotEndpoint record, string profile, Process supervisor)

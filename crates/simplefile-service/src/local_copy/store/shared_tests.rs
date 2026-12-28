@@ -11,6 +11,7 @@ use std::os::windows::fs::OpenOptionsExt;
 use std::path::Path;
 use windows_sys::Win32::Storage::FileSystem::FILE_SHARE_READ;
 
+mod commit_tests;
 mod folder_tests;
 mod keep_both_tests;
 mod move_tests;
@@ -369,6 +370,7 @@ fn shared_snapshots_refuse_rollback_and_a_different_valid_terminal_receipt() {
         assert!(Job::snapshot_shared(profile, FIRST, "session", &shared).is_err());
         drop(job);
         assert!(Job::claim(profile, FIRST).unwrap().attach(&shared).is_err());
+        assert!(Job::acknowledge_ticket(profile, Some(&shared), &ack(&receipt)).is_err());
     });
 }
 
@@ -389,9 +391,7 @@ fn concurrent_acks_wait_for_the_receipt_writer_and_append_once() {
                     threads.spawn(move || {
                         assert!(Job::claim(profile, FIRST).is_err());
                         ready.send(()).unwrap();
-                        let mut job = Job::claim_for_ack(profile, FIRST).unwrap();
-                        job.attach(shared).unwrap();
-                        job.acknowledge(command).unwrap();
+                        Job::acknowledge_ticket(profile, Some(shared), command).unwrap();
                     })
                 })
                 .collect();

@@ -25,7 +25,8 @@ internal sealed record PilotCopy(Guid Id, string Epoch, string Name, string Stat
 
 internal sealed record PilotDesktopState(PilotFolder Input, PilotFolder Output, PilotCopy[] Copies,
     bool SafeMode, bool FromBackup, bool Frozen, bool Submitting, bool LostReply, int EngineId,
-    string? CapacityBlock = null, string? VerifiedMoveDrive = null, string? Epoch = null, long AdmissionVersion = 0)
+    string? CapacityBlock = null, string? VerifiedMoveDrive = null, string? Epoch = null, long AdmissionVersion = 0,
+    HistoryPosition? HistoryPage = null)
 {
     private bool CanQueue(PilotFile item) => !SafeMode && !Frozen && !Submitting && CapacityBlock is null
         && Input.Available && Input.Files.Contains(item) && !LocalCopyScope.IsPrivateFile(item.Name)
@@ -54,13 +55,17 @@ internal sealed partial class PilotDesktopController(string root, string profile
 {
     private readonly bool _background = BackgroundTransfers.IsProfile(profile);
     private readonly List<Guid> _recent = [];
+    private LocalCopyHistoryPage? _history;
     private Guid[] _active = [];
     private readonly Dictionary<Guid, LocalCopyMonitor> _monitors = [];
     private readonly Dictionary<Guid, string> _names = [];
     private PilotWorkspaceCheckpoint? _workspace;
     private PilotSession? _session = attached;
+    private readonly bool _externallyAttached = attached is not null;
+    internal bool Connected => _session?.Client.IsConnected == true;
     private PilotDesktopState? _state;
     private Task<bool>? _submission;
+    internal bool HasPendingReply => _submission is not null;
     private long _water = -1;
     private int _historyProbe;
 
@@ -109,26 +114,39 @@ internal sealed partial class PilotDesktopController(string root, string profile
         }
         if (_session is null || !_session.Client.IsConnected)
         {
+            // Only the owner of an attached session can rebind the process
+            // handles and authorize a change of engine epoch.
+            if (_externallyAttached) throw IpcException.Transport("The monitored engine disconnected.");
             if (_session is not null) await _session.DisposeAsync().ConfigureAwait(false);
             _session = await PilotRuntime.ConnectAsync(root, profile, ct).ConfigureAwait(false);
             _monitors.Clear();
+            _history = null;
             _water = -1;
         }
 
         var client = _session.Client;
         var admission = await client.GetLocalCopyAdmissionAsync(ct).ConfigureAwait(false);
-        var page = await client.GetLocalCopyPageAsync("", 0, 0, 64, ct).ConfigureAwait(false);
-        LocalCopyReplay.ValidatePage(page, "", 0, 0, 64);
+        var scan = await LocalCopyScan.StartAsync(client, 64, ct).ConfigureAwait(false);
+        var page = scan.First;
         if (page.Epoch != _session.Epoch || admission.Epoch != page.Epoch || page.HighWater < _water)
             throw new InvalidDataException("The engine session changed.");
         var changed = page.HighWater != _water;
         if (changed)
         {
-            _active = await LocalCopyReplay.ActiveAsync(client, page, ct).ConfigureAwait(false);
-            var recent = await RecentOperationsAsync(client, page, ct).ConfigureAwait(false);
+            _active = await scan.ActiveAsync(ct).ConfigureAwait(false);
             if (!safeMode)
-                await LocalCopyReplay.CatchUpAsync(client, profile, 64, ct).ConfigureAwait(false);
-            foreach (var id in recent) Remember(id);
+                await LocalCopyReplay.CatchUpAsync(scan, profile, ct).ConfigureAwait(false);
+            if (_background && !safeMode)
+            {
+                if (page.HighWater > 0 && _history?.Position.Pinned != true)
+                    _history = LocalCopyHistoryPage.Latest(profile, page.Epoch, page.HighWater, ct);
+            }
+            else
+            {
+                // A safe monitor must work without a writable projection.
+                foreach (var id in await scan.RecentOperationsAsync(_water, HistoryLimit, ct).ConfigureAwait(false))
+                    Remember(id);
+            }
         }
 
         var reviews = _background ? await ReadReviewsAsync(client, page.Epoch, ct).ConfigureAwait(false) : [];
@@ -141,13 +159,14 @@ internal sealed partial class PilotDesktopController(string root, string profile
         // Undo never rewrites a copy receipt or its replay cursor. Probe one
         // additional row per tick for changes from another window. A manual
         // refresh reads every visible row and never repeats an action.
-        var probe = _recent.Count == 0 ? Guid.Empty : _recent[_historyProbe % _recent.Count];
+        var displayed = _history?.Operations ?? _recent;
+        var probe = displayed.Count == 0 ? Guid.Empty : displayed[_historyProbe % displayed.Count];
         _historyProbe = (_historyProbe + 1) % HistoryLimit;
         var historyChanged = false;
         var copies = new List<PilotCopy>();
         // Unresolved rows have their own limits. Newer completions cannot
         // evict a paused job, and reviews cannot consume all the Undo rows.
-        var visible = _active.Concat(reviews).Concat(_recent).Distinct().ToArray();
+        var visible = _active.Concat(reviews).Concat(displayed).Distinct().ToArray();
         foreach (var old in _monitors.Keys.Except(visible).ToArray()) _monitors.Remove(old);
         foreach (var id in visible)
         {
@@ -224,36 +243,19 @@ internal sealed partial class PilotDesktopController(string root, string profile
         }
         return _state = _state with { Copies = [.. copies], Frozen = admission.Frozen, CapacityBlock = admission.CapacityBlock,
             VerifiedMoveDrive = safeMode || _background ? null : LocalCopyPilot.EnabledVerifiedDrive(profile), Epoch = _session.Epoch,
-            Submitting = _submission is not null, LostReply = lostReply, AdmissionVersion = admission.Version };
+            Submitting = _submission is not null, LostReply = lostReply, AdmissionVersion = admission.Version,
+            HistoryPage = _history?.Position };
     }
 
-    private const int HistoryLimit = 64;
-
-    private static async Task<IEnumerable<Guid>> RecentOperationsAsync(NamedPipeJsonClient client,
-        LocalCopyPage first, CancellationToken ct)
+    internal Task BrowseHistoryAsync(HistoryPosition expected, HistoryDirection direction, CancellationToken ct)
     {
-        // One operation emits up to three events. Read a bounded tail at
-        // one watermark so a 32-file selection cannot hide its own Undo rows.
-        const int pageSize = 64;
-        var ids = new List<Guid>();
-        var after = Math.Max(0, first.HighWater - 3 * HistoryLimit);
-        while (after < first.HighWater)
-        {
-            var page = first;
-            if (after > 0)
-            {
-                page = await client.GetLocalCopyPageAsync(first.Epoch, after, first.HighWater, pageSize, ct)
-                    .ConfigureAwait(false);
-                LocalCopyReplay.ValidatePage(page, first.Epoch, after, first.HighWater, pageSize);
-            }
-            foreach (var entry in page.Entries) ids.Add(Guid.ParseExact(entry.OperationId, "N"));
-            after = page.NextSequence;
-        }
-        // Remember inserts at the front. Replay the most recent occurrence
-        // of each ID oldest first, without evicting still-visible monitors.
-        ids.Reverse();
-        return ids.Distinct().Take(HistoryLimit).Reverse();
+        if (_history is null || _history.Position != expected || expected.Epoch != _session?.Epoch || !Connected)
+            throw new InvalidOperationException("Refresh before browsing transfer history.");
+        _history = _history.Navigate(profile, direction, _water, ct);
+        return Task.CompletedTask;
     }
+
+    private const int HistoryLimit = LocalCopyHistoryPage.Size;
 
     private void Remember(Guid id)
     {
@@ -308,7 +310,7 @@ internal sealed partial class PilotDesktopController(string root, string profile
         // Persist before the only submit. A lost reply is reconciled by reads.
         PilotWorkspaceCheckpoint.Save(profile, layout, _recent);
         ct.ThrowIfCancellationRequested();
-        _submission = SubmitOnceAsync(_session.Client, id, review, ct);
+        _submission = SubmitOnceAsync(_session.Client, id, review?.Epoch, ct);
     }
 
     internal static Guid Reserve(string profile, PilotFile file)
@@ -327,12 +329,13 @@ internal sealed partial class PilotDesktopController(string root, string profile
         return LocalCopyPilot.ReserveShared(profile, source, Path.Combine(output, file.Name));
     }
 
-    private async Task<bool> SubmitOnceAsync(NamedPipeJsonClient client, Guid id, PilotVerifiedMove? move, CancellationToken ct)
+    private async Task<bool> SubmitOnceAsync(NamedPipeJsonClient client, Guid id, string? moveEpoch, CancellationToken ct,
+        Action<LocalCopyPilot.Intent>? validate = null)
     {
         try
         {
-            if (move is null) await LocalCopyPilot.SubmitAsync(client, profile, id, ct).ConfigureAwait(false);
-            else await LocalCopyPilot.SubmitMoveAsync(client, profile, id, move.Epoch, ct).ConfigureAwait(false);
+            if (moveEpoch is null) await LocalCopyPilot.SubmitAsync(client, profile, id, ct, validate).ConfigureAwait(false);
+            else await LocalCopyPilot.SubmitMoveAsync(client, profile, id, moveEpoch, ct, validate).ConfigureAwait(false);
             return true;
         }
         catch (Exception) { return false; } // The engine snapshot owns the outcome, including after disconnect.

@@ -199,6 +199,7 @@ function Write-PilotEvidence([string] $Stage, [string] $Results, $Inputs, $Binar
     # Keep reports with the test log and compare every other staged file.
     $names = @('delta-measurements.json','delta-apphost.json','feed-measurements.json')
     $names += 1..4 | ForEach-Object { "bundle-feed-$_.json" }
+    if ($Modes.bridgePackages) { $names += 'bridge-0.8.0.json','bridge-0.8.2.json','bridge-0.8.5.json' }
     if ($Modes.soak) { $names += 'combined-load.json' }
     if ($Modes.desktopSmoke) {
         $menu = @(Get-ChildItem -LiteralPath $Stage -File | Where-Object Name -Match '^menu-[0-9a-f]{32}\.json$')
@@ -216,16 +217,39 @@ function Write-PilotEvidence([string] $Stage, [string] $Results, $Inputs, $Binar
     }
     [xml]$trx = Get-Content -LiteralPath (Join-Path $Results 'pilot.trx') -Raw
     $tests = Get-PilotTestSummary $trx $Modes
+    $bridge = if ($Modes.bridgePackages) {
+        if (!$Modes.bridge) { throw 'Bridge packages require the NSIS pilot.' }
+        $verified = node "$PSScriptRoot/../inspect-bridge-package.mjs" --verify "$Stage\bridge-sources" $Results
+        if ($LASTEXITCODE) { throw 'Invalid installer selection evidence.' }
+        $verified | ConvertFrom-Json
+    }
     $edited = Read-PilotDeltaComparison $Results 'delta-measurements.json' 'compiled-probes-and-edited-data'
     $apphost = Read-PilotDeltaComparison $Results 'delta-apphost.json' 'recompiled-apphost'
     if ($edited.target -ceq $apphost.target) { throw 'Expected two distinct test targets.' }
     $feed = Read-PilotFeedComparison $Results
     $bundles = @(Read-PilotBundleFeed $Results)
     $load = if ($Modes.soak) { Read-PilotCombinedLoad $Results $apphost ($Modes.soakRounds ?? 20) }
+    $menuLoad = $null
+    if ($Modes.menuManifests -and !($Modes.desktopSmoke -and $Modes.menuLoad)) {
+        throw 'Menu manifest checks require desktop load evidence.'
+    }
     if ($Modes.desktopSmoke) {
         $classic = Get-Content -LiteralPath (Join-Path $Results $menu[0].Name) -Raw | ConvertFrom-Json
-        if ($classic.passed -isnot [bool] -or !$classic.passed -or $classic.openMilliseconds.Count -ne 16) {
+        if ($classic.passed -isnot [bool] -or !$classic.passed -or $classic.openMilliseconds.Count -ne 16 -or
+            $classic.layouts.Count -ne 16) {
             throw 'Incomplete classic menu report.'
+        }
+        if ($Modes.menuLoad) {
+            $rawMenu = node "$PSScriptRoot/../summarize-menu-load.mjs" (Join-Path $Results $menu[0].Name)
+            if ($LASTEXITCODE) { throw 'Invalid classic menu load evidence.' }
+            $menuLoad = $rawMenu | ConvertFrom-Json
+            if ([bool]$menuLoad.manifests -ne [bool]$Modes.menuManifests) {
+                throw 'Menu manifest evidence does not match the requested mode.'
+            }
+            if ($Modes.menuManifests) {
+                . (Join-Path $PSScriptRoot 'pilot-menu-manifests.ps1')
+                Assert-PilotMenuManifests $Stage $menuLoad.manifests
+            }
         }
     }
     $record = [ordered]@{
@@ -235,7 +259,8 @@ function Write-PilotEvidence([string] $Stage, [string] $Results, $Inputs, $Binar
         storage=[IO.DriveInfo]::new([IO.Path]::GetPathRoot($Stage)).DriveFormat
         sdk=(dotnet --version); rust=(rustc --version)
         pilotTests=$tests.counts; scenarios=$tests.scenarios
-        comparisons=@($edited,$apphost); combinedLoad=$load; directFeed=$feed; bundleFeed=$bundles
+        bridgeSources=$bridge
+        comparisons=@($edited,$apphost); combinedLoad=$load; menuLoad=$menuLoad; directFeed=$feed; bundleFeed=$bundles
     }
     $path = Join-Path $Results 'pilot-evidence.json'
     $record | ConvertTo-Json -Depth 12 | Out-File -LiteralPath $path -Encoding utf8 -NoClobber

@@ -1,7 +1,8 @@
 #requires -Version 5.1
 # Operate only on windows of the precise disposable test process.
 param([Parameter(Mandatory)][int]$OwnerId, [switch]$Open, [switch]$Restored, [switch]$Safe, [switch]$Conflict,
-    [switch]$ExplorerReady, [switch]$Reconnected)
+    [switch]$ExplorerReady, [switch]$Reconnected, [switch]$Frozen, [switch]$ResumeFrozen, [switch]$SavedMove,
+    [switch]$HistoryPages)
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
 $process = Get-Process -Id $OwnerId
@@ -13,7 +14,7 @@ function Find-BackgroundControl([string]$Id) {
     $match = [System.Windows.Automation.PropertyCondition]::new($element::AutomationIdProperty, $Id)
     return $window.FindFirst($scope, $match)
 }
-function Invoke-ReviewButton([string]$Caption) {
+function Invoke-WindowButton([string]$Caption) {
     $match = [System.Windows.Automation.PropertyCondition]::new($element::NameProperty, $Caption)
     do {
         $button = $window.FindFirst($scope, $match)
@@ -23,7 +24,41 @@ function Invoke-ReviewButton([string]$Caption) {
         }
         Start-Sleep -Milliseconds 100
     } while (!$process.HasExited -and $watch.Elapsed.TotalSeconds -lt 25)
-    throw "The review did not offer $Caption."
+    throw "The window did not offer $Caption."
+}
+function Invoke-SavedMove {
+    $import = Find-BackgroundControl 'BackgroundImport'
+    if (!$import -or !$import.Current.IsEnabled -or $import.Current.ProcessId -ne $OwnerId) {
+        throw 'Saved transfers is unavailable in the staged monitor.'
+    }
+    $import.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
+    $item = [System.Windows.Automation.PropertyCondition]::new($element::ControlTypeProperty,
+        [System.Windows.Automation.ControlType]::ListItem)
+    do {
+        $list = Find-BackgroundControl 'BackgroundSavedJobs'
+        if ($list -and $list.Current.ProcessId -eq $OwnerId) {
+            $rows = $list.FindAll($scope, $item)
+            if ($rows.Count -gt 1) { throw 'Unexpected extra saved jobs in the test profile.' }
+            if ($rows.Count -eq 1 -and $rows[0].Current.IsEnabled) {
+                $rows[0].GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern).Select()
+                Invoke-WindowButton 'Review'
+                Invoke-WindowButton 'Start move'
+                return
+            }
+        }
+        Start-Sleep -Milliseconds 100
+    } while (!$process.HasExited -and $watch.Elapsed.TotalSeconds -lt 25)
+    throw 'The unaccepted move was missing from the saved transfer list.'
+}
+function Wait-HistoryPage([string]$Caption, [string]$Enabled) {
+    do {
+        $page = Find-BackgroundControl 'BackgroundPage'
+        $button = Find-BackgroundControl $Enabled
+        if ($page -and $page.Current.Name -like $Caption -and $button -and
+            $button.Current.ProcessId -eq $OwnerId -and $button.Current.IsEnabled) { return }
+        Start-Sleep -Milliseconds 100
+    } while (!$process.HasExited -and $watch.Elapsed.TotalSeconds -lt 25)
+    throw "The monitor did not reach $Caption."
 }
 $watch = [Diagnostics.Stopwatch]::StartNew()
 if ($ExplorerReady -or $Reconnected) {
@@ -49,18 +84,47 @@ do {
         $window = $element::FromHandle($process.MainWindowHandle)
         if ($window.Current.ProcessId -ne $OwnerId) { throw 'The test window changed owner.' }
         $control = Find-BackgroundControl 'BackgroundOpen'
+        if ($Frozen -or $ResumeFrozen) {
+            $resume = Find-BackgroundControl 'BackgroundPause'
+            $cancel = Find-BackgroundControl 'BackgroundCancel'
+            $admission = Find-BackgroundControl 'BackgroundRecover'
+            $history = Find-BackgroundControl 'BackgroundHistory'
+            $import = Find-BackgroundControl 'BackgroundImport'
+            if ($admission -and $admission.Current.IsEnabled -and $admission.Current.Name -eq 'Resume accepting transfers' -and
+                $control -and !$control.Current.IsEnabled -and $import -and !$import.Current.IsEnabled -and
+                $history -and !$history.Current.IsEnabled -and $cancel -and $cancel.Current.IsEnabled -and
+                $resume -and $resume.Current.ProcessId -eq $OwnerId -and $resume.Current.Name -eq 'Resume' -and
+                $resume.Current.IsEnabled) {
+                if ($ResumeFrozen) {
+                    $resume.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
+                }
+                return
+            }
+            Start-Sleep -Milliseconds 100
+            continue
+        }
         if ($Safe -and $control -and !$control.Current.IsEnabled) {
             $recover = Find-BackgroundControl 'BackgroundRecover'
             if ($recover -and $recover.Current.IsEnabled -and $recover.Current.Name -eq 'Enable transfer controls') { return }
         }
         if ($control -and $control.Current.IsEnabled -and $control.Current.ProcessId -eq $OwnerId) {
             if ($Safe) { throw 'Safe mode unexpectedly enabled the transfer controls.' }
+            if ($SavedMove) { Invoke-SavedMove; return }
+            if ($HistoryPages) {
+                Invoke-WindowButton 'Show older transfers'
+                Wait-HistoryPage '*Page 2' 'BackgroundNewer'
+                Invoke-WindowButton 'Show newer transfers'
+                Wait-HistoryPage '*Page 1' 'BackgroundLatest'
+                Invoke-WindowButton 'Show latest transfers'
+                Wait-HistoryPage 'Latest transfers' 'BackgroundOlder'
+                return
+            }
             if ($Conflict) {
                 $resume = Find-BackgroundControl 'BackgroundInterrupted'
                 if ($resume -and $resume.Current.IsEnabled -and $resume.Current.ProcessId -eq $OwnerId) {
                     $resume.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
-                    Invoke-ReviewButton 'Recheck'
-                    Invoke-ReviewButton 'Keep both'
+                    Invoke-WindowButton 'Recheck'
+                    Invoke-WindowButton 'Keep both'
                     do {
                         Start-Sleep -Milliseconds 100
                         $stop = Find-BackgroundControl 'BackgroundStop'

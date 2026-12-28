@@ -1,24 +1,15 @@
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
-import { fileURLToPath } from 'node:url';
 import { identityInputs } from '../lib/identity-inputs.mjs';
+import { menuLayouts } from './menu-layout-fixture.mjs';
+import { missing, pwsh, root } from './powershell-fixture.mjs';
 
 // On Windows the repository's text files are checked out with CRLF line endings, and PowerShell writes its files
 // with them too. The patterns below are written with \n.
 const readText = file => readFileSync(file, 'utf8').replace(/\r\n/gu, '\n');
-
-// The repository's PowerShell scripts, run by PowerShell 7 (`pwsh`), which is what CI uses and what runs on
-// Linux and macOS too. Without it these tests are skipped: Windows PowerShell 5.1 is another program.
-const root = fileURLToPath(new URL('../..', import.meta.url));
-const pwsh = (args, options = {}) => spawnSync('pwsh', ['-NoLogo', '-NoProfile', ...args], { cwd: root, encoding: 'utf8', ...options });
-const version = pwsh(['-Command', '$PSVersionTable.PSVersion.Major']);
-const missing = version.error || version.status !== 0 || Number(version.stdout.trim()) < 7
-  ? 'PowerShell 7 (pwsh) is not installed'
-  : false;
 
 test('Debug staging keeps solution and direct project builds distinct', { skip: missing }, () => {
   const run = pwsh(['-Command', String.raw`
@@ -151,7 +142,7 @@ const pilotTrx = `
 `;
 
 // Pin the expected counts once for both the TRX reader and the saved report.
-const expectedPilotScenarios = { DesktopSmoke: 21, Journey: 17, Settings: 17 };
+const expectedPilotScenarios = { DesktopSmoke: 21, Journey: 21, Settings: 17, Replay: 4 };
 
 test('pilot evidence requires distinct passing rows for every requested suite', { skip: missing }, () => {
   const result = pwsh(['-Command', `
@@ -172,7 +163,12 @@ test('pilot evidence requires distinct passing rows for every requested suite', 
       'ManagedTransactionJourneySignedPreparationSurvivesLostCopyAndConflictClient'
       'ManagedTransactionJourneyFencesSettingsAndWorkspaceBackup'
       'ManagedTransactionJourneyKeepsPausedCopyBeyondRecentHistory'
+      'ManagedTransactionFolderRequiresTheCandidateReaderBeforeTrial'
+      'ManagedTransactionFolderRejectsUnsettledOrProductionOnlyLayouts'
+      'SharedRefreshProjectsOnlyTheReceiptsAtItsOriginalWatermark'
+      'SharedReplaySurvivesLostAckReplyWithoutDuplicatingHistory'
       'ManagedTransactionDeltaChecksSegmentBoundariesAndFallback'
+      'ManagedTransactionDeltaLoadPairRequiresBothRevisionsAndOriginalBytes'
       'ManagedTransactionJourneyJ5RepairsBaseBeforeRecoveringActivation'
       'ManagedTransactionReadsAcrossPublicationButRefusesAHeldJournal'
       'ManagedTransactionDoesNotReinitializeADamagedJournal'
@@ -263,7 +259,7 @@ test('pilot evidence separates reports and detects a same-size build change', { 
     'delta-measurements.json': deltaFixture('compiled-probes-and-edited-data', 'd'.repeat(64)),
     'delta-apphost.json': apphost,
     'combined-load.json': combinedFixture(apphost.target),
-    'menu-0123456789abcdef0123456789abcdef.json': { passed: true, openMilliseconds: Array(16).fill(10) },
+    'menu-0123456789abcdef0123456789abcdef.json': { passed: true, openMilliseconds: Array(16).fill(10), layouts: menuLayouts() },
     'feed-measurements.json': {
       version: 1, unit: 'fixture response body bytes',
       samples: [1, 2, 3].flatMap(baseline => [false, true].map(includeData => ({

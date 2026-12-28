@@ -16,6 +16,7 @@
     <Compile Remove="Measurements/**/*.cs" Condition="'$(SumaFileDeltaMeasurements)' != 'true'" />
     <ProjectReference Include="../../src-winui/SimpleFile.Core/SimpleFile.Core.csproj" />
     <Compile Include="../../src-winui/SimpleFile.Tests/LocalCopy*Tests.cs" />
+    <Compile Include="../../src-winui/SimpleFile.Tests/NtfsTestFile.cs" />
     <Compile Include="../SumaFile.PilotSettings/PilotSettingsSession.cs" />
     <Compile Include="../SumaFile.PilotSettings/PilotPreparation.cs" />
     <None Update="smoke-update-settings.ps1" CopyToOutputDirectory="PreserveNewest" />

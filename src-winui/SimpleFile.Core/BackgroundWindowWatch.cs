@@ -1,5 +1,4 @@
 using System.Diagnostics;
-using System.Runtime.InteropServices;
 
 namespace SimpleFile.Core;
 
@@ -67,11 +66,11 @@ internal sealed class BackgroundWindowWatch : IAsyncDisposable
             PilotUiLifetime.Observe(profile, window, pulse.WaitOne(0));
         }
         await exited.ConfigureAwait(false);
-        var status = PilotUiLifetime.RecordExit(profile, window, ShuttingDown());
-        if (!status.CanRestart || status.ManualOnly || ShuttingDown()) return;
+        var status = PilotUiLifetime.RecordExit(profile, window, WindowsSession.Ending);
+        if (!status.CanRestart || status.ManualOnly || WindowsSession.Ending) return;
         await Task.Delay(status.RetryAfter, ct).ConfigureAwait(false);
         var latest = PilotUiLifetime.Status(profile);
-        if (!latest.CanRestart || latest.Pid != status.Pid || latest.Created != status.Created || ShuttingDown()) return;
+        if (!latest.CanRestart || latest.Pid != status.Pid || latest.Created != status.Created || WindowsSession.Ending) return;
 
         var start = new ProcessStartInfo(Path.Combine(root, "SumaFile.exe"))
         {
@@ -83,16 +82,12 @@ internal sealed class BackgroundWindowWatch : IAsyncDisposable
             "SUMAFILE_SWITCH_TO_BACKGROUND", "SUMAFILE_ENGINE_EXPLORER_SESSION" })
             start.Environment.Remove(name);
         ct.ThrowIfCancellationRequested();
+        if (WindowsSession.Ending) return;
         using var replacement = Process.Start(start) ?? throw new IOException("Could not start the recovery window.");
         PilotUiLifetime.RecordLaunch(profile, replacement);
         using var changed = BackgroundWindowSession.Changed(profile);
         changed.Set();
     }
-
-    private static bool ShuttingDown() => GetSystemMetrics(0x2000) != 0; // SM_SHUTTINGDOWN
-
-    [DllImport("user32.dll", ExactSpelling = true)]
-    private static extern int GetSystemMetrics(int index);
 
     public async ValueTask DisposeAsync()
     {

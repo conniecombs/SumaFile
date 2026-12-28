@@ -51,7 +51,7 @@ pub(crate) struct Submit {
     destination: String,
 }
 
-#[derive(Deserialize)]
+#[derive(Debug, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct Lookup {
     operation_id: String,
@@ -520,11 +520,7 @@ pub(crate) fn lookup(request: Lookup) -> Result<LocalCopyReceipt, String> {
 
 pub(crate) fn acknowledge(request: Acknowledge) -> Result<bool, String> {
     let fixture = session(&request.operation_id)?;
-    let mut job = store::Job::claim_for_ack(&fixture.profile, &request.operation_id)?;
-    if let Some(shared) = &fixture.shared {
-        job.attach(shared)?;
-    }
-    job.acknowledge(&request)?;
+    store::Job::acknowledge_ticket(&fixture.profile, fixture.shared.as_ref(), &request)?;
     boundary(fixture, &request.operation_id, "after-ack");
     Ok(true)
 }

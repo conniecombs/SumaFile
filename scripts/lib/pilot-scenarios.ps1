@@ -17,6 +17,9 @@ function Get-PilotScenarioRequirements($Modes) {
             ManagedTransactionJourneyRestoresPinnedPanesAndFencesDesktopCommands = 1
             ManagedTransactionJourneyFencesSettingsAndWorkspaceBackup = 6
             ManagedTransactionJourneyKeepsPausedCopyBeyondRecentHistory = 1
+            ManagedTransactionFolderRequiresTheCandidateReaderBeforeTrial = 1
+            ManagedTransactionFolderLegacyV4KeepsVerifiedMovesWithoutEnablingCreation = 1
+            ManagedTransactionFolderRejectsUnsettledOrProductionOnlyLayouts = 2
             ManagedTransactionJourneyUncertainPublicationBlocksRivalWriterAndMaintenance = 1
             ManagedTransactionJourneyJ5RepairsBaseBeforeRecoveringActivation = 6
         }
@@ -48,6 +51,7 @@ function Get-PilotScenarioRequirements($Modes) {
         }
         Delta = @{
             ManagedTransactionLoadRoundsRequireCompleteRotations = 7
+            ManagedTransactionDeltaLoadPairRequiresBothRevisionsAndOriginalBytes = 1
             ManagedTransactionDeltaMeasuresOneSignedPair = 2
             ManagedTransactionDeltaFeedMatchesFull = 4
             ManagedTransactionDeltaFeedRequiresExplicitBaseAndSelectedComponent = 3
@@ -82,10 +86,19 @@ function Get-PilotScenarioRequirements($Modes) {
             ManagedTransactionRetentionRefusesDriftAndUnsettledOwners = 5
         }
     }
+    if (!$Modes.maintenanceOnly) {
+        $required.Replay = @{
+            SharedRefreshProjectsOnlyTheReceiptsAtItsOriginalWatermark = 2
+            SharedReplaySurvivesLostAckReplyWithoutDuplicatingHistory = 2
+        }
+    }
     if ($Modes.bridge) {
         $required.Bridge = @{
             ManagedTransactionJourneyJ6BridgeRepairAndUpgradeProtectUserData = 2
-            ManagedTransactionBridgePreservesChoicesAndLatestReceipt = 2
+            ManagedTransactionBridgePreservesChoicesAndLatestReceipt = 3
+            ManagedTransactionBridgeChecksTheCompleteSelectedInventory = 3
+            ManagedTransactionBridgeBlocksAmbiguousOrUnownedInventoryNames = 11
+            ManagedTransactionBridgeRequiresAuthenticatedPredecessorBeforeConsent = 7
             ManagedTransactionBridgeRechecksThePinnedTreeBeforeSwitching = 2
             ManagedTransactionBridgeRefusesBeforeFreezeOrReplacement = 14
             ManagedTransactionBridgeRejectsAnIdenticalCopyOfAnApprovedFile = 6

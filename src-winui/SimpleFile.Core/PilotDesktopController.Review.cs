@@ -24,15 +24,16 @@ internal sealed partial class PilotDesktopController
         await RequireQueueChangeAsync(epoch, ct).ConfigureAwait(false);
         var id = BackgroundQueue.TransferOwnership(review, ct);
         Remember(id);
-        _names[id] = review.Copy.Job.FirstSource;
+        _names[id] = review.Selection.Job.FirstSource;
         ct.ThrowIfCancellationRequested();
-        // Do not wait for a long copy on the dialog. Only the first explicit
+        // Do not wait for a long transfer on the dialog. Only the first explicit
         // command can submit. A reconnect obtains the receipt through replay.
-        _submission = SubmitOnceAsync(_session!.Client, id, null, ct);
+        _submission = SubmitOnceAsync(_session!.Client, id, review.Selection.Job.Move ? epoch : null, ct,
+            review.RequireProposal);
         return id;
     }
 
-    internal async Task ReturnSavedCopyAsync(BackgroundQueue.Candidate job, string epoch, CancellationToken ct)
+    internal async Task ReturnSavedTransferAsync(BackgroundQueue.Candidate job, string epoch, CancellationToken ct)
     {
         using var transition = FileRevision.AcquirePilotTransitionLock(profile, "background-start.lock");
         await RequireQueueChangeAsync(epoch, ct, returning: true).ConfigureAwait(false);

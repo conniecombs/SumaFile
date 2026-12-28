@@ -2,7 +2,7 @@
 //! databases use rollback journals and FULL synchronization on the same volume.
 //! Acceptance, publication outcome and ACK each commit with their replay entry.
 //! No transaction spans file I/O or a client round trip.
-use super::admission::{self, Admission, Freeze};
+use super::admission::{Admission, Freeze};
 use super::retention;
 use super::{
     LocalCopyAdmission, LocalCopyChange, LocalCopyPage, LocalCopyReceipt, PageRequest, SetAdmission,
@@ -16,6 +16,11 @@ use std::sync::{Arc, Mutex};
 use tokio::sync::{watch, OwnedSemaphorePermit, Semaphore};
 use windows_sys::Win32::Storage::FileSystem::{
     FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_OPEN_REPARSE_POINT, FILE_SHARE_READ, FILE_SHARE_WRITE,
+};
+
+mod reservations;
+pub(super) use reservations::{
+    accept, accept_transfer, check_move_source, check_pending, identity, verify_reservation,
 };
 
 // Reserve space for both later transitions at admission. Never remove evidence
@@ -559,9 +564,11 @@ impl Shared {
         if frozen != freeze.is_some() {
             return Err("Copy admission needs recovery".into());
         }
+        // A freeze, a drain certificate or a thaw must agree with the
+        // accepted operations, even if a pending row disappeared after open.
+        let pending = reservations::count_for_control(&tx, frozen || request.is_some())?;
         let mut pending_freeze = None;
         if let Some(cmd) = request {
-            super::review::validate(&tx, "main")?;
             if cmd.epoch != epoch || !valid_id(&cmd.command_id) {
                 return Err("Stale service epoch or invalid command ID".into());
             }
@@ -595,6 +602,8 @@ impl Shared {
                 // it closed through commit. Acceptance checks the DB as well.
                 if cmd.frozen {
                     pending_freeze = Some(self.admission.freeze()?);
+                } else {
+                    super::admission::require_session()?;
                 }
                 tx.execute(
                     "UPDATE profile SET version=version+1, frozen=?1 WHERE id=1",
@@ -608,14 +617,6 @@ impl Shared {
         // Capacity can change without a freeze transition. Observe it in the
         // same snapshot and let submit recheck it inside the acceptance write.
         let (jobs, detailed) = retention::counts(&tx, "main")?;
-        let filter = super::review::outstanding(&tx, "main", "p")?;
-        let pending: i64 = tx
-            .query_one(
-                &format!("SELECT count(*) FROM pending p WHERE {filter}"),
-                [],
-                |r| r.get(0),
-            )
-            .map_err(error)?;
         let unresolved = pending != 0 || super::history::unsettled(&tx)?;
         // The desktop stops its idle engine frozen. A normal restart therefore
         // reaches maintenance on the first confirmed thaw, not at process open.
@@ -764,208 +765,6 @@ fn capacity_block(jobs: i64, detailed: i64, pending: i64) -> Option<&'static str
     } else {
         None
     }
-}
-
-// Called exclusively inside the ticket's SQLite transaction.
-pub(super) fn accept(
-    db: &Connection,
-    id: &str,
-    digest: &str,
-    destination: &str,
-) -> Result<(), String> {
-    accept_transfer(db, id, digest, destination, None)
-}
-
-pub(super) fn accept_transfer(
-    db: &Connection,
-    id: &str,
-    digest: &str,
-    destination: &str,
-    moving: Option<(&str, &str)>,
-) -> Result<(), String> {
-    let (jobs, detailed) = retention::counts(db, "catalog")?;
-    let frozen: bool = db
-        .query_one("SELECT frozen FROM catalog.profile WHERE id=1", [], |r| {
-            r.get(0)
-        })
-        .map_err(error)?;
-    if frozen {
-        return Err("Copy admission frozen".into());
-    }
-    let pending = check_pending(db, "catalog", Some(destination))?;
-    if let Some(reason) = capacity_block(jobs, detailed, pending) {
-        return Err(format!("Copy admission capacity reached: {reason}"));
-    }
-    super::history::check_destination(db, "catalog", destination, None)?;
-    let guard = if let Some((source, revision)) = moving {
-        check_move_source(db, "catalog", source, revision)?;
-        move_guard(
-            id,
-            destination,
-            identity(revision).ok_or("Missing move identity")?,
-        )
-    } else {
-        pending_checksum(id, destination)
-    };
-    db.execute(
-        "INSERT INTO catalog.pending VALUES(?1,?2,?3)",
-        params![id, destination, guard],
-    )
-    .map_err(error)?;
-    db.execute("UPDATE catalog.profile SET jobs=jobs+1 WHERE id=1", [])
-        .map_err(error)?;
-    append(db, id, digest, "accepted", None)
-}
-
-fn pending_checksum(id: &str, destination: &str) -> String {
-    sha256_bytes(format!("{id}\0{destination}").as_bytes())
-}
-
-// The original file may be renamed outside the app after an interruption.
-// Keep the volume/file ID in the move reservation from the acceptance commit,
-// even before recovery has enough evidence for a terminal receipt. No other
-// ticket needs to be opened or locked while this catalog transaction is live.
-pub(super) fn identity(revision: &str) -> Option<&str> {
-    let (volume, rest) = revision.split_once('.')?;
-    let (file, _) = rest.split_once('.')?;
-    Some(&revision[..volume.len() + 1 + file.len()])
-}
-
-fn move_guard(id: &str, destination: &str, identity: &str) -> String {
-    let digest =
-        sha256_bytes(format!("move-pending-v1\0{id}\0{destination}\0{identity}").as_bytes());
-    format!("move-v1:{identity}:{digest}")
-}
-
-pub(super) fn verify_pending_move(
-    db: &Connection,
-    receipt: &LocalCopyReceipt,
-) -> Result<(), String> {
-    let identity = identity(&receipt.source_revision).ok_or("Missing move identity")?;
-    let guard = move_guard(&receipt.operation_id, &receipt.destination, identity);
-    let saved: String = db
-        .query_one(
-            "SELECT checksum FROM catalog.pending WHERE operation=?1 AND destination=?2",
-            params![receipt.operation_id, receipt.destination],
-            |r| r.get(0),
-        )
-        .map_err(error)?;
-    if saved != guard {
-        return Err("The move reservation disagrees with the accepted ticket".into());
-    }
-    Ok(())
-}
-
-pub(super) fn check_move_source(
-    db: &Connection,
-    schema: &str,
-    source: &str,
-    revision: &str,
-) -> Result<(), String> {
-    let current = identity(revision).ok_or("Missing move identity")?;
-    check_reservations(db, schema, Some(source), Some(current))?;
-    super::history::check_destination(db, schema, source, Some(current))
-}
-
-// A lost or misdirected pending row must not turn an abandoned acceptance
-// or an acknowledged review into permission to reuse that destination.
-pub(super) fn check_pending(
-    db: &Connection,
-    schema: &str,
-    destination: Option<&str>,
-) -> Result<i64, String> {
-    check_reservations(db, schema, destination, None)
-}
-
-fn check_reservations(
-    db: &Connection,
-    schema: &str,
-    destination: Option<&str>,
-    moving: Option<&str>,
-) -> Result<i64, String> {
-    // Check preserved rows in the same transaction as admission, including
-    // the attached catalog used by the per-ticket acceptance transaction.
-    super::review::validate(db, schema)?;
-    let consistent: bool = db
-        .query_one(
-            &format!(
-                "SELECT NOT EXISTS(
-            SELECT 1 FROM {schema}.changes a
-            LEFT JOIN {schema}.changes t ON a.operation=t.operation AND t.phase=2
-            LEFT JOIN {schema}.pending p ON a.operation=p.operation
-            WHERE a.phase=1 AND ((t.seq IS NULL OR json_extract(t.body,'$.state')='needsReview')
-                <> (p.operation IS NOT NULL))) AND NOT EXISTS(
-            SELECT 1 FROM {schema}.pending p WHERE NOT EXISTS(
-                SELECT 1 FROM {schema}.changes a WHERE a.operation=p.operation AND a.phase=1))"
-            ),
-            [],
-            |r| r.get(0),
-        )
-        .map_err(error)?;
-    if !consistent {
-        return Err("Inconsistent destination reservations".into());
-    }
-    let filter = super::review::outstanding(db, schema, "p")?;
-    let query = if moving.is_some() {
-        // Historical copies acquire a catalog source revision on settlement.
-        // Only moves need this join; read at most the pending set.
-        format!(
-            "SELECT p.operation,p.destination,p.checksum,c.seq,c.digest,c.body,c.checksum
-            FROM {schema}.pending p LEFT JOIN {schema}.changes c
-            ON c.operation=p.operation AND c.phase=2 WHERE {filter} LIMIT ?1"
-        )
-    } else {
-        format!(
-            "SELECT operation,destination,checksum FROM {schema}.pending p WHERE {filter} LIMIT ?1"
-        )
-    };
-    let mut pending = db.prepare(&query).map_err(error)?;
-    let mut rows = pending.query([MAX_PENDING + 1]).map_err(error)?;
-    let mut count = 0;
-    while let Some(row) = rows.next().map_err(error)? {
-        count += 1;
-        let id: String = row.get(0).map_err(error)?;
-        let target: String = row.get(1).map_err(error)?;
-        let checksum: String = row.get(2).map_err(error)?;
-        let reserved = checksum
-            .strip_prefix("move-v1:")
-            .and_then(|s| s.split_once(':'))
-            .map(|(file, _)| file);
-        let expected = match reserved {
-            Some(file) => move_guard(&id, &target, file),
-            None => pending_checksum(&id, &target),
-        };
-        if checksum != expected {
-            return Err("Damaged destination reservation".into());
-        }
-        if let Some(current) = moving {
-            if reserved == Some(current) {
-                return Err("A previous move still owns this file or needs review".into());
-            }
-            if let Some(seq) = row.get::<_, Option<i64>>(3).map_err(error)? {
-                let digest: String = row.get(4).map_err(error)?;
-                let body: String = row.get(5).map_err(error)?;
-                let hash: String = row.get(6).map_err(error)?;
-                let receipt = retention::decode(seq, &id, &digest, &body, &hash)?
-                    .receipt
-                    .ok_or("Missing unsettled receipt")?;
-                if identity(&receipt.source_revision) == Some(current) {
-                    return Err("A previous transfer needs review for this file".into());
-                }
-            }
-        }
-        if destination
-            .map(|dest| admission::pending_overlap(dest, &target))
-            .transpose()?
-            .unwrap_or(false)
-        {
-            return Err("A previous copy still owns this destination or needs review".into());
-        }
-    }
-    if count > MAX_PENDING {
-        return Err("Too many unresolved copies".into());
-    }
-    Ok(count)
 }
 
 pub(super) fn append(

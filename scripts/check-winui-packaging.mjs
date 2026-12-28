@@ -200,6 +200,27 @@ for (const [name, source] of [
   requireSnippet(source, name, 'sumafile-video.exe');
 }
 
+// The production generation, package and process tests must name the same files.
+const runtimePath = 'src-winui/SimpleFile.Core/BackgroundRuntime.files';
+const runtimeFiles = readText(runtimePath).trimEnd().split(/\r?\n/u);
+const requiredRuntime = [
+  ...['SumaFile', 'SumaFile.Supervisor'].flatMap(name =>
+    ['.exe', '.dll', '.deps.json', '.runtimeconfig.json'].map(extension => name + extension)),
+  'simplefile-service.exe', 'sumafile-engine.exe', 'SimpleFile.Ipc.dll', 'SimpleFile.Core.dll',
+  'SimpleFile.PluginHost.dll', 'SimpleFile.PluginSdk.dll', 'resources.pri',
+  'App.xbf', 'MainWindow.xbf', 'BackgroundTransferWindow.xbf',
+];
+for (const name of requiredRuntime) if (!runtimeFiles.includes(name)) fail(runtimePath + ' is missing ' + name);
+if (new Set(runtimeFiles.map(name => name.toLowerCase())).size !== runtimeFiles.length ||
+    runtimeFiles.some(name => !/^[a-z0-9][a-z0-9._-]*\.(exe|dll|json|xbf|pri)$/iu.test(name))) {
+  fail('Invalid or repeated transfer runtime file.');
+}
+for (const file of ['scripts/verify-winui-packages.ps1', 'scripts/test-background-transfers.ps1']) {
+  requireSnippet(readText(file), file, 'Get-TransferRuntimeFiles');
+}
+const coreProject = 'src-winui/SimpleFile.Core/SimpleFile.Core.csproj';
+requireSnippet(readText(coreProject), coreProject, 'EmbeddedResource Include="BackgroundRuntime.files"');
+
 const buildSnippets = [
   'simplefile-service',
   // Built, copied beside the service, required in the payload, and stopped before files are replaced.
@@ -220,8 +241,7 @@ const buildSnippets = [
   'x64-winui-setup.exe',
   'x64-winui.msi',
   'latest-winui.json',
-  'resources.pri',
-  'MainWindow.xbf',
+  'Get-TransferRuntimeFiles',
   // The absence check for 1.0.4's tools\7zip; stagingSnippets police the plugin folder's file list.
   'tools\\7zip',
   'scripts/prepare-plugins.mjs',

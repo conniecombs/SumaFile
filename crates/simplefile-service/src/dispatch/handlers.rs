@@ -235,9 +235,10 @@ pub(crate) fn dispatch(state: &mut SessionState, request: &JsonRpcRequest) -> Di
                 Err(response) => Dispatch::Reply(response),
             },
             METHOD_GET_LOCAL_COPY_SNAPSHOT => match parse_params::<Lookup>(request) {
-                Ok(params) => reply_blocking(request, BlockingLane::General, move || {
-                    crate::local_copy::snapshot(params)
-                }),
+                Ok(lookup) => Dispatch::ReadLocalSnapshot {
+                    id: request.id.clone(),
+                    lookup,
+                },
                 Err(response) => Dispatch::Reply(response),
             },
             METHOD_ACKNOWLEDGE_LOCAL_COPY => match parse_params::<Acknowledge>(request) {

@@ -15,10 +15,20 @@ internal static class LocalCopyReplay
     internal static async Task<long> CatchUpAsync(NamedPipeJsonClient client, string profile, int limit,
         CancellationToken ct = default)
     {
-        if (limit is < 1 or > 64) throw new ArgumentOutOfRangeException(nameof(limit));
         using var owner = LocalCopyPilot.OpenSharedProfile(profile);
-        var first = await client.GetLocalCopyPageAsync("", 0, 0, limit, ct).ConfigureAwait(false);
-        ValidatePage(first, "", 0, 0, limit);
+        var scan = await LocalCopyScan.StartAsync(client, limit, ct).ConfigureAwait(false);
+        return await ProjectAsync(scan, profile, ct).ConfigureAwait(false);
+    }
+
+    internal static async Task<long> CatchUpAsync(LocalCopyScan scan, string profile, CancellationToken ct)
+    {
+        using var owner = LocalCopyPilot.OpenSharedProfile(profile);
+        return await ProjectAsync(scan, profile, ct).ConfigureAwait(false);
+    }
+
+    private static async Task<long> ProjectAsync(LocalCopyScan scan, string profile, CancellationToken ct)
+    {
+        var first = scan.First;
 
         using var db = new LocalDatabase(Path.Combine(profile, "copy-history.db"), ct);
         db.Execute("""
@@ -49,13 +59,7 @@ internal static class LocalCopyReplay
         var outstanding = new Dictionary<string, LocalCopyPilot.ReceiptAck>(StringComparer.Ordinal);
         while (after < first.HighWater)
         {
-            var page = first;
-            if (after != 0)
-            {
-                page = await client.GetLocalCopyPageAsync(first.Epoch, after, first.HighWater, limit, ct)
-                    .ConfigureAwait(false);
-                ValidatePage(page, first.Epoch, after, first.HighWater, limit);
-            }
+            var page = await scan.ReadAsync(after, ct).ConfigureAwait(false);
 
             foreach (var change in page.Entries)
                 LocalCopyPilot.ValidateChange(profile, change, ct);
@@ -85,7 +89,7 @@ internal static class LocalCopyReplay
         if (outstanding.Count != 0)
         {
             foreach (var ack in outstanding.Values)
-                await ack.SendAsync(client, ct).ConfigureAwait(false);
+                await ack.SendAsync(scan.Client, ct).ConfigureAwait(false);
             SaveCursor(db, first.Epoch, first.HighWater);
         }
         return first.HighWater;
@@ -141,34 +145,7 @@ internal static class LocalCopyReplay
             throw new InvalidDataException("The active copy list disagrees with its history.");
     }
 
-    // The caller has already checked the initial page and its epoch. Older
-    // peers omit the active list, so replay only to that original watermark.
-    internal static async Task<Guid[]> ActiveAsync(NamedPipeJsonClient client, LocalCopyPage first, CancellationToken ct)
-    {
-        if (first.ActiveOperations is { } live) return live.Select(id => Guid.ParseExact(id, "N")).ToArray();
-        var states = new Dictionary<string, int>(StringComparer.Ordinal);
-        var page = first;
-        while (true)
-        {
-            foreach (var change in page.Entries)
-            {
-                var phase = Phase(change.State);
-                if (phase != states.GetValueOrDefault(change.OperationId) + 1)
-                    throw new InvalidDataException("The copy history is inconsistent.");
-                states[change.OperationId] = phase;
-            }
-            if (!page.HasMore) break;
-            var after = page.NextSequence;
-            page = await client.GetLocalCopyPageAsync(first.Epoch, after, first.HighWater, 64, ct).ConfigureAwait(false);
-            ValidatePage(page, first.Epoch, after, first.HighWater, 64);
-        }
-        var active = states.Where(entry => entry.Value == 1).Select(entry => Guid.ParseExact(entry.Key, "N")).ToArray();
-        if (active.Length > 64) throw new InvalidDataException("Too many outstanding copies.");
-        Array.Reverse(active);
-        return active;
-    }
-
-    private static int Phase(string state) => state switch
+    internal static int Phase(string state) => state switch
     {
         "accepted" => 1,
         "completed" or "failed" or "needsReview" => 2,

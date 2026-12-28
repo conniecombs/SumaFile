@@ -44,7 +44,7 @@ public sealed partial class LocalCopyPilotTests
 
         internal PilotLegacyRegistration PrepareLegacy(string version = "0.8.5", bool alternate = false)
         {
-            var choices = alternate ? new PilotSetupChoices(1, 0, 1, 0, 1, 0) : new PilotSetupChoices(0, 1, 0, 1, 0, 1);
+            var choices = alternate ? new PilotSetupChoices(1, 0, 1, 0, 1) : new PilotSetupChoices(0, 1, 0, 1, 0);
             var registration = new PilotLegacyRegistration(Legacy, version, Path.Combine(Legacy, "SumaFile.exe"),
                 "\"" + Path.Combine(Legacy, "uninstall.exe") + "\"", null, choices, HasUserPluginData: alternate);
             foreach (var name in PilotBridge.Files(registration))
@@ -54,15 +54,20 @@ public sealed partial class LocalCopyPilotTests
                 // These inert bytes are never executed or uninstalled.
                 File.WriteAllText(path, version + "/" + name);
             }
+            RegisterSource(registration);
+            return registration;
+        }
+
+        private void RegisterSource(PilotLegacyRegistration registration)
+        {
             File.WriteAllBytes(Registry, JsonSerializer.SerializeToUtf8Bytes(registration));
             using var adapter = File.OpenRead(Path.Combine(Build.Root, PilotBridge.Executable));
             AdapterSignature = _key.SignData(adapter, HashAlgorithmName.SHA256);
-            return registration;
         }
 
         internal PilotConsent ApproveBridge()
         {
-            using var bridge = new PilotBridge(Build, Root, Candidate.Digest);
+            using var bridge = new PilotBridge(Build, Root, Candidate.Digest, Install.Read().Publisher);
             var signature = Convert.ToHexString(_key.SignData(bridge.Statement, HashAlgorithmName.SHA256));
             return Install.Consent(Candidate, DateTimeOffset.UtcNow.AddMinutes(2), signature);
         }
@@ -106,6 +111,7 @@ public sealed partial class LocalCopyPilotTests
 
     [BridgeTheory]
     [InlineData("0.8.0", false)]
+    [InlineData("0.8.2", false)]
     [InlineData("0.8.5", true)]
     public async Task ManagedTransactionBridgePreservesChoicesAndLatestReceipt(string version, bool alternate)
     {

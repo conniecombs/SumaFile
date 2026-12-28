@@ -1,18 +1,33 @@
 using System.Security.Cryptography;
 using System.Text.Json;
+using System.Text.Json.Serialization;
 
 namespace SimpleFile.Core;
 
-// The fixture models the six setup DWORDs. No registry or shell APIs are used.
+// 0.8.0 through 0.8.5 offered five plugins. A later optional feature
+// cannot acquire consent from a missing legacy DWORD.
 internal sealed record PilotSetupChoices(int PluginSevenZip, int PluginRemote, int PluginGit,
-    int PluginTextInspector, int PluginFileMix, int PluginIntelligentAutoTagger)
+    int PluginTextInspector, int PluginFileMix,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] int PluginIntelligentAutoTagger = 0)
 {
-    internal int[] Flags() => [PluginSevenZip, PluginRemote, PluginGit, PluginTextInspector,
-        PluginFileMix, PluginIntelligentAutoTagger];
+    internal static IReadOnlyList<string> Roots { get; } = Array.AsReadOnly(new[]
+    {
+        "plugins/com.sumafile.sevenzip/", "plugins/com.sumafile.remote/", "plugins/com.sumafile.git/",
+        "plugins/.sumafile-setup/com.sumafile.textinspector/", "plugins/.sumafile-setup/com.sumafile.filemix/",
+    });
+
+    internal string[] SelectedRoots()
+    {
+        int[] flags = [PluginSevenZip, PluginRemote, PluginGit, PluginTextInspector, PluginFileMix];
+        if (PluginIntelligentAutoTagger != 0 || flags.Any(flag => flag is not (0 or 1)))
+            throw new InvalidDataException("Invalid legacy component selection.");
+        return Roots.Where((_, i) => flags[i] == 1).ToArray();
+    }
 }
 
 internal sealed record PilotLegacyRegistration(string InstallLocation, string DisplayVersion, string DisplayIcon,
-    string UninstallString, string? MsiInstallDir, PilotSetupChoices Choices, bool HasUserPluginData = false);
+    string UninstallString, string? MsiInstallDir, PilotSetupChoices Choices, bool HasUserPluginData = false,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? InventorySignature = null);
 
 internal sealed record PilotShortcut(string Application, string Command, string Install);
 internal sealed record PilotManagedRegistration(PilotLegacyRegistration Original,
@@ -58,18 +73,10 @@ internal sealed class PilotBridge : IDisposable
             yield return "plugin-approvals.json";
             yield return "plugins.log";
         }
-        string[] plugins = ["sevenzip", "remote", "git", "textinspector", "filemix", "intelligentautotagger"];
-        var flags = registration.Choices.Flags();
-        for (var i = 0; i < plugins.Length; i++)
-        {
-            if (flags[i] is not (0 or 1)) throw Invalid();
-            if (flags[i] == 1)
-                yield return (i < 3 ? "plugins/" : "plugins/.sumafile-setup/") +
-                    "com.sumafile." + plugins[i] + "/plugin.json";
-        }
+        foreach (var root in registration.Choices.SelectedRoots()) yield return root + "plugin.json";
     }
 
-    internal PilotBridge(PilotGeneration build, string install, string target)
+    internal PilotBridge(PilotGeneration build, string install, string target, byte[] publisher)
     {
         var legacy = LegacyRoot(install);
         var parent = Path.GetDirectoryName(legacy)!;
@@ -81,7 +88,7 @@ internal sealed class PilotBridge : IDisposable
             registry.Position = 0;
             var source = JsonSerializer.Deserialize<PilotLegacyRegistration>(registry, PilotInstallation.Strict);
             if (source is null || source.InstallLocation != legacy || source.MsiInstallDir is not null ||
-                source.DisplayVersion is not ("0.8.0" or "0.8.5") ||
+                source.DisplayVersion is not ("0.8.0" or "0.8.2" or "0.8.5") ||
                 source.DisplayIcon != Path.Combine(legacy, "SumaFile.exe") ||
                 source.UninstallString != "\"" + Path.Combine(legacy, "uninstall.exe") + "\"")
                 throw Invalid();
@@ -89,7 +96,7 @@ internal sealed class PilotBridge : IDisposable
             var shortcut = Shortcut(build, install);
             Projection = new(source, shortcut, shortcut);
             PinFile(Path.Combine(build.Root, Executable), 16 << 20, exclusive: false);
-            Visit(legacy, Files(source).ToArray());
+            InspectSource(parent, source, publisher);
             Revalidate();
             // A byte-identical replacement is still a different owner. Bind
             // approval and crash recovery to the exact tree, registration and
@@ -105,8 +112,31 @@ internal sealed class PilotBridge : IDisposable
         catch { Dispose(); throw; }
     }
 
-    // Only constant, reviewed paths are ever opened. Even a valid signature
-    // cannot opt an unknown plugin, foreign file or nested junction into scope.
+    private void InspectSource(string parent, PilotLegacyRegistration source, byte[] publisher)
+    {
+        var legacy = source.InstallLocation;
+        var expected = Files(source);
+        if (source.InventorySignature is null)
+        {
+            Visit(legacy, expected.ToArray());
+            return;
+        }
+
+        var catalog = PinFile(Path.Combine(parent, PilotLegacyInventory.Name), PilotLegacyInventory.MaxBytes);
+        var inventory = PilotLegacyInventory.Verify(catalog, source, publisher);
+        var selected = inventory.Select(source.Choices).ToArray();
+        Visit(legacy, expected.Union(selected.Select(file => file.Path), StringComparer.Ordinal).ToArray());
+        var pinned = _files.ToDictionary(pair => pair.Evidence.Path, StringComparer.Ordinal);
+        foreach (var file in selected)
+        {
+            var name = Path.Combine(legacy, file.Path.Replace('/', Path.DirectorySeparatorChar));
+            if (!pinned.TryGetValue(name, out var entry) || entry.File.Length != file.Bytes ||
+                entry.Evidence.Sha256 != file.Sha256) throw Invalid();
+        }
+    }
+
+    // Only constant paths and verified package members are opened.
+    // No additional plugin, foreign file or nested junction is allowed.
     private void Visit(string path, string[] expected)
     {
         var revision = PinDirectory(path);
@@ -189,7 +219,7 @@ internal sealed class PilotBridge : IDisposable
     {
         if (consent.BridgeSignature is not { } signature) return null;
         if (signature.Length != 128 || !signature.All(char.IsAsciiHexDigit)) throw Invalid();
-        var bridge = new PilotBridge(build, install, consent.Target);
+        var bridge = new PilotBridge(build, install, consent.Target, key);
         try
         {
             using var verifier = ECDsa.Create();

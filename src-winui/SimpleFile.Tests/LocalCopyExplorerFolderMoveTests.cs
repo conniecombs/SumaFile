@@ -106,7 +106,7 @@ public sealed partial class LocalCopyPilotTests
             if (issue == "collision") File.WriteAllText(Path.Combine(target, "last"), "occupied");
             if (issue == "offline") File.SetAttributes(last, FileAttributes.Offline);
             if (issue == "stream") File.WriteAllText(last + ":notes", "extra");
-            if (issue == "hardlink") Assert.True(CreateHardLinkW(Path.Combine(outside, "link"), last, IntPtr.Zero));
+            if (issue == "hardlink") NtfsTestFile.Link(Path.Combine(outside, "link"), last);
             if (issue == "oversize")
                 for (var i = 0; i < 31; i++) File.WriteAllText(Path.Combine(source, $"extra-{i}"), "extra");
             var error = await Record.ExceptionAsync(() => route.EnqueueMoveFolderAsync(manager, source, route.Output,

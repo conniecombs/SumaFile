@@ -18,7 +18,7 @@ public sealed partial class LocalCopyPilotTests
             File.WriteAllText(source, "new");
             File.WriteAllText(other, "second");
             File.WriteAllText(original, "existing");
-            Assert.True(CreateHardLinkW(f.Input("extra-link"), sourceLinked ? source : original, IntPtr.Zero));
+            NtfsTestFile.Link(f.Input("extra-link"), sourceLinked ? source : original);
             var reviewed = false;
             await Assert.ThrowsAsync<IOException>(() => route.EnqueueAsync(manager, [other, source], route.Output,
                 false, true, null, choice =>

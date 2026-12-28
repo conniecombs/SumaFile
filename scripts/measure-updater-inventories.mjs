@@ -82,7 +82,7 @@ function separateRoots(inputs) {
   return roots;
 }
 
-async function readTrees(inputs, lists) {
+export async function readTrees(inputs, lists) {
   const observed = [], trees = [];
   for (const root of separateRoots(inputs)) {
     const parents = [];

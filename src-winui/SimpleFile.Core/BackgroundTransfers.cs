@@ -10,6 +10,21 @@ internal static class BackgroundTransfers
     internal static string Profile => Path.Combine(SumaFilePaths.DataDirectory, Workspace, "profile");
     internal static string Install => Path.TrimEndingDirectorySeparator(AppContext.BaseDirectory);
 
+    // Packaging reads the same list from source. Never take generation
+    // membership from a replaceable file beside the installed executable.
+    internal static IReadOnlyList<string> RuntimeFiles { get; } = ReadRuntimeFiles();
+
+    private static IReadOnlyList<string> ReadRuntimeFiles()
+    {
+        using var input = typeof(BackgroundTransfers).Assembly
+            .GetManifestResourceStream("SimpleFile.Core.BackgroundRuntime.files")
+            ?? throw new InvalidDataException("Missing transfer runtime inventory.");
+        using var reader = new StreamReader(input);
+        var files = new List<string>();
+        while (reader.ReadLine() is { } name) files.Add(name);
+        return files.AsReadOnly();
+    }
+
     internal static bool IsWorkspace(string root) =>
         Path.GetFileName(root).Equals(Workspace, StringComparison.OrdinalIgnoreCase);
 

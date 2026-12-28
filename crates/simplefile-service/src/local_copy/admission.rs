@@ -23,6 +23,18 @@ use windows_sys::Win32::Storage::FileSystem::{
 const MAX_ACTIVE: usize = 8;
 const MAX_HANDLES: usize = 256;
 
+// The engine can outlive every UI. Stop granting new ownership as soon as
+// Windows reports session end, without relying on an IPC shutdown callback.
+// A worker which already committed acceptance still owns its normal receipt.
+pub(super) fn require_session() -> Result<(), String> {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{GetSystemMetrics, SM_SHUTTINGDOWN};
+    // SAFETY: this metric has no input or output pointers.
+    if unsafe { GetSystemMetrics(SM_SHUTTINGDOWN) } != 0 {
+        return Err("Windows is ending this session".into());
+    }
+    Ok(())
+}
+
 #[derive(Default)]
 struct State {
     frozen: bool,
@@ -170,6 +182,7 @@ impl Admission {
         reads: &[&Path],
         writes: &[&Path],
     ) -> Result<Reservation, String> {
+        require_session()?;
         if operation_id.trim().is_empty() || (reads.is_empty() && writes.is_empty()) {
             return Err("Missing operation or path".into());
         }
@@ -208,6 +221,7 @@ impl Admission {
         // Other requests now see the whole reservation. Re-open every name,
         // including absent destinations, before giving the worker authority.
         let fresh = capture(reads, writes, &mut Vec::new())?;
+        require_session()?;
         let state = self.state()?;
         if state.frozen || state.active.get(operation_id) != Some(&fresh) {
             return Err("Profile frozen or path identity changed during admission".into());

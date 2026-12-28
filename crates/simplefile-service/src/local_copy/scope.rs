@@ -153,6 +153,19 @@ pub(super) fn validate_scope(root: &Path, request: &Submit) -> Result<bool, Stri
     Ok(from_child || to_child)
 }
 
+// Only new v7 moves reach this check. Keep previous receipts readable
+// without inspecting live drives. Equal serials on two letters cannot
+// authorize a rename. Admission also checks the actual pinned identities.
+pub(super) fn require_rename_drive(from: &Path, to: &Path) -> Result<(), String> {
+    if !from.is_absolute()
+        || !to.is_absolute()
+        || from.components().next() != to.components().next()
+    {
+        return Err("A move between drives requires a verified move".into());
+    }
+    Ok(())
+}
+
 // A v10 target may change the drive letter only. Checking a ticket for
 // replay must never open, resolve or enumerate the other drive.
 pub(super) fn validate_verified_move(
@@ -288,6 +301,14 @@ pub(super) fn check_fidelity(source: &File, staged: &File) -> Result<(), String>
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rename_cannot_cross_drive_letters_even_before_opening_the_parents() {
+        let source = Path::new(r"R:\in\item");
+        require_rename_drive(source, Path::new(r"R:\out\item")).unwrap();
+        assert!(require_rename_drive(source, Path::new(r"D:\out\item")).is_err());
+        assert!(require_rename_drive(source, Path::new(r"R:out\item")).is_err());
+    }
 
     #[test]
     fn keep_both_requires_a_distinct_ordinary_leaf_on_both_flat_and_nested_paths() {

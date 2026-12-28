@@ -143,6 +143,7 @@ and [release runbook](../../.github/RELEASE.md).
 ## Understand the application
 
 - [Architecture](ARCHITECTURE.md) describes the WinUI host, Rust service, data stores and process boundaries.
+- [PLAN-005 status](PLAN_005_STATUS.md) maps G2–G13 to desktop features, local fixtures and outstanding release evidence.
 - [Look up service methods and tests by command or event](PARITY_GATE.md).
 - [Plugin development](../PLUGINS.md) covers the SDK, example project and package layout.
 - [Plugin repository plan](PLUGIN_REPOSITORY_PLAN.md) describes the two repositories, source pins, backups and release checks.

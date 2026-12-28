@@ -47,10 +47,7 @@ internal sealed class PilotGeneration : IDisposable
         {
             using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
             hash.AppendData(Encoding.UTF8.GetBytes(Root.ToUpperInvariant() + "\0"));
-            var files = background ? new List<string> { BackgroundTransfers.Supervisor,
-                "SumaFile.Supervisor.dll", "SumaFile.Supervisor.deps.json", "SumaFile.Supervisor.runtimeconfig.json",
-                "SumaFile.exe", "SumaFile.dll", "SumaFile.deps.json", "SumaFile.runtimeconfig.json",
-                "SimpleFile.Core.dll", "SimpleFile.Ipc.dll", Engine, "simplefile-service.exe" }
+            var files = background ? BackgroundTransfers.RuntimeFiles.ToList()
                 : new List<string> { Launcher, "SumaFile.PilotSupervisor.dll", "SumaFile.PilotSupervisor.deps.json",
                 "SumaFile.PilotSupervisor.runtimeconfig.json", "SumaFile.PilotClient.exe", "SumaFile.PilotClient.dll",
                 "SumaFile.PilotClient.deps.json", "SumaFile.PilotClient.runtimeconfig.json",
@@ -269,12 +266,22 @@ internal sealed class PilotEndpoint
 
     internal bool HasBackgroundSupervisor()
     {
-        using var supervisor = OpenProcess(Supervisor, SupervisorCreated);
-        if (supervisor is null) return false;
-        if (!string.Equals(supervisor.MainModule?.FileName,
-            Path.Combine(BackgroundTransfers.Install, BackgroundTransfers.Supervisor), StringComparison.OrdinalIgnoreCase))
+        using var supervisor = OpenBackgroundSupervisor();
+        return supervisor is not null;
+    }
+
+    internal Process? OpenBackgroundSupervisor()
+    {
+        var supervisor = OpenProcess(Supervisor, SupervisorCreated);
+        if (supervisor is null) return null;
+        try
+        {
+            if (_background && string.Equals(supervisor.MainModule?.FileName,
+                Path.Combine(BackgroundTransfers.Install, BackgroundTransfers.Supervisor), StringComparison.OrdinalIgnoreCase))
+                return supervisor;
             throw new InvalidDataException("Unexpected transfer supervisor.");
-        return true;
+        }
+        catch { supervisor.Dispose(); throw; }
     }
 
     internal Process? OpenEngine(string root)
@@ -368,6 +375,7 @@ internal static class PilotRuntime
             UseShellExecute = false, CreateNoWindow = true, RedirectStandardInput = true,
             WorkingDirectory = build.Root,
         };
+        WindowsSession.RequireLaunch();
         var process = Process.Start(start) ?? throw new IOException("Cannot launch the transfer supervisor.");
         try
         {

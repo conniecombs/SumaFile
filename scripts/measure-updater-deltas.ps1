@@ -78,5 +78,10 @@ if ($rows.Count -ne 1 -or $rows[0].testName -cne $case -or $rows[0].outcome -cne
 }
 $after = Read-DistributionTrees 'rescan.json'
 if (($before -join ',') -cne ($after -join ',')) { throw 'Distribution changed during measurement.' }
+if ($Reconstruct) {
+    node "$PSScriptRoot/check-updater-reconstruction.mjs" $run --pending |
+        Out-File -LiteralPath "$run\verified-reconstruction.json" -Encoding utf8 -NoClobber
+    if ($LASTEXITCODE) { throw "Reconstruction check failed in $run." }
+}
 [IO.File]::Move("$run\measurements.pending", "$run\measurements.json")
 Write-Host "File costs and round-trip checks saved in $run\measurements.json"

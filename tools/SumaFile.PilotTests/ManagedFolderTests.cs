@@ -6,6 +6,15 @@ namespace SimpleFile.Tests;
 
 public sealed partial class LocalCopyPilotTests
 {
+    [Theory]
+    [InlineData(6)]  // Unsettled conflict choice.
+    [InlineData(12)] // Production-only cross-volume folder.
+    public void ManagedTransactionFolderRejectsUnsettledOrProductionOnlyLayouts(int layout)
+    {
+        Assert.Throws<InvalidDataException>(() => PilotSelection.MinimumVersion(layout));
+        Assert.Throws<InvalidDataException>(() => PilotSelection.ShadowVersion(layout));
+    }
+
     private static async Task<LocalCopyReceipt> CreateManagedFolderAsync(ManagedSetup setup, bool addChildren = false)
     {
         var f = Assert.Single(setup.Profiles);

@@ -216,7 +216,7 @@ public sealed partial class LocalCopyPilotTests
             var file = f.Input("item");
             var output = f.Output("item");
             File.WriteAllText(file, "input");
-            if (issue == "same-file") Assert.True(CreateHardLinkW(output, file, IntPtr.Zero));
+            if (issue == "same-file") NtfsTestFile.Link(output, file);
             else
             {
                 File.WriteAllText(output, "owned");

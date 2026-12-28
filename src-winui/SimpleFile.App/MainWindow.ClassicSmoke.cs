@@ -12,7 +12,7 @@ namespace SimpleFile.App;
 public sealed partial class MainWindow
 {
     // Only the development build exposes this offscreen probe. It loads the
-    // real window and native flyouts with no backend, shell launch or plugins.
+    // real window and flyouts. Only the load test starts a local file service.
     internal void RunClassicMenuSmoke()
     {
         Activated -= OnActivated;
@@ -28,10 +28,13 @@ public sealed partial class MainWindow
         RootGrid.Loaded -= CheckClassicMenu;
         var report = Path.Combine(AppContext.BaseDirectory, "..", "menu-" + Guid.NewGuid().ToString("N") + ".json");
         var times = new List<double>();
+        MenuLayoutProbe.Layout[]? layouts = null;
+        MenuProbe.Sample[]? load = null;
+        MenuPluginProbe.Report? manifests = null;
         string? failure = null;
         try
         {
-            await using var backend = new BackendSession();
+            await using var backend = new BackendSession { PreloadShellLocations = false };
             _workspace = new ExplorerWorkspace(backend);
             _workspace.Primary.Path = AppContext.BaseDirectory;
             ApplyCommandSurfaceLayout();
@@ -79,6 +82,24 @@ public sealed partial class MainWindow
             AppWindow.Resize(new SizeInt32(1440, 900));
             await Task.Delay(300);
             Require(headings.Visibility == Visibility.Visible, "Expanded strip");
+            layouts = await MenuLayoutProbe.RunAsync(view);
+            if (Environment.GetEnvironmentVariable("SUMAFILE_MENU_LOAD") == "1")
+            {
+                PrimaryDetailsFileList.Visibility = Visibility.Collapsed;
+                PrimaryFileList.Visibility = Visibility.Visible;
+                var plugins = Environment.GetEnvironmentVariable("SUMAFILE_MENU_MANIFESTS") == "1"
+                    ? new MenuPluginProbe(_pluginIntegration, CaptureClassicMenu) : null;
+                try
+                {
+                    load = await new MenuProbe(PrimaryFileList, _workspace.Primary, buttons, Palette,
+                        SetStatusText, plugins).RunAsync(backend);
+                    if (plugins is not null) manifests = await plugins.FinishAsync();
+                }
+                finally
+                {
+                    if (plugins is not null) await _pluginIntegration.DisposePluginsAsync();
+                }
+            }
         }
         catch (Exception error)
         {
@@ -88,7 +109,7 @@ public sealed partial class MainWindow
         {
             _workspace = null;
             using var file = File.Open(report, FileMode.CreateNew, FileAccess.Write, FileShare.None);
-            JsonSerializer.Serialize(file, new { passed = failure is null, failure, openMilliseconds = times });
+            JsonSerializer.Serialize(file, new { passed = failure is null, failure, openMilliseconds = times, layouts, load, manifests });
             file.Flush(true);
             Close();
         }

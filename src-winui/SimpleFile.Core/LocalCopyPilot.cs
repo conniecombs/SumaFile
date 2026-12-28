@@ -163,13 +163,21 @@ internal static partial class LocalCopyPilot
                 if (!LocalCopyScope.Vacant(destination)) throw new IOException("The reviewed new name is occupied.");
             }
         }
-        if (move is not null && (move.Revision != FileRevision.ViewerVersion(input) ||
-            move.Revision.EndsWith(".0", StringComparison.Ordinal)))
-            throw new IOException("The selected move source changed.");
-        if (move is { Verified: true }) RequireVerifiedPair(input, source, destination);
-        if (bindParents && !NativePath.VerbatimForm(source).Equals(SyncPaths.ResolvedPath(input.SafeFileHandle), StringComparison.OrdinalIgnoreCase))
-            throw new IOException("Choose the original file without an alias.");
+        if (bindParents) RequireSelectedSource(input, source, destination, move?.Revision, move is { Verified: true });
         return WriteTicket(profile, source, destination, shared, nested, skip, move, reviewed);
+    }
+
+    internal static void RequireSelectedSource(FileStream input, string source, string destination,
+        string? moveRevision, bool verified)
+    {
+        if (moveRevision is not null && !verified && source[0] != destination[0])
+            throw new IOException("Moving between drives requires a reviewed verified move.");
+        if (moveRevision is not null && (moveRevision != FileRevision.ViewerVersion(input) ||
+            moveRevision.EndsWith(".0", StringComparison.Ordinal)))
+            throw new IOException("The selected move source changed.");
+        if (verified) RequireVerifiedPair(input, source, destination);
+        if (!NativePath.VerbatimForm(source).Equals(SyncPaths.ResolvedPath(input.SafeFileHandle), StringComparison.OrdinalIgnoreCase))
+            throw new IOException("Choose the original file without an alias.");
     }
 
     internal static async Task<LocalCopyReceipt> SkipReviewedAsync(NamedPipeJsonClient client, string profile,
@@ -198,9 +206,10 @@ internal static partial class LocalCopyPilot
     }
 
     internal static async Task<LocalCopyReceipt> SubmitAsync(NamedPipeJsonClient client, string profile, Guid id,
-        CancellationToken ct = default)
+        CancellationToken ct = default, Action<Intent>? validate = null)
     {
         var proposal = ReadIntent(profile, id, ct);
+        validate?.Invoke(proposal);
         if (proposal.Move || proposal.Folder || proposal.ReplacementRevision is not null)
             throw new InvalidDataException("Expected a create-only copy ticket.");
         var receipt = await client.SubmitLocalCopyAsync(id.ToString("N"), proposal.Source, proposal.Destination, ct)
@@ -223,9 +232,10 @@ internal static partial class LocalCopyPilot
     }
 
     internal static async Task<LocalCopyReceipt> SubmitMoveAsync(NamedPipeJsonClient client, string profile,
-        Guid id, string epoch, CancellationToken ct)
+        Guid id, string epoch, CancellationToken ct, Action<Intent>? validate = null)
     {
         var proposal = ReadIntent(profile, id, ct);
+        validate?.Invoke(proposal);
         if (!proposal.Move || proposal.Revision is null)
             throw new InvalidDataException("Expected a move with a verified source revision.");
         if (proposal.VerifiedMove)

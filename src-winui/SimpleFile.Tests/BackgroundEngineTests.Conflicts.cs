@@ -109,11 +109,12 @@ public sealed partial class BackgroundEngineTests
         Assert.False(File.Exists(extra) || File.Exists(alternative));
         if (Environment.GetEnvironmentVariable("SUMAFILE_BACKGROUND_DESKTOP_SMOKE") == "1")
         {
-            using var window = await LaunchWindowAsync(BackgroundTransfers.Install, input, output, false,
-                containment, ct, conflict: true);
+            using var window = await LaunchWindowAsync(BackgroundTransfers.Install, input, output, WindowProbe.Conflict,
+                containment, ct);
             Assert.True(window.CloseMainWindow());
             await window.WaitForExitAsync(ct);
             Assert.Equal(0, window.ExitCode);
+            Checked("desktop conflict");
         }
         else
         {

@@ -1,4 +1,3 @@
-using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
@@ -274,7 +273,7 @@ public sealed class LocalCopyInventoryTests : IDisposable
             case "missing": File.Delete(path); break;
             case "truncated": File.WriteAllBytes(path, [1]); break;
             case "changed": File.WriteAllBytes(path, new byte[File.ReadAllBytes(path).Length]); break;
-            case "hard-link": Assert.True(CreateHardLinkW(Path.Combine(_root, "alias"), path, IntPtr.Zero)); break;
+            case "hard-link": NtfsTestFile.Link(Path.Combine(_root, "alias"), path); break;
             case "alternate-stream": File.WriteAllText(path + ":hidden", "unexpected"); break;
         }
         Assert.Throws<InvalidDataException>(() => Stage(manifest));
@@ -291,7 +290,4 @@ public sealed class LocalCopyInventoryTests : IDisposable
         Assert.Throws<InvalidDataException>(() => Stage(manifest));
         Assert.Equal("changed", File.ReadAllText(target));
     }
-
-    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, ExactSpelling = true)]
-    private static extern bool CreateHardLinkW(string path, string existing, IntPtr security);
 }

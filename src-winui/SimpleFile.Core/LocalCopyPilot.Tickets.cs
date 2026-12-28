@@ -9,6 +9,11 @@ internal sealed record TransferParents(string Source, string Destination)
         new(LocalCopyScope.Identity(source), LocalCopyScope.Identity(destination));
 
     internal bool CrossVolume => Source.Split('.')[0] != Destination.Split('.')[0];
+
+    // Drive letters can change or have identical volume serials. A missing
+    // destination parent is only a tree preview. Recheck after its creation.
+    internal bool RequiresVerifiedMove(string sourcePath, string destinationPath) =>
+        sourcePath[0] != destinationPath[0] || Destination.Length != 0 && CrossVolume;
 }
 
 // The compatibility boundary with store/proposal.rs. Decoding an existing
@@ -16,7 +21,7 @@ internal sealed record TransferParents(string Source, string Destination)
 internal static partial class LocalCopyPilot
 {
     private sealed record ReviewedCopy(string SourceRevision, string ExistingRevision, bool Replace);
-    private enum ActionKind { Move = 7, VerifiedMove = 10, CreateFolder = 11, CrossFolder = 12 }
+    private enum ActionKind { Copy = 5, Move = 7, VerifiedMove = 10, CreateFolder = 11, CrossFolder = 12 }
     private sealed record SelectedAction(string Revision, ActionKind Kind, TransferParents? ReviewedParents = null)
     {
         internal bool Verified => Kind == ActionKind.VerifiedMove;
@@ -54,8 +59,13 @@ internal static partial class LocalCopyPilot
     internal static void CreateProposal(string path, string operation, string source, string destination) =>
         CreateProposal(path, operation, source, destination, false, null, null, null);
 
-    internal static void CreateBackgroundProposal(string path, Guid id, string source, string destination) =>
-        CreateProposal(path, id.ToString("N"), source, destination, true, null, null, null);
+    private static ActionKind HandoffKind(bool move, string source, string destination, TransferParents parents) =>
+        !move ? ActionKind.Copy : parents.RequiresVerifiedMove(source, destination) ? ActionKind.VerifiedMove : ActionKind.Move;
+
+    internal static void CreateBackgroundProposal(string path, Guid id, string source, string destination,
+        string revision, TransferParents parents, bool move) =>
+        CreateProposal(path, id.ToString("N"), source, destination, true, null,
+            new(revision, HandoffKind(move, source, destination, parents), parents), null);
 
     private static void CreateProposal(string path, string operation, string source, string destination,
         bool nested, SkipChoice? skip, SelectedAction? action, ReviewedCopy? reviewed)
@@ -140,6 +150,13 @@ internal static partial class LocalCopyPilot
         internal bool Replace => Layout == 9;
         internal bool VerifiedMove => Layout == 10;
         internal bool Folder => Layout is 11 or 12;
+
+        // Returning a job must work with either drive offline. Only the
+        // original operation kind is eligible, never a replace or a skip.
+        internal bool IsUnacceptedHandoff(string source, string destination, bool move) =>
+            !Accepted && Source == source && Destination == destination &&
+            SourceParent is not null && DestinationParent is not null &&
+            Layout == (long)HandoffKind(move, source, destination, new(SourceParent, DestinationParent));
     }
 
     internal static Intent ReadIntent(string profile, Guid id, CancellationToken ct)

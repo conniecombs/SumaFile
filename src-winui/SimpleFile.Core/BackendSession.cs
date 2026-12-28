@@ -19,7 +19,7 @@ public sealed class BackendSession : IExplorerBackend, IListingViewBackend, IEnt
     private Process? _service;
     private volatile NamedPipeJsonClient? _client;
     private readonly object _recoveryGate = new();
-    private BrowserRestartBudget? _browserRestarts;
+    private ProcessRestartBudget? _browserRestarts;
     private Task? _recovery;
     private JobObject? _job;
     private string _authToken = "";
@@ -36,6 +36,7 @@ public sealed class BackendSession : IExplorerBackend, IListingViewBackend, IEnt
     public string? ServicePath { get; private set; }
     public int ReconnectCount { get; private set; }
     internal bool EngineExplorer { get; init; }
+    internal bool PreloadShellLocations { get; init; } = true;
     internal BackgroundBrowser? BackgroundBrowser { get; init; }
 
     /// <summary>The running service's process id, or null before a start and after a stop. The UI smoke kills it.</summary>
@@ -121,7 +122,10 @@ public sealed class BackendSession : IExplorerBackend, IListingViewBackend, IEnt
                 return;
             }
 
-            if (EngineExplorer) (_browserRestarts ??= new()).Reserve(Environment.TickCount64);
+            WindowsSession.RequireLaunch();
+            if (EngineExplorer)
+                (_browserRestarts ??= new("The folder service keeps stopping. Close and reopen Explorer."))
+                    .Reserve(Environment.TickCount64);
             await StopUnlockedAsync(sendShutdown: false).ConfigureAwait(false);
             _generation++;
             ReconnectCount++;
@@ -386,6 +390,7 @@ public sealed class BackendSession : IExplorerBackend, IListingViewBackend, IEnt
             throw new InvalidOperationException("The Explorer browser session changed. Reopen Explorer.");
         if (EngineExplorer) start.Arguments += " --explorer-browser";
 
+        WindowsSession.RequireLaunch();
         _service = Process.Start(start)
             ?? throw new InvalidOperationException("Failed to start simplefile-service.");
         timer.Mark("process-started", $"pid={_service.Id}");
@@ -494,7 +499,7 @@ public sealed class BackendSession : IExplorerBackend, IListingViewBackend, IEnt
             timer.Mark("app-version", appVersion);
             string? homeDir = null;
             IReadOnlyList<DriveInfo> drives = [];
-            if (!EngineExplorer)
+            if (!EngineExplorer && PreloadShellLocations)
             {
                 homeDir = await candidate.GetHomeDirAsync(cancellationToken).ConfigureAwait(false);
                 timer.Mark("home-dir", homeDir);

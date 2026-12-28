@@ -1,6 +1,5 @@
 using System.Diagnostics;
 using System.IO.Pipes;
-using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using SimpleFile.Core;
 using SimpleFile.Ipc;
@@ -51,7 +50,7 @@ internal static class PilotDesktop
             available = false;
         }
         var result = await RunWindow(build, profile, status, !available, smoke);
-        if (available && !ShuttingDown() && result == 0)
+        if (available && !WindowsSession.Ending && result == 0)
         {
             using var close = new CancellationTokenSource(TimeSpan.FromSeconds(10));
             if (!await StopWhenIdle(build, profile, close.Token))
@@ -84,6 +83,7 @@ internal static class PilotDesktop
             "SUMAFILE_COPY_PILOT_CUT_ID", "SUMAFILE_COPY_TEST_TRACE" })
             start.Environment.Remove(key);
         using var job = JobObject.CreateKillOnCloseOnly();
+        WindowsSession.RequireLaunch();
         using var process = Process.Start(start) ?? throw new IOException("Cannot launch the copy adapter.");
         try
         {
@@ -159,6 +159,7 @@ internal static class PilotDesktop
             start.Environment["SUMAFILE_PILOT_SMOKE"] = smoke ? "1" : "0";
             start.Environment["SIMPLEFILE_APP_DATA_DIR"] = profile;
             start.Environment["SIMPLEFILE_METADATA_DB"] = Path.Combine(profile, "metadata.db");
+            if (WindowsSession.Ending) return 0;
             using var window = Process.Start(start) ?? throw new IOException("Cannot start the desktop.");
             _ = window.SafeHandle;
             try { PilotUiLifetime.RecordLaunch(profile, window); }
@@ -177,16 +178,11 @@ internal static class PilotDesktop
                 if (!window.HasExited) PilotUiLifetime.Observe(profile, window, tick);
             }
             await exited;
-            status = PilotUiLifetime.RecordExit(profile, window, logout: ShuttingDown());
+            status = PilotUiLifetime.RecordExit(profile, window, logout: WindowsSession.Ending);
             if (smoke) return window.ExitCode == 0 && (ready || pulse.WaitOne(0)) ? 0 : 6;
-            if (!status.CanRestart || status.ManualOnly || ShuttingDown()) return window.ExitCode;
+            if (!status.CanRestart || status.ManualOnly || WindowsSession.Ending) return window.ExitCode;
             await Task.Delay(status.RetryAfter);
-            if (ShuttingDown()) return 0;
+            if (WindowsSession.Ending) return 0;
         }
     }
-
-    private static bool ShuttingDown() => GetSystemMetrics(0x2000) != 0; // SM_SHUTTINGDOWN
-
-    [DllImport("user32.dll", ExactSpelling = true)]
-    private static extern int GetSystemMetrics(int index);
 }

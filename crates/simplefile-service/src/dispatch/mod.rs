@@ -146,6 +146,11 @@ pub(crate) enum DuplicateAction {
 pub(crate) enum Dispatch {
     Reply(JsonRpcResponse),
     #[cfg(all(windows, feature = "durable-transfers"))]
+    ReadLocalSnapshot {
+        id: Option<Value>,
+        lookup: crate::local_copy::Lookup,
+    },
+    #[cfg(all(windows, feature = "durable-transfers"))]
     WaitLocalCopy {
         id: Option<Value>,
         waiter: crate::local_copy::Waiter,

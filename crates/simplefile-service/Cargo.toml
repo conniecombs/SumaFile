@@ -24,7 +24,7 @@ required-features = ["engine"]
 [features]
 # Ship the standalone engine separately from the ordinary service. Never
 # enable the fixture adapter or its fault controls in a distribution build.
-durable-transfers = ["dep:rusqlite"]
+durable-transfers = ["dep:rusqlite", "windows-sys/Win32_UI_WindowsAndMessaging"]
 engine = ["durable-transfers"]
 local-copy-pilot = ["durable-transfers"]
 engine-pilot = ["local-copy-pilot", "engine"]

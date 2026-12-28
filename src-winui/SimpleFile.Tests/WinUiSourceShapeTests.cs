@@ -1248,7 +1248,7 @@ public class WinUiSourceShapeTests
         string[] ordered =
         [
             "timer.Lap(\"plugins-begin\")",
-            "new PluginManager(",
+            "var manager = CreatePluginManager(fileOps, pending, cts);",
             "timer.Lap(\"plugins-manager-built\")",
             "await pending.Scan",
             "timer.Lap(\"plugins-scan-awaited\")",
@@ -1266,6 +1266,10 @@ public class WinUiSourceShapeTests
             Assert.True(positions[index - 1] < positions[index], $"'{ordered[index - 1]}' must come before '{ordered[index]}'.");
         }
 
+        var factory = MethodBody(plugins, "PluginManager CreatePluginManager(");
+        Assert.Equal(1, CountOccurrences(factory, "new PluginManager("));
+        Assert.DoesNotContain("DiscoverAsync(", factory);
+        Assert.DoesNotContain("StartStartupBackends(", factory);
         Assert.Equal(1, CountOccurrences(body, "ApplyPluginContributions();"));
         Assert.Equal(1, CountOccurrences(plugins, "Changed += OnPluginsChanged"));
         Assert.Equal(1, CountOccurrences(plugins, "StartStartupBackends()"));
@@ -1399,7 +1403,7 @@ public class WinUiSourceShapeTests
         var plugins = File.ReadAllText(Path.Combine(root, "SimpleFile.App", "PluginIntegrationController.cs"));
         Assert.Contains("SyncPluginPanels(enabled);", MethodBody(plugins, "void ApplyPluginContributions("));
         Assert.Contains("ClearPluginPanels();", MethodBody(plugins, "async Task DisposePluginsAsync("));
-        Assert.Contains("PanelsFor = ", MethodBody(plugins, "async Task InitializePluginsAsync("));
+        Assert.Contains("PanelsFor = ", MethodBody(plugins, "PluginManager CreatePluginManager("));
     }
 
     [Fact]
@@ -1795,7 +1799,7 @@ public class WinUiSourceShapeTests
         Assert.Contains("ApplyRowDecorationSource();", MethodBody(plugins, "void ApplyPluginContributions("));
         Assert.Contains("ApplyRowDecorationSource();", MethodBody(plugins, "void OnPluginWorkspaceInitialized("));
         Assert.Contains("RowDecorations.SetSource(null)", MethodBody(plugins, "async Task DisposePluginsAsync("));
-        var options = MethodBody(plugins, "async Task InitializePluginsAsync(");
+        var options = MethodBody(plugins, "PluginManager CreatePluginManager(");
         Assert.Matches(@"InvalidateDecorations\s*=\s*\w+\s*=>\s*_\s*=\s*ObserveAsync\(", options);
     }
 

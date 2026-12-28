@@ -12,13 +12,75 @@ using Xunit;
 
 namespace SimpleFile.Tests;
 
-public sealed partial class LocalCopyPilotTests
+// NamedPipeJsonClient normally drains replies in the background. This test
+// client can deliberately leave replies queued on a verified local server.
+internal sealed class StalledCopyReader(string pipeName, CancellationToken ct) : IAsyncDisposable
 {
+    private readonly NamedPipeClientStream _pipe = new(".", pipeName, PipeDirection.InOut,
+        PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly);
+
     [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
     [DllImport("kernel32.dll", SetLastError = true, ExactSpelling = true)]
     private static extern bool PeekNamedPipe(SafePipeHandle pipe, IntPtr buffer, uint size,
         IntPtr read, out uint available, IntPtr left);
 
+    internal async Task ConnectAsync(Process server, string token)
+    {
+        await _pipe.ConnectAsync(10_000, ct);
+        BackendSession.RequireServer(BackendSession.ServerProcessId(_pipe), server.Id);
+        Assert.False(server.HasExited);
+        await SendAsync(1, Protocol.HandshakeMethod, new HandshakeParams { AuthToken = token, BinaryHotFrames = false });
+        var handshake = await ReceiveAsync();
+        Assert.Equal(1, handshake.GetProperty("id").GetInt32());
+        Assert.Equal(Protocol.PilotDomainMethodCount, handshake.GetProperty("result").GetProperty("methodCount").GetInt32());
+    }
+
+    internal ValueTask SendAsync(int number, string method, object? parameters = null) =>
+        _pipe.WriteAsync(FrameCodec.Encode(JsonSerializer.SerializeToUtf8Bytes(
+            new JsonRpcRequest { Id = number, Method = method, Params = parameters })), ct);
+
+    internal async Task<JsonElement> ReceiveAsync()
+    {
+        var header = new byte[4];
+        await _pipe.ReadExactlyAsync(header, ct);
+        var bytes = new byte[FrameCodec.DecodeLength(header)];
+        await _pipe.ReadExactlyAsync(bytes, ct);
+        var reply = JsonSerializer.Deserialize<JsonElement>(bytes);
+        if (reply.TryGetProperty("error", out var error)) Assert.Fail(error.ToString());
+        return reply;
+    }
+
+    internal async Task SendSnapshotsAsync(string operationId, int requests)
+    {
+        for (var n = 0; n < requests; n++)
+            await SendAsync(n + 3, Protocol.GetLocalCopySnapshotMethod, new { operationId });
+    }
+
+    internal uint UnreadBytes()
+    {
+        if (!PeekNamedPipe(_pipe.SafePipeHandle, IntPtr.Zero, 0, IntPtr.Zero, out var available, IntPtr.Zero))
+            throw new Win32Exception(Marshal.GetLastWin32Error());
+        return available;
+    }
+
+    // The sender can block too. Observe real queued bytes without waiting
+    // for every request to be written or assuming a fixed OS buffer size.
+    internal async Task<int> WaitForBacklogAsync(Task sender)
+    {
+        var threshold = Math.Clamp(_pipe.InBufferSize / 2, 1, 32 * 1024);
+        while (UnreadBytes() < threshold)
+        {
+            if (sender.IsFaulted || sender.IsCanceled) await sender;
+            await Task.Delay(10, ct);
+        }
+        return threshold;
+    }
+
+    public ValueTask DisposeAsync() => _pipe.DisposeAsync();
+}
+
+public sealed partial class LocalCopyPilotTests
+{
     [LocalCopyServiceTheory]
     [InlineData(512)]
     public async Task SharedCopyCommitsWhileItsPipeReaderIsStalled(int requests)
@@ -42,58 +104,13 @@ public sealed partial class LocalCopyPilotTests
         await process.StandardInput.WriteLineAsync(secret);
         process.StandardInput.Close();
 
-        // NamedPipeJsonClient normally drains replies on a background task. Here the test
-        // owns both halves of the pipe so no read starts between the handshake and commit.
-        await using var pipe = new NamedPipeClientStream(".", pipeName, PipeDirection.InOut,
-            PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly);
-        await pipe.ConnectAsync(10_000, ct);
-        BackendSession.RequireServer(BackendSession.ServerProcessId(pipe), process.Id);
-
-        ValueTask Send(int number, string method, object parameters) =>
-            pipe.WriteAsync(FrameCodec.Encode(JsonSerializer.SerializeToUtf8Bytes(
-                new JsonRpcRequest { Id = number, Method = method, Params = parameters })), ct);
-
-        async Task<JsonElement> Receive()
-        {
-            var header = new byte[4];
-            await pipe.ReadExactlyAsync(header, ct);
-            var bytes = new byte[FrameCodec.DecodeLength(header)];
-            await pipe.ReadExactlyAsync(bytes, ct);
-            var reply = JsonSerializer.Deserialize<JsonElement>(bytes);
-            if (reply.TryGetProperty("error", out var error)) Assert.Fail(error.ToString());
-            return reply;
-        }
-
-        async Task SendSnapshots()
-        {
-            for (var n = 0; n < requests; n++)
-                await Send(n + 3, Protocol.GetLocalCopySnapshotMethod, new { operationId });
-        }
-
-        uint UnreadBytes()
-        {
-            if (!PeekNamedPipe(pipe.SafePipeHandle, IntPtr.Zero, 0, IntPtr.Zero, out var available, IntPtr.Zero))
-                throw new Win32Exception(Marshal.GetLastWin32Error());
-            return available;
-        }
-
-        await Send(1, Protocol.HandshakeMethod, new HandshakeParams { AuthToken = secret, BinaryHotFrames = false });
-        var handshake = await Receive();
-        Assert.Equal(1, handshake.GetProperty("id").GetInt32());
-        Assert.Equal(Protocol.PilotDomainMethodCount, handshake.GetProperty("result").GetProperty("methodCount").GetInt32());
-        await Send(2, Protocol.SubmitLocalCopyMethod, new { operationId, source = f.Input(name), destination = f.Output(name) });
+        await using var pipe = new StalledCopyReader(pipeName, ct);
+        await pipe.ConnectAsync(process, secret);
+        await pipe.SendAsync(2, Protocol.SubmitLocalCopyMethod, new { operationId, source = f.Input(name), destination = f.Output(name) });
         var marker = Path.Combine(f.Profile, "acceptance.ready");
         while (!File.Exists(marker)) await Task.Delay(10, ct);
-
-        // Wait for actual unread replies, not a particular OS pipe capacity or write timeout.
-        // The sender itself can block when the service stops taking more requests.
-        var threshold = Math.Clamp(pipe.InBufferSize / 2, 1, 32 * 1024);
-        var sender = SendSnapshots();
-        while (UnreadBytes() < threshold)
-        {
-            if (sender.IsFaulted) await sender;
-            await Task.Delay(10, ct);
-        }
+        var sender = pipe.SendSnapshotsAsync(operationId, requests);
+        var threshold = await pipe.WaitForBacklogAsync(sender);
         Assert.False(File.Exists(f.Output(name)));
         File.Delete(marker);
         var ticket = new TransferQueueStore(f.Profile).TicketPrefix(id) + ".queue";
@@ -103,14 +120,14 @@ public sealed partial class LocalCopyPilotTests
             Assert.Equal(1, db.Scalar("SELECT count(*) FROM copy_attempt WHERE sequence=2 AND status='completed'"));
         }
         Assert.Equal(Hash(f.Input(name)), Hash(f.Output(name)));
-        Assert.True(UnreadBytes() >= threshold);
+        Assert.True(pipe.UnreadBytes() >= threshold);
 
         // Snapshot replies can complete out of order and can predate the terminal record.
         var pending = Enumerable.Range(2, requests + 1).ToHashSet();
         LocalCopyReceipt? published = null;
         while (pending.Count > 0)
         {
-            var reply = await Receive();
+            var reply = await pipe.ReceiveAsync();
             var number = reply.GetProperty("id").GetInt32();
             Assert.True(pending.Remove(number));
             var result = reply.GetProperty("result");
@@ -122,12 +139,12 @@ public sealed partial class LocalCopyPilotTests
         await sender;
         Assert.NotNull(published);
         Assert.Equal("completed", published.Status);
-        await Send(requests + 3, Protocol.GetLocalCopyReceiptMethod, new { operationId });
-        var durable = await Receive();
+        await pipe.SendAsync(requests + 3, Protocol.GetLocalCopyReceiptMethod, new { operationId });
+        var durable = await pipe.ReceiveAsync();
         Assert.Equal(requests + 3, durable.GetProperty("id").GetInt32());
         Assert.Equal(published, durable.GetProperty("result").Deserialize<LocalCopyReceipt>());
-        await Send(requests + 4, Protocol.ShutdownMethod, new { });
-        Assert.Equal(requests + 4, (await Receive()).GetProperty("id").GetInt32());
+        await pipe.SendAsync(requests + 4, Protocol.ShutdownMethod, new { });
+        Assert.Equal(requests + 4, (await pipe.ReceiveAsync()).GetProperty("id").GetInt32());
         await process.WaitForExitAsync(ct);
         Assert.True(process.ExitCode == 0, await stderr);
         Assert.Single((await stdout).Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries),

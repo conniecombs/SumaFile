@@ -19,6 +19,10 @@ pilot cut points, worker hold or test root option.
    ordinary desktop have different command sets.
 3. The monitor shows active operations, recent history, progress when
    available, controls for the selected operation and outstanding reviews.
+   **Older** and **Newer** browse groups of 64 results. An open history
+   page keeps its place while more transfers finish. **Latest** resumes
+   following new results. Active jobs and outstanding reviews remain above
+   the page. Safe mode can show recent jobs without opening history for writing.
    A paused job stays visible even after 64 newer jobs finish. Pause, resume,
    cancel and Undo availability depend on the actual receipt and phase.
    Each file is accepted independently. Only accepted work survives a
@@ -26,7 +30,9 @@ pilot cut points, worker hold or test root option.
 4. Closing the monitor leaves the engine running. A plain launch reattaches.
    To return to ordinary commands, close transfer Explorer windows, review
    interruptions and choose **Stop background mode**. Close remaining
-   participants. An interrupted stop can leave admission frozen. After
+   participants. An interrupted stop can leave admission frozen. A
+   paused transfer can still be resumed or cancelled while admission
+   is frozen. Starting a new job or changing history is disabled. After
    checking the session, use **Resume accepting transfers** or finish the
    stop. Never remove a lock or edit a queue database to bypass this.
 
@@ -66,20 +72,24 @@ pilot cut points, worker hold or test root option.
   the profile volume retained files use the existing *.kept convention.
   These are recovery data. A transfer receipt can outlive the original
   storage. Receipt compaction does not purge retained file contents.
-- Jobs in **Saved copies…** are explicit imports from the ordinary queue.
-  Only checksum-valid, unstarted, single-file copies without a stored policy
+- Jobs in **Saved transfers…** are explicit imports from the ordinary queue.
+  Only checksum-valid, unstarted, single-file copies and moves without a stored policy
   qualify. The selection must still identify a plain file, its two parents,
   any saved folder binding and a vacant destination. The dialog rechecks
   these after confirmation. A live lease, side journal, changed header or
-  occupied target blocks the handoff. Unrelated jobs stay in place.
+  occupied target blocks the handoff. Check the operation, both paths
+  and the job ID before choosing **Start copy** or **Start move**.
+  A move never falls back to a copy. Unrelated jobs stay in place.
 - Both ticket leases stay held across handoff. A rename archives the exact
-  old SQLite database as legacy-{GUID}.saved before a version 5 proposal
-  can appear in the engine queue with the same ID. A partially written
-  draft has no runnable name. Reopen **Saved copies…** to explicitly
+  old SQLite database as legacy-{GUID}.saved before a proposal can
+  appear in the engine queue with the same ID. Version 5 binds a copy,
+  version 7 a same-volume rename and version 10 a verified cross-volume
+  move. A partially written draft has no runnable name. Reopen
+  **Saved transfers…** to explicitly
   continue a handoff interrupted before acceptance. Alternatively select
   **Return to queue…** to restore the original job, even with either data
   folder offline. This withdraws the unaccepted proposal before restoring
-  the original database. If interrupted, check **Saved copies…** again.
+  the original database. If interrupted, check **Saved transfers…** again.
   Stop background mode before using the ordinary queue. An accepted
   operation can only be recovered through the receipt ledger.
 - After a lost reply use **Refresh**. Read the receipt and inspect both
@@ -114,11 +124,38 @@ The listing service gets a separate pinned database and a restricted
 handshake. Its death cannot grant it engine ownership. Never copy
 engine-session.bin or an active profile between installations.
 
+The monitor reads active jobs, recent changes and receipt history through
+one event sequence per refresh. A later completion or acknowledgement
+appears in the next scan. Live progress and control availability are
+separate observations. Before settling or acknowledging a job the engine
+checks the claimed proposal, ticket and catalog inside the same SQLite
+write transaction. If they disagree, it leaves the outcome untouched.
+
+History navigation reads only IDs from the existing receipt projection,
+in descending order of terminal event sequence. A late acknowledgement
+does not move a result. Each page is bound to the original engine epoch
+and watermark. The controller checks the live snapshot and history for
+each newly visible operation. Changing pages grants no permission to
+repeat a transfer. The engine still checks both versions and file identities
+before applying Undo or Redo. Reconnecting starts with the latest page.
+
 Explorer can restart just the listing service twice in five minutes.
 While it reconnects the two folders, use **Transfers** to inspect
 accepted work. A service change invalidates outstanding selections.
 If the folders cannot be restored, close and reopen Explorer. The monitor
 and engine have separate lifetimes. Neither is restarted by this action.
+
+An attached monitor watches both verified process handles. If only the
+engine exits, it waits for the same supervisor to register its replacement.
+A status read can reconnect once. A control issued against the old engine
+cannot start a new one. An unexpected supervisor exit allows two recovery
+attempts in five minutes, independent of the listing service limit.
+Recovery checks the protected
+profile, generation and process identity while holding the startup lock.
+It adopts a surviving engine or reopens the ledger if the engine also
+exited. No action or consent is replayed. A clean stop, changed owner
+or unverified process requires a fresh connection. Closing the monitor
+ends this watch.
 
 The first page of history includes active operation IDs from the same
 database snapshot. An explicit historical page omits that list. A reader
@@ -133,13 +170,22 @@ drainage and waits for verified engine and supervisor retirement.
 Only then can the desktop publish ordinary-release.sha256. A new protected
 registration invalidates the previous release before delivering the startup
 secret. The desktop and standalone service check this barrier even after
-every process exits. A missing release in an existing workspace requires
-recovery. There is no automatic repair of damaged ownership metadata.
+every process exits. If the desktop disappears between retirement and
+publication, a clean exit code or a release from a previous session cannot
+reopen admission. Reconnect to the frozen session and explicitly resume
+or finish the stop. There is no automatic repair of damaged ownership metadata.
 
 After a new Windows login or a change of build, SumaFile refuses live
 owners from a different session or generation. It can retire a protected
 registration if both recorded processes exited or Windows assigned their
 IDs to newer processes. An unverifiable identity blocks recovery.
+
+When Windows reports that the session is ending, SumaFile suppresses
+automatic relaunches. The engine refuses new path reservations, ticket
+acceptances and admission thaws. An already accepted writer keeps its
+normal publication and recovery rules. A witnessed sign-out preserves the
+restart budget and leaves the handoff unconfirmed. Loss of every process
+without a notification still requires normal restart reconciliation.
 
 Each launcher also holds a shared event keyed by the Windows volume
 serial and file index of its installation folder. Direct writer children
@@ -156,6 +202,10 @@ adds 4 to the current format. Formats 5–8 require the review ledger.
 Before accepting a conflicting job or certifying a drain, the engine checks
 the command, matching acknowledged receipt and any pending history chain
 inside the catalog transaction. Older engines must refuse these formats.
+Snapshot, settlement and acknowledgement also require the original ticket,
+all prior catalog events and the destination reservation to agree. A
+review keeps its reservation through acknowledgement. A completed or failed
+transfer must have released it. An unknown outcome blocks admission.
 
 ## Local qualification
 
@@ -172,13 +222,34 @@ desktop use the same Core and IPC binaries. Use **-Desktop** with an
 absolute path to a verified Release payload to exercise the packaged
 desktop and workers using the same tests. Run from the same source revision.
 
-The runner copies the build to a unique test directory, verifies the
-runtime files, isolates app state and checks the TRX for skipped or missing
-tests. The desktop option invokes controls on the exact staged process and
+The runner copies the build to a unique test directory and isolates app
+state. Keep **results/background-evidence.json** with **background.trx**
+and any transfer measurements. The report binds each option to completed
+checks in the corresponding test, records the result counts and lists
+SHA-256 hashes for the runtime, tests and reports. The runtime and test
+files must match before and after the run. Without **-InstallationGate**
+the installation probe is the one expected skip. Missing or repeated
+tests, unexpected skips or a requested branch without evidence fail the run.
+This report alone cannot qualify a release.
+
+For a packaged candidate, include **-DesktopSmoke -InstallationGate
+-TransferLoad** in the run against **dist\winui\payload**. Pass the
+absolute path to that run's **results** folder as **-BackgroundResults**
+to **scripts\verify-winui-packages.ps1**. The verifier compares the
+[shared runtime inventory](../../src-winui/SimpleFile.Core/BackgroundRuntime.files)
+with the packaged hashes, reads the individual TRX outcomes and observations,
+and recomputes the load summary from the samples. Keep the four original
+files together. The report checks local consistency and cannot establish
+who ran the tests. A second-drive result is optional and must match the
+options recorded at test time.
+
+The desktop option invokes controls on the exact staged process and
 interrupts test processes inside its cleanup job. Leave the resulting
 stage in place for diagnosis. The test covers adoption, replay, engine loss,
-UI and browsing-service loss, damaged checkpoints, interrupted queue
-handoff, stale login recovery and shutdown. The service-only interruption
+UI and browsing-service loss, damaged checkpoints, interrupted copy and move
+handoff, offline queue returns, stale login recovery and shutdown. It also
+checks the supervisor restart limit, simultaneous engine loss, clean stops
+and operation controls during a freeze. The service-only interruption
 keeps a separate collision open, resumes a paused copy, compares hashes
 and verifies that both panes reconnect on the original engine and UI.
 **-InstallationGate** needs
@@ -188,6 +259,53 @@ service. A separate process test kills a launcher after it hands the
 writer handles to a child. Both the engine and Setup stay blocked while
 that child completes a write. Run the full fixture and release matrices
 separately.
+
+### Measure a stalled observer
+
+The process suite connects a second reader to the verified engine and
+queues 512 snapshot requests. It checks unread bytes in the Windows pipe
+before allowing independent copies to run. The copies must finish with
+one acknowledged receipt each before that reader drains its replies.
+The reader then checks every request ID, snapshot and epoch.
+
+The service bounds outstanding work and unread replies together at 32
+per connection. One reader per connection groups snapshot requests for
+the same operation that were waiting before a database read. Each request
+gets its own reply. A later request must use a fresh read, including after
+acknowledgement. Commands and transfers never run on this reader.
+
+Add **-TransferLoad** to run seven paired rounds on the working volume.
+Each round measures four routes on identical 4 KiB and 64 MiB inputs,
+for 56 samples in all.
+
+| Route | Policy | Comparison |
+| --- | --- | --- |
+| `ordinary` | Default copy settings | Cost of an ordinary copy as configured out of the box |
+| `verified` | Ordinary service with readback, flush on close, no server-side copy and one attempt per retry level | Additional cost of the engine's copy policy |
+| `background` | Engine with its mandatory verification policy | Cost of durable submission and publication against a verified copy |
+| `stalled` | Same engine with a second reader that stops draining replies | Effect of the observer on unrelated work |
+
+The test saves and reads back each ordinary policy in a disposable
+profile. It warms each worker, alternates the order of the two services
+and reverses the order within each pair. Each sample has a new job ID
+and copies between nested directories. Source and output hashes must
+match independently generated expectations. Only the verified output is
+retired after each sample.
+
+The results folder contains **transfer-load.json** and
+**transfer-summary.json**. Run
+`node scripts/summarize-transfer-load.mjs <transfer-load.json>` to
+recalculate the summary. It compares the publication reply and the
+longer interval including queue preparation and completion. For the
+engine, completion includes fetching the receipt again, projecting it
+and acknowledging it. This covers a client recovering the result.
+Worker CPU, working set and handle counts exclude the observer process.
+Hashes and cleanup are outside the timed intervals. Seven runs support
+a median and maximum, with paired loss flags for investigation. Use
+the [transfer benchmarks](TRANSFER_BENCHMARKS.md) for physical devices,
+file mixes, end-to-end throughput and comparisons across builds.
+
+### Test a second drive
 
 The optional **-SecondDrive** parameter requires a single, explicitly
 approved different local NTFS drive letter. **-ExpectedVolumeSerial**

@@ -9,9 +9,6 @@ namespace SimpleFile.Tests;
 
 public sealed partial class LocalCopyPilotTests
 {
-    [System.Runtime.InteropServices.DllImport("kernel32.dll", CharSet = System.Runtime.InteropServices.CharSet.Unicode, ExactSpelling = true)]
-    private static extern bool CreateHardLinkW(string path, string existing, IntPtr security);
-
     [LocalCopyServiceTheory]
     [InlineData("browser")]
     [InlineData("missing-switch")]
@@ -48,7 +45,7 @@ public sealed partial class LocalCopyPilotTests
         }
         if (mode == "linked-wal") File.WriteAllText(db + "-wal", "original");
         if (mode is "linked-db" or "linked-wal")
-            Assert.True(CreateHardLinkW(sentinel, mode == "linked-db" ? db : db + "-wal", IntPtr.Zero));
+            NtfsTestFile.Link(sentinel, mode == "linked-db" ? db : db + "-wal");
         if (mode != "mixed-role") start.Environment.Remove("SUMAFILE_COPY_PILOT_ID");
         if (mode != "missing-switch") start.ArgumentList.Add("--explorer-browser");
         if (mode == "missing-marker") start.Environment.Remove("SUMAFILE_ENGINE_EXPLORER_SESSION");

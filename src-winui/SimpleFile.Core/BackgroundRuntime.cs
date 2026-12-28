@@ -5,15 +5,21 @@ namespace SimpleFile.Core;
 // may reconnect, but only the supervisor can replace a dead engine.
 internal static class BackgroundRuntime
 {
-    internal static async Task<PilotSession> OpenAsync(CancellationToken ct, JobObject? containment = null)
+    internal static async Task<PilotSession> OpenAsync(CancellationToken ct, JobObject? containment = null,
+        BackgroundSupervisorWatch? watch = null)
     {
+        WindowsSession.RequireLaunch();
         var root = BackgroundTransfers.Install;
         using var build = new PilotGeneration(root, background: true);
-        var profile = BackgroundTransfers.OpenOrCreate();
+        var recovering = watch?.Bound == true;
+        var profile = recovering ? BackgroundTransfers.Profile : BackgroundTransfers.OpenOrCreate();
+        if (recovering) BackgroundTransfers.RequireProfile(profile);
         using var startup = FileRevision.AcquirePilotTransitionLock(profile, "background-start.lock");
         var previous = PilotEndpoint.Read(profile, build.Digest);
-        var resume = previous is { Retired: true, LastExitCode: 0 };
-        if (previous is not { Retired: false } || !previous.HasBackgroundSupervisor())
+        var mayStart = watch?.MayStartSupervisor(previous, build.Digest) ?? true;
+        var resume = !recovering && previous is { Retired: true, LastExitCode: 0, Epoch.Length: > 0 }
+            && BackgroundRelease.MatchesRegistration(profile);
+        if (mayStart && (previous is not { Retired: false } || !previous.HasBackgroundSupervisor()))
         {
             // The supervisor lock closes the race with a process which is
             // still starting or already restarting its child.
@@ -34,12 +40,13 @@ internal static class BackgroundRuntime
         var session = await PilotRuntime.ConnectAsync(root, profile, ct).ConfigureAwait(false);
         try
         {
+            watch?.Bind(PilotEndpoint.Read(profile, build.Digest), session, requireSameOwner: !mayStart);
             // A deliberate, clean stop left a durable freeze. Do not thaw
             // after a crash or a reconnect to a live maintenance operation.
             if (resume)
             {
                 var state = await session.Client.GetLocalCopyAdmissionAsync(ct).ConfigureAwait(false);
-                if (state.Frozen && state.Drained && state.Epoch == session.Epoch)
+                if (state.Frozen && state.Drained && state.Epoch == session.Epoch && !WindowsSession.Ending)
                     await session.Client.SetLocalCopyAdmissionAsync(state.Epoch, Guid.NewGuid().ToString("N"),
                         state.Version, false, ct).ConfigureAwait(false);
             }

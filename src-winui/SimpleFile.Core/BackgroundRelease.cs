@@ -31,16 +31,9 @@ internal static class BackgroundRelease
         try
         {
             BackgroundTransfers.RequireProfile(profile);
-            var expected = Fingerprint(profile);
-            using var proof = FileRevision.OpenOrdinaryFile(Path.Combine(profile, Release));
-            var bytes = new byte[expected.Length];
-            if (proof.Length == bytes.Length)
-            {
-                proof.ReadExactly(bytes);
-                if (bytes.AsSpan().SequenceEqual(expected) &&
-                    PilotEndpoint.Read(profile, "") is { Retired: true, LastExitCode: 0, Epoch.Length: > 0 })
-                    return;
-            }
+            if (MatchesRegistration(profile) &&
+                PilotEndpoint.Read(profile, "") is { Retired: true, LastExitCode: 0, Epoch.Length: > 0 })
+                return;
         }
         catch (Exception e) when (e is IOException or InvalidDataException or CryptographicException
             or UnauthorizedAccessException or System.Text.Json.JsonException)
@@ -48,6 +41,25 @@ internal static class BackgroundRelease
             throw new IOException("Reopen background transfers to check the last session.", e);
         }
         throw new IOException("Reopen background transfers and stop the session before using ordinary commands.");
+    }
+
+    // A zero exit code is recorded before the desktop publishes the handoff.
+    // A crash in that gap must leave both paths closed to new work.
+    internal static bool MatchesRegistration(string profile)
+    {
+        try
+        {
+            var expected = Fingerprint(profile);
+            using var proof = FileRevision.OpenOrdinaryFile(Path.Combine(profile, Release));
+            if (proof.Length != expected.Length) return false;
+            var bytes = new byte[expected.Length];
+            proof.ReadExactly(bytes);
+            return bytes.AsSpan().SequenceEqual(expected);
+        }
+        catch (Exception e) when (e is IOException or InvalidDataException or UnauthorizedAccessException)
+        {
+            return false;
+        }
     }
 
     private static byte[] Fingerprint(string profile)

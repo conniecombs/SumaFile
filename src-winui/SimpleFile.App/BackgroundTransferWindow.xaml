@@ -31,26 +31,38 @@
         </Grid>
         <Grid Grid.Row="2" ColumnSpacing="12">
             <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
-            <TextBlock Text="Recent transfers" TextWrapping="Wrap" FontSize="16" FontWeight="SemiBold" VerticalAlignment="Bottom"/>
+            <TextBlock Text="Transfers" TextWrapping="Wrap" FontSize="16" FontWeight="SemiBold" VerticalAlignment="Bottom"/>
             <Button x:Name="Interrupted" Grid.Column="1" Content="Interrupted copy…" Click="InterruptedClick"
                     Visibility="Collapsed" IsEnabled="False" AutomationProperties.AutomationId="BackgroundInterrupted"/>
-            <Button x:Name="Import" Grid.Column="2" Content="Saved copies…" Click="ImportClick" IsEnabled="False"
+            <Button x:Name="Import" Grid.Column="2" Content="Saved transfers…" Click="ImportClick" IsEnabled="False"
                     AutomationProperties.AutomationId="BackgroundImport"/>
             <Button x:Name="Open" Grid.Column="3" Content="Open Explorer" Style="{StaticResource AccentButtonStyle}"
                     Click="OpenExplorer" IsEnabled="False" AutomationProperties.AutomationId="BackgroundOpen"/>
         </Grid>
         <Grid Grid.Row="3" BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" BorderThickness="1" CornerRadius="6">
-            <ListView x:Name="Copies" SelectionMode="Single" AutomationProperties.Name="Recent transfers" SelectionChanged="SelectionChanged"/>
+            <Grid.RowDefinitions><RowDefinition Height="*"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+            <ListView x:Name="Copies" SelectionMode="Single" AutomationProperties.Name="Transfers" SelectionChanged="SelectionChanged"/>
             <TextBlock x:Name="Empty" HorizontalAlignment="Center" VerticalAlignment="Center"
                        Foreground="{ThemeResource SfTextMutedBrush}" Text="No transfers to show"/>
+            <Grid Grid.Row="1" x:Name="HistoryBar" Margin="10,4,10,8" ColumnSpacing="6" Visibility="Collapsed">
+                <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                <TextBlock x:Name="PageLabel" VerticalAlignment="Center" TextWrapping="Wrap"
+                           AutomationProperties.LiveSetting="Polite" AutomationProperties.AutomationId="BackgroundPage"/>
+                <Button Grid.Column="1" x:Name="Latest" Content="Latest" Click="BrowseClick"
+                        AutomationProperties.Name="Show latest transfers" AutomationProperties.AutomationId="BackgroundLatest"/>
+                <Button Grid.Column="2" x:Name="Newer" Content="Newer" Click="BrowseClick"
+                        AutomationProperties.Name="Show newer transfers" AutomationProperties.AutomationId="BackgroundNewer"/>
+                <Button Grid.Column="3" x:Name="Older" Content="Older" Click="BrowseClick"
+                        AutomationProperties.Name="Show older transfers" AutomationProperties.AutomationId="BackgroundOlder"/>
+            </Grid>
         </Grid>
         <StackPanel Grid.Row="4" Spacing="8">
             <ProgressBar x:Name="Progress" Maximum="100" Visibility="Collapsed" AutomationProperties.Name="Selected transfer progress"/>
             <TextBlock x:Name="Detail" TextWrapping="Wrap" MaxLines="3" TextTrimming="CharacterEllipsis" IsTextSelectionEnabled="True"/>
             <StackPanel Orientation="Horizontal" Spacing="8">
-                <Button x:Name="Pause" Content="Pause" IsEnabled="False" Click="PauseClick"/>
-                <Button x:Name="CancelJob" Content="Cancel transfer" IsEnabled="False" Click="CancelClick"/>
-                <Button x:Name="History" Content="Undo" IsEnabled="False" Click="HistoryClick"/>
+                <Button x:Name="Pause" Content="Pause" IsEnabled="False" Click="PauseClick" AutomationProperties.AutomationId="BackgroundPause"/>
+                <Button x:Name="CancelJob" Content="Cancel transfer" IsEnabled="False" Click="CancelClick" AutomationProperties.AutomationId="BackgroundCancel"/>
+                <Button x:Name="History" Content="Undo" IsEnabled="False" Click="HistoryClick" AutomationProperties.AutomationId="BackgroundHistory"/>
                 <Button x:Name="Review" Content="Review…" Visibility="Collapsed" Click="ReviewClick"/>
                 <Button x:Name="Refresh" Content="Refresh" Click="RefreshClick"/>
             </StackPanel>

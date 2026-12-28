@@ -62,8 +62,11 @@ public sealed partial class LocalCopyPilotTests
         var root = Environment.GetEnvironmentVariable("SUMAFILE_ENGINE_TEST_ROOT")!;
         var existing = Directory.GetFiles(root, "menu-*.json");
         using var job = JobObject.CreateKillOnCloseOnly();
-        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(45));
-        using var window = Process.Start(WindowStart(root, "--classic-menu-smoke"))!;
+        var measure = Environment.GetEnvironmentVariable("SUMAFILE_MENU_LOAD") == "1";
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(measure ? 360 : 45));
+        var start = WindowStart(root, "--classic-menu-smoke");
+        if (measure) start.Environment["SIMPLEFILE_SERVICE_PATH"] = Path.Combine(root, "desktop", "simplefile-service.exe");
+        using var window = Process.Start(start)!;
         job.Assign(window);
         await window.WaitForExitAsync(deadline.Token);
         Assert.Equal(0, window.ExitCode);
@@ -71,6 +74,23 @@ public sealed partial class LocalCopyPilotTests
         using var json = JsonDocument.Parse(await File.ReadAllTextAsync(report, deadline.Token));
         Assert.True(json.RootElement.GetProperty("passed").GetBoolean(), json.RootElement.GetProperty("failure").GetString());
         Assert.Equal(16, json.RootElement.GetProperty("openMilliseconds").GetArrayLength());
+        var layouts = json.RootElement.GetProperty("layouts").EnumerateArray().ToArray();
+        Assert.Equal(16, layouts.Length);
+        Assert.All(layouts, layout => Assert.True(layout.GetProperty("Gap").GetDouble() >= -1));
+        Assert.All(layouts.Where(layout => layout.GetProperty("Width").GetInt32() == 520),
+            layout => Assert.True(layout.GetProperty("Compact").GetBoolean()));
+        Assert.False(layouts[^1].GetProperty("Compact").GetBoolean());
+        Assert.True(layouts[^1].GetProperty("Caption").GetBoolean());
+        Assert.Equal(layouts[0].GetProperty("Compact").GetBoolean(), layouts[4].GetProperty("Compact").GetBoolean());
+        if (measure) Assert.Equal(4, json.RootElement.GetProperty("load").GetArrayLength());
+        var plugins = json.RootElement.GetProperty("manifests");
+        if (measure && Environment.GetEnvironmentVariable("SUMAFILE_MENU_MANIFESTS") == "1")
+        {
+            Assert.Equal(3, plugins.GetProperty("Manifests").GetArrayLength());
+            Assert.Equal(28, plugins.GetProperty("MenuVisits").GetInt32());
+            Assert.Equal(28, plugins.GetProperty("PaletteVisits").GetInt32());
+        }
+        else Assert.Equal(JsonValueKind.Null, plugins.ValueKind);
     }
 
     [DesktopSmoke]

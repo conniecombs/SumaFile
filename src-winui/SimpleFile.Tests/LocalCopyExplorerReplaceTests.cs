@@ -88,7 +88,7 @@ public sealed partial class LocalCopyPilotTests
             var target = f.Output("notes.txt");
             File.WriteAllText(source, "incoming");
             File.WriteAllText(target, "original");
-            if (linked) Assert.True(CreateHardLinkW(f.Input("alias"), source, IntPtr.Zero));
+            if (linked) NtfsTestFile.Link(f.Input("alias"), source);
             var before = FileRevision.Read(target);
             var row = Assert.Single(await route.EnqueueAsync(manager, [source], route.Output, false, true, null, review =>
             {
