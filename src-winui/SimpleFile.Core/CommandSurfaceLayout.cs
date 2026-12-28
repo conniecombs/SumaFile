@@ -207,36 +207,39 @@ public sealed class CommandSurfaceLayout
     /// grammar (<c>^[a-z0-9][a-z0-9.-]{1,63}$</c>) and the command follows <see cref="IsPluginCommand"/>. Such an item
     /// stays in a saved toolbar while its plugin is absent.
     /// </summary>
-    public static bool IsPluginItemId(string? id)
+    public static bool IsPluginItemId(string? id) => !PluginIdForItem(id).IsEmpty;
+
+    // The command itself may contain colons. Use the same grammar for ownership and saved items.
+    internal static ReadOnlySpan<char> PluginIdForItem(string? id)
     {
         const string prefix = "plugin:";
         if (id is null || !id.StartsWith(prefix, StringComparison.Ordinal))
         {
-            return false;
+            return default;
         }
 
         var separator = id.IndexOf(':', prefix.Length);
         if (separator < 0)
         {
-            return false;
+            return default;
         }
 
         var pluginId = id.AsSpan(prefix.Length, separator - prefix.Length);
         var command = id.AsSpan(separator + 1);
         if (pluginId.Length is < 2 or > 64 || !IsPluginCommand(command) || !IsPluginIdStart(pluginId[0]))
         {
-            return false;
+            return default;
         }
 
         foreach (var c in pluginId[1..])
         {
             if (!IsPluginIdStart(c) && c is not ('.' or '-'))
             {
-                return false;
+                return default;
             }
         }
 
-        return true;
+        return pluginId;
 
         static bool IsPluginIdStart(char c) => c is (>= 'a' and <= 'z') or (>= '0' and <= '9');
     }

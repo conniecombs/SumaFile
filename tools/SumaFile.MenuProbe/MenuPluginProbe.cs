@@ -1,3 +1,4 @@
+using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
 using SimpleFile.Core;
 using SimpleFile.Ipc;
@@ -36,6 +37,7 @@ internal sealed class MenuPluginProbe(PluginIntegrationController plugins, Func<
     internal sealed record Manifest(string Id, string Version, string Sha256, int Commands);
     internal sealed record Report(Manifest[] Manifests, int MenuVisits, int PaletteVisits, string RetiredCommand);
     private readonly Dictionary<string, string> _labels = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, string> _owners = new(StringComparer.Ordinal);
     private Manifest[] _manifests = [];
     private int _menus;
     private int _palettes;
@@ -48,6 +50,7 @@ internal sealed class MenuPluginProbe(PluginIntegrationController plugins, Func<
             if (!plugin.IsBundledId || plugin.BackendRunning ||
                 plugin.Discovered is not { Manifest: { } manifest, ManifestHash: { } hash })
                 throw new IOException("Expected a bundled manifest without a runtime.");
+            if (manifest.Contributions.Commands.Count != 0) _owners.Add(plugin.Id, manifest.Name);
             foreach (var command in manifest.Contributions.Commands)
                 _labels.Add(PluginManager.HostCommandId(plugin.Id, command.Id), command.Label);
             return new Manifest(plugin.Id, manifest.Version, hash, manifest.Contributions.Commands.Count);
@@ -60,8 +63,28 @@ internal sealed class MenuPluginProbe(PluginIntegrationController plugins, Func<
 
     internal void CheckMenu(MenuFlyout menu)
     {
-        Check(menu.Items.OfType<MenuFlyoutItem>().Where(item => item.IsEnabled)
-            .Select(item => (((ClassicMenuInvocation)item.Tag).Item.Id, item.Text)));
+        var groups = menu.Items.OfType<MenuFlyoutSubItem>()
+            .Where(group => AutomationProperties.GetAutomationId(group) != "Classic.Group.Pinned")
+            .ToDictionary(AutomationProperties.GetAutomationId);
+        if (groups.Count != _owners.Count || menu.Items.OfType<MenuFlyoutItem>()
+            .Any(item => _labels.ContainsKey(((ClassicMenuInvocation)item.Tag).Item.Id)))
+            throw new IOException("Expected one submenu per contributing plugin.");
+
+        var entries = new List<(string Id, string Label)>();
+        foreach (var (owner, name) in _owners)
+        {
+            if (!groups.TryGetValue("Classic.Group.Plugin." + owner, out var group) || group.Text != name)
+                throw new IOException($"Missing plugin submenu for {owner}.");
+            foreach (var item in group.Items.OfType<MenuFlyoutItem>())
+            {
+                var command = ((ClassicMenuInvocation)item.Tag).Item;
+                if (!item.IsEnabled || command.IsPinned ||
+                    !PluginManager.TryParseHostCommandId(command.Id, out var id, out _) || id != owner)
+                    throw new IOException($"Unexpected command in {name}.");
+                entries.Add((command.Id, item.Text));
+            }
+        }
+        Check(entries);
         _menus++;
     }
 

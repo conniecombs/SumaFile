@@ -33,10 +33,11 @@ internal sealed record ClassicMenuLayout(
 
     /// <summary>Pass the effective palette and the complete toolbar action snapshot from the same window.</summary>
     internal static ClassicMenuLayout Project(IEnumerable<AppCommand> palette, ContextMenuRequest scope,
-        Func<string, ClassicMenuAction, bool> canRun, ClassicMenuPins pins)
+        Func<string, ClassicMenuAction, bool> canRun, ClassicMenuPins pins,
+        IDictionary<string, List<string>>? shortcuts = null)
     {
         var commands = palette.ToList();
-        var menus = ClassicMenuCatalog.Build(commands, scope, canRun, pins);
+        var menus = ClassicMenuCatalog.Build(commands, scope, canRun, pins, shortcuts);
         var placements = menus.SelectMany(menu => menu.Groups).SelectMany(group => group.Items)
             .Where(item => item.IsPinned || !CommandSurfaceLayout.IsPluginItemId(item.Id))
             .ToDictionary(item => item.Id);

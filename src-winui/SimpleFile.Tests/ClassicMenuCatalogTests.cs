@@ -93,7 +93,7 @@ public class ClassicMenuCatalogTests
         var placed = menus.SelectMany(menu => Items(menus, menu.Title)).Select(item => item.Id)
             .Concat(["go-back", "go-forward", "go-up", "focus-path"]);
         var expected = AppCommandCatalog.BuiltIn.Select(command => command.Id)
-            .Concat(["close-right-pane", "bookmark-selected-folder"]);
+            .Concat(["close-right-pane", "bookmark-selected-folder", "new:empty", "selection.all", "view-options", "profiles"]);
         Assert.Equal(expected.Order(), placed.Order());
         Assert.DoesNotContain("powershell-admin", placed);
         Assert.Equal("Open settings", Item(menus, "Edit", "settings").Label);

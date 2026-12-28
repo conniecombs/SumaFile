@@ -45,15 +45,16 @@ public sealed partial class MainWindow
             other is null ? null : SelectedRowsForPane(other.Id).Select(row => row.Path),
             ActiveProvider is { } remote
                 ? new ClassicMenuProvider(remote.PluginId, remote.Epoch, remote.Session, remote.CurrentPath) : null);
+        var plugins = _pluginIntegration.Manager?.EnabledPlugins.ToDictionary(p => p.Id, StringComparer.Ordinal);
         var pins = new ClassicMenuPins(workspace.Settings.CommandSurface, ToolbarActionCatalog.All, _panelHost.Panels,
-            _panelHost.IsPluginPanelShownForCommand);
+            _panelHost.IsPluginPanelShownForCommand, id => plugins?.GetValueOrDefault(id)?.Discovered.Manifest?.Name);
         var available = ClassicMenuAvailability.Create(scope, workspace.Undo.CanUndo, workspace.Undo.CanRedo);
         var epochs = new Dictionary<string, int>(StringComparer.Ordinal);
         bool CanRun(string id, ClassicMenuAction route)
         {
             if (PluginManager.TryParseHostCommandId(id, out var pluginId, out _))
             {
-                var plugin = _pluginIntegration.Manager?.EnabledPlugins.FirstOrDefault(p => p.Id == pluginId);
+                var plugin = plugins?.GetValueOrDefault(pluginId);
                 if (plugin is null) return false;
                 epochs[id] = plugin.Epoch;
                 return route == ClassicMenuAction.Dispatch || _panelHost.PanelForCommand(id) is not null;
@@ -66,8 +67,8 @@ public sealed partial class MainWindow
                 _ => available(id),
             };
         }
-        var layout = ClassicMenuLayout.Project(PaletteCatalog(), scope, CanRun, pins);
-        return new(ClassicMenuChrome.WithFlyouts(layout, !scope.InRecycleBin, workspace.Settings.ShortcutOverrides), target, epochs);
+        var layout = ClassicMenuLayout.Project(PaletteCatalog(), scope, CanRun, pins, workspace.Settings.ShortcutOverrides);
+        return new(layout.Menus, target, epochs);
     }
 
     internal MenuFlyoutItem? ClassicMenuEntry(string id, bool pinned = false) =>

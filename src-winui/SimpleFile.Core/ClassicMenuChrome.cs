@@ -60,25 +60,11 @@ internal static class ClassicMenuChrome
         return keys;
     }
 
-    internal static IReadOnlyList<ClassicMenu> WithFlyouts(ClassicMenuLayout layout, bool canCreate,
-        IDictionary<string, List<string>>? shortcuts = null)
+    internal static ClassicMenuItem SelectAll(IDictionary<string, List<string>>? shortcuts)
     {
         var selectAll = KeyboardShortcutMap.BindingFor("selection.all", shortcuts)!;
         // The settings editor calls a cleared binding "Unassigned". A menu
         // should leave the accelerator column blank like the other commands.
-        var selectAllKeys = selectAll.Shortcuts.Count > 0 ? selectAll.Keys : "";
-        return layout.Menus.Select(menu => menu.Title switch
-        {
-            "File" => menu with { Groups = menu.Groups.Select(group => group.Title == "New"
-                ? group with { Items = [.. group.Items, new("new:empty", "Blank file…", null, canCreate)] }
-                : group).ToArray() },
-            "Edit" => menu with { Groups = menu.Groups.Select(group => group.Title == "Selection"
-                ? group with { Items = [new(selectAll.Id, selectAll.Label, selectAllKeys, true), .. group.Items] }
-                : group).ToArray() },
-            "View" => menu with { Groups = [new("View options",
-                [new("view-options", "View options…", null, true),
-                 new("profiles", "Workspace profiles…", null, true)]), .. menu.Groups] },
-            _ => menu,
-        }).ToArray();
+        return new(selectAll.Id, selectAll.Label, selectAll.Shortcuts.Count > 0 ? selectAll.Keys : "", true);
     }
 }

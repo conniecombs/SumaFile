@@ -225,6 +225,9 @@ A command id is 1 to 128 characters with no whitespace, wherever it is declared 
 | `group` | no | The palette group, and the toolbar group in Settings > Toolbar. Default empty. |
 | `shortcut` | no | Display text only: the palette shows it next to the command. This host does not bind it to a key. |
 
+The **Plugins** menu groups commands by their owning plugin. The submenu uses the plugin's display name
+and adds its ID when names collide or the name is **Pinned**. A command's `group` still controls its palette category.
+
 The entry type handles every command in `ICommandHandler.ExecuteAsync`, on the UI thread, with the active folder and
 selection (`PluginCommandContext`; see [Data types](#data-types)). Commands need a `ui` assembly: the reader accepts
 them without one, but running one marks the plugin Load failed. A command of an entry type that does not implement

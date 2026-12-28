@@ -28,6 +28,7 @@ public sealed partial class MainWindow
         RootGrid.Loaded -= CheckClassicMenu;
         var report = Path.Combine(AppContext.BaseDirectory, "..", "menu-" + Guid.NewGuid().ToString("N") + ".json");
         var times = new List<double>();
+        var rows = new Dictionary<string, string[]>();
         MenuLayoutProbe.Layout[]? layouts = null;
         MenuProbe.Sample[]? load = null;
         MenuPluginProbe.Report? manifests = null;
@@ -63,6 +64,7 @@ public sealed partial class MainWindow
                     times.Add(Stopwatch.GetElapsedTime(start).TotalMilliseconds);
                     Require(menu.IsOpen && menu.Items.Count != 0, $"Opening {button.Content}");
                     CheckItems(menu.Items);
+                    MenuLayoutProbe.CheckRows(rows, (string)button.Content, menu.Items);
                     menu.Hide();
                     await Task.Delay(100);
                 }
@@ -76,13 +78,16 @@ public sealed partial class MainWindow
             await Task.Delay(150);
             Require(flyout.Items.OfType<MenuFlyoutSubItem>().Count() == 8, "Compact headings");
             CheckItems(flyout.Items);
+            foreach (var heading in flyout.Items.OfType<MenuFlyoutSubItem>())
+                MenuLayoutProbe.CheckRows(rows, heading.Text, heading.Items);
+            Require(rows.Keys.SequenceEqual(ClassicMenuChrome.Headings), "Matching menu headings");
             Require(flyout.Items.Select(item => item.AccessKey).SequenceEqual(buttons.Select(button => button.AccessKey)),
                 "Compact access keys");
             flyout.Hide();
             AppWindow.Resize(new SizeInt32(1440, 900));
             await Task.Delay(300);
             Require(headings.Visibility == Visibility.Visible, "Expanded strip");
-            layouts = await MenuLayoutProbe.RunAsync(view, PrimaryViewButton);
+            layouts = await MenuLayoutProbe.RunAsync(view, PrimaryViewButton, WorkspaceProfileButton);
             if (Environment.GetEnvironmentVariable("SUMAFILE_MENU_LOAD") == "1")
             {
                 PrimaryDetailsFileList.Visibility = Visibility.Collapsed;
@@ -109,7 +114,7 @@ public sealed partial class MainWindow
         {
             _workspace = null;
             using var file = File.Open(report, FileMode.CreateNew, FileAccess.Write, FileShare.None);
-            JsonSerializer.Serialize(file, new { passed = failure is null, failure, openMilliseconds = times, layouts, load, manifests });
+            JsonSerializer.Serialize(file, new { passed = failure is null, failure, openMilliseconds = times, rows, layouts, load, manifests });
             file.Flush(true);
             Close();
         }

@@ -461,7 +461,7 @@ choose **Clear search** or press `Escape` in the search box.
 
 Startup can open Home, the last used workspace, or a custom path. Last-used
 state persists panes, active pane, tabs, view mode, icon size, sort, and filter
-context. Find named profiles under **View** in the classic menu bar.
+context. Find named profiles under **View → Profiles** in the classic menu bar.
 Applying a profile preserves the folders-on-top
 setting and Git plugin settings.
 

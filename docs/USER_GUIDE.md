@@ -31,10 +31,28 @@ select a file and press **Ctrl+Alt+C** to copy it across. Check the
 destination and open **Transfers** to review the result. Use **Ctrl+Alt+H**
 to return to Home and reopen recent folders or saved workspaces.
 
-Find your former toolbar commands in the classic menus. For example,
-open **Transfer** to copy to the other pane or **View** to manage
-profiles. Open **Plugins → Pinned** for pinned plugin actions. A pinned panel
-action shows or hides its panel.
+In a narrow window, open **Menu** to reach the same eight headings.
+Use **Transfer** to copy to the other pane. For other tasks, follow these paths.
+
+| Task | Menu |
+| --- | --- |
+| Create a blank file or a text document | File → New file |
+| Create a link or follow its target | File → Links and shortcuts |
+| Restore deleted items | File → Recycle Bin |
+| Use a saved selection rule | Edit → Selection |
+| Show hidden files or change the folder layout | View → Layout |
+| Reopen a closed tab | View → Home and tabs |
+| Apply a workspace profile | View → Profiles |
+| Edit ratings, notes or labels | Organize → Labels and ratings |
+| Search the current folder or across indexed folders | Tools → Search |
+| Apply a saved folder filter | Tools → Folder filters |
+| Compare files or verify checksums | Tools → Inspection |
+| Find duplicates or see disk usage | Tools → Storage |
+| Run a saved workflow | Tools → Workflows |
+
+Under **Plugins**, choose a plugin by name to see its commands.
+Open **Plugins → Pinned** for pinned actions. A pinned panel action shows
+or hides its panel.
 
 **Settings → Toolbar** keeps your saved command order, separators and
 plugin pins when you save settings or export and import them. **Icons only**

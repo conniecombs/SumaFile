@@ -13,7 +13,31 @@ internal static class MenuLayoutProbe
 {
     internal sealed record Layout(int Width, double TextScale, bool Compact, bool Caption, double Gap);
 
-    internal static async Task<Layout[]> RunAsync(ClassicMenuView view, Button viewOptions)
+    // Record the real rows in the empty workspace, then compare both themes and the compact menu.
+    internal static void CheckRows(Dictionary<string, string[]> rows, string heading, IList<MenuFlyoutItemBase> items)
+    {
+        var ids = new List<string>();
+        var divider = true;
+        foreach (var item in items)
+        {
+            if (item is MenuFlyoutSeparator)
+            {
+                if (divider) throw new IOException($"Unexpected separator in {heading}.");
+                divider = true;
+                continue;
+            }
+            divider = false;
+            if (item is MenuFlyoutSubItem group && (group.Items.Count == 0 || group.Items.Any(i => i is MenuFlyoutSubItem)))
+                throw new IOException($"Empty or deeply nested group in {heading}.");
+            ids.Add(AutomationProperties.GetAutomationId(item));
+        }
+        if (divider || ids.Count > 11)
+            throw new IOException($"Unexpected first-level rows in {heading}.");
+        if (!rows.TryAdd(heading, [.. ids]) && !rows[heading].SequenceEqual(ids))
+            throw new IOException($"The order of {heading} changed between presentations.");
+    }
+
+    internal static async Task<Layout[]> RunAsync(ClassicMenuView view, Button viewOptions, Button profiles)
     {
         var host = (Border)view.Parent;
         var headings = view.Children.OfType<StackPanel>().Single();
@@ -60,10 +84,13 @@ internal static class MenuLayoutProbe
                     throw new InvalidOperationException($"Commands overlap at {target} and {scale}x, gap {gap}.");
                 results.Add(new(target, scale, collapsed, labeled, gap));
             }
-            await CheckViewOptionsAsync(buttons.Single(button => (string)button.Content == "View"), viewOptions);
+            var viewing = buttons.Single(button => (string)button.Content == "View");
+            await CheckFlyoutAsync(viewing, viewOptions, "view-options");
+            await CheckFlyoutAsync(viewing, profiles, "profiles", "Classic.Group.Profiles");
             await MenuKeyboardProbe.CheckHeadingsAsync(view, buttons);
             await CheckResizeAsync(buttons[0], 520, compact);
             await MenuKeyboardProbe.CheckCompactAsync(view, compact, buttons[0]);
+            await CheckFlyoutAsync(compact, profiles, "profiles", "Classic.Menu.View", "Classic.Group.Profiles");
             await CheckResizeAsync(compact, 1280, buttons[0]);
             // File is the fallback heading. Resize with focus inside the
             // Edit popup to catch a lost return target.
@@ -129,12 +156,11 @@ internal static class MenuLayoutProbe
         }
     }
 
-    // Use the native peer on an attached item. A click must still reach the
-    // original view flyout when WinUI closes and releases the menu tree.
-    private static async Task CheckViewOptionsAsync(Button owner, Button options)
+    // Invoke the attached item through WinUI, including the nested route from a narrow window.
+    private static async Task CheckFlyoutAsync(Button owner, Button options, string command, params string[] path)
     {
         var menu = (MenuFlyout)owner.Flyout;
-        if (options.Flyout.IsOpen) throw new InvalidOperationException("View options already open.");
+        if (options.Flyout.IsOpen) throw new InvalidOperationException($"{command} already open.");
         var opened = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var closed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var shown = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -151,15 +177,26 @@ internal static class MenuLayoutProbe
         {
             menu.ShowAt(owner);
             await opened.Task.WaitAsync(TimeSpan.FromSeconds(5));
-            var item = menu.Items.OfType<MenuFlyoutItem>()
-                .Single(item => AutomationProperties.GetAutomationId(item) == "Classic.Action.view-options");
+            var items = menu.Items;
+            foreach (var id in path)
+            {
+                var group = items.OfType<MenuFlyoutSubItem>().Single(g => AutomationProperties.GetAutomationId(g) == id);
+                var groupPeer = FrameworkElementAutomationPeer.CreatePeerForElement(group);
+                if (groupPeer?.GetPattern(PatternInterface.ExpandCollapse) is not IExpandCollapseProvider expand)
+                    throw new InvalidOperationException($"Cannot expand {id}.");
+                expand.Expand();
+                items = group.Items;
+                for (var i = 0; i < 150 && !items.Any(child => child.IsLoaded); ++i) await Task.Delay(20);
+            }
+            var item = items.OfType<MenuFlyoutItem>()
+                .Single(item => AutomationProperties.GetAutomationId(item) == "Classic.Action." + command);
             var peer = new MenuFlyoutItemAutomationPeer(item);
-            if (!menu.IsOpen || !peer.IsEnabled() || peer.GetPattern(PatternInterface.Invoke) is not IInvokeProvider invoke)
-                throw new InvalidOperationException("View options is inaccessible.");
+            if (!menu.IsOpen || !item.IsLoaded || !peer.IsEnabled() || peer.GetPattern(PatternInterface.Invoke) is not IInvokeProvider invoke)
+                throw new InvalidOperationException($"{command} is inaccessible.");
             invoke.Invoke();
             await Task.WhenAll(closed.Task, shown.Task).WaitAsync(TimeSpan.FromSeconds(5));
             if (!options.Flyout.IsOpen || menu.IsOpen)
-                throw new InvalidOperationException("View options did not replace the open menu.");
+                throw new InvalidOperationException($"{command} did not replace the open menu.");
             CheckClosed(menu);
             if (item.Tag is not null) throw new InvalidOperationException("Retired menu peer retained its target.");
 

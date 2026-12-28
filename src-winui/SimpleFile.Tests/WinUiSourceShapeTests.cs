@@ -1497,7 +1497,8 @@ public class WinUiSourceShapeTests
         Assert.Contains("(entry.IsChecked ? \"Hide \" : \"Show \") + panel.Title", describe);
         var view = File.ReadAllText(Path.Combine(root, "SimpleFile.App", "ClassicMenuView.cs"));
         var populate = MethodBody(view, "private void Populate(");
-        Assert.Contains("\"Pinned\"", populate);
+        // ClassicMenuGroupingTests checks that the pinned entries reach this submenu path.
+        Assert.Contains("if (group.Submenu is { } title)", populate);
         Assert.Contains("sub.Items.Add(Create(snapshot.Capture(entry)))", populate);
         var create = MethodBody(view, "internal MenuFlyoutItem Create(");
         Assert.Contains("var description = _describe(entry);", create);
@@ -1852,9 +1853,9 @@ public class WinUiSourceShapeTests
         Assert.Contains("BuildContextMenuRequest(rows, classicMenu: true)", capture);
         Assert.Contains("new ClassicMenuPins(workspace.Settings.CommandSurface, ToolbarActionCatalog.All, _panelHost.Panels,", capture);
         Assert.Contains("_panelHost.IsPluginPanelShownForCommand", capture);
-        Assert.Contains("ClassicMenuLayout.Project(PaletteCatalog(), scope, CanRun, pins)", capture);
+        Assert.Contains("ClassicMenuLayout.Project(PaletteCatalog(), scope, CanRun, pins, workspace.Settings.ShortcutOverrides)", capture);
         var layout = File.ReadAllText(Path.Combine(root, "SimpleFile.Core", "ClassicMenuLayout.cs"));
-        Assert.Contains("ClassicMenuCatalog.Build(commands, scope, canRun, pins)", MethodBody(layout, "static ClassicMenuLayout Project("));
+        Assert.Contains("ClassicMenuCatalog.Build(commands, scope, canRun, pins, shortcuts)", MethodBody(layout, "static ClassicMenuLayout Project("));
         var catalog = File.ReadAllText(Path.Combine(root, "SimpleFile.Core", "ClassicMenuCatalog.cs"));
         var pins = MethodBody(catalog, "private static IReadOnlyList<ClassicMenuItem> PinnedActions(");
         Assert.Contains("var shown = toggle && pins.IsPanelShown(item.Id);", pins);

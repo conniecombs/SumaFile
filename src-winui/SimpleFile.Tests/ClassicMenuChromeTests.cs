@@ -43,11 +43,11 @@ public sealed class ClassicMenuChromeTests
     [Fact]
     public void EditSelectAllKeepsTheExistingActionWhenItsShortcutChangesOrIsCleared()
     {
-        var layout = ClassicMenuLayout.Project(AppCommandCatalog.BuiltIn, new ContextMenuRequest(),
-            (_, _) => true, new(CommandSurfaceLayout.CreateDefault(), ToolbarActionCatalog.All, [], _ => false));
         ClassicMenuItem Selection(Dictionary<string, List<string>>? overrides)
         {
-            var edit = ClassicMenuChrome.WithFlyouts(layout, true, overrides).Single(m => m.Title == "Edit");
+            var layout = ClassicMenuLayout.Project(AppCommandCatalog.BuiltIn, new ContextMenuRequest(),
+                (_, _) => true, new(CommandSurfaceLayout.CreateDefault(), ToolbarActionCatalog.All, [], _ => false), overrides);
+            var edit = layout.Menus.Single(m => m.Title == "Edit");
             return Assert.Single(edit.Groups.SelectMany(g => g.Items), item => item.Id == "selection.all");
         }
         var original = Selection(null);
@@ -82,9 +82,9 @@ public sealed class ClassicMenuChromeTests
     {
         var saved = CommandSurfaceLayout.CreateDefault();
         var before = saved.Signature();
-        var layout = ClassicMenuLayout.Project(AppCommandCatalog.BuiltIn, new ContextMenuRequest(),
+        var layout = ClassicMenuLayout.Project(AppCommandCatalog.BuiltIn, new ContextMenuRequest { InRecycleBin = true },
             (_, _) => true, new(saved, ToolbarActionCatalog.All, [], _ => false));
-        var menus = ClassicMenuChrome.WithFlyouts(layout, false);
+        var menus = layout.Menus;
         Assert.Equal(ClassicMenuChrome.Headings, menus.Select(m => m.Title));
         var entries = menus.SelectMany(m => m.Groups.SelectMany(g => g.Items.Select(i => (m.Title, Item: i)))).ToList();
         Assert.Equal("Edit", Assert.Single(entries, e => e.Item.Id == "settings").Title);

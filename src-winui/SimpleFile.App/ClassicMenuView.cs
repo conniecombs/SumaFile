@@ -192,18 +192,16 @@ internal sealed partial class ClassicMenuView : Grid
     {
         foreach (var group in menu.Groups)
         {
-            var nested = group.Title is "Selection rules" or "Folder filters" or "Workflows" or "Pinned"
-                or "Icon size" or "Resize" or "Profiles" or "Toolbar" or "Paste as" or "Collections";
-            if (nested)
+            if (group.SeparatorBefore && items.Count > 0) items.Add(new MenuFlyoutSeparator());
+            if (group.Submenu is { } title)
             {
-                var sub = new MenuFlyoutSubItem { Text = group.Title };
-                Identify(sub, "Group." + group.Title, group.Title);
+                var sub = new MenuFlyoutSubItem { Text = title };
+                Identify(sub, group.PluginId is { } id ? "Group.Plugin." + id : "Group." + title, title);
                 if (_open != _compact) sub.PreviewKeyDown += OnArrow;
                 foreach (var entry in group.Items) sub.Items.Add(Create(snapshot.Capture(entry)));
                 items.Add(sub);
                 continue;
             }
-            if (items.Count > 0) items.Add(new MenuFlyoutSeparator());
             foreach (var entry in group.Items)
             {
                 var item = Create(snapshot.Capture(entry));
