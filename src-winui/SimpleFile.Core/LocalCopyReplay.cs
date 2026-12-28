@@ -41,18 +41,7 @@ internal static class LocalCopyReplay
             """);
         LocalCopyPilot.EnsureHistory(db);
         using var projection = new LocalCopyProjection(db);
-        long after = 0;
-        using (var cursor = db.Prepare("""
-            SELECT through_sequence FROM copy_replay_cursor WHERE id=1 AND epoch=?
-                AND through_sequence=(SELECT count(*) FROM copy_replay_events WHERE sequence BETWEEN 1 AND through_sequence)
-                AND NOT EXISTS (
-                    SELECT 1 FROM copy_replay_events e LEFT JOIN copy_history h ON h.operation_id=e.operation_id
-                    WHERE e.phase=2 AND e.sequence<=through_sequence AND (h.operation_id IS NULL OR h.status<>e.state))
-            """))
-        {
-            if (cursor.Bind(1, first.Epoch).Read() && cursor.Long(0) >= 0 && cursor.Long(0) <= first.HighWater)
-                after = cursor.Long(0);
-        }
+        var after = ReadCursor(db, projection, first);
 
         // The terminal event and its ACK can be arbitrarily many pages apart.
         // Keep only the ACK fields, never the paths or entire pages. A replay
@@ -66,7 +55,7 @@ internal static class LocalCopyReplay
 
             using (var transaction = db.Begin())
             {
-                projection.RequireWritable();
+                projection.RequireCompatibleSchema();
                 foreach (var saved in earlier) projection.RequireExisting(saved);
                 foreach (var change in page.Entries)
                 {
@@ -93,11 +82,63 @@ internal static class LocalCopyReplay
             foreach (var ack in outstanding.Values)
                 await ack.SendAsync(scan.Client, ct).ConfigureAwait(false);
             using var transaction = db.Begin();
-            projection.RequireWritable();
+            projection.RequireCompatibleSchema();
             SaveCursor(db, first.Epoch, first.HighWater);
             transaction.Commit();
         }
         return first.HighWater;
+    }
+
+    // No page transaction runs when the desktop is already caught up. Verify
+    // the cursor and schema together before trusting that fast path.
+    private static long ReadCursor(LocalDatabase db, LocalCopyProjection projection, LocalCopyPage first)
+    {
+        using var snapshot = db.BeginRead();
+        projection.RequireCompatibleSchema();
+        using var cursor = db.Prepare("""
+            SELECT through_sequence FROM copy_replay_cursor WHERE id=1 AND epoch=?
+                AND through_sequence=(SELECT count(*) FROM copy_replay_events WHERE sequence BETWEEN 1 AND through_sequence)
+                AND NOT EXISTS (
+                    SELECT 1 FROM copy_replay_events e LEFT JOIN copy_history h ON h.operation_id=e.operation_id
+                    WHERE e.phase=2 AND e.sequence<=through_sequence AND (h.operation_id IS NULL OR h.status<>e.state))
+            """);
+        var through = cursor.Bind(1, first.Epoch).Read() ? cursor.Long(0) : 0;
+        if (through < 0 || through > first.HighWater) through = 0;
+        // Even a current cursor cannot override the page the engine just
+        // returned. Compare only its covered rows, without fetching more.
+        if (through > 0)
+            CheckSavedEvents(db, first.Entries, projection.RequireExisting,
+                (int)Math.Min(through, first.Entries.Length));
+        snapshot.Commit();
+        return through;
+    }
+
+    // A refresh verifies the covered part of one page. A frozen installation
+    // check supplies the whole catalog, allowing the desktop to lag behind it.
+    internal static int CheckSavedEvents(LocalDatabase db, IReadOnlyList<LocalCopyChange> changes,
+        Action<LocalCopyReceipt> requireReceipt, int? covered = null)
+    {
+        using var rows = db.Prepare("""
+            SELECT sequence,operation_id,phase,state,
+                typeof(sequence)='integer' AND typeof(phase)='integer'
+                AND typeof(operation_id)='text' AND instr(operation_id,char(0))=0
+                AND typeof(state)='text' AND instr(state,char(0))=0
+            FROM copy_replay_events ORDER BY sequence LIMIT ?
+            """);
+        rows.Bind(1, covered ?? -1);
+        var count = 0;
+        while (rows.Read())
+        {
+            if (count >= changes.Count) throw new InvalidDataException("Replay exceeds the engine catalog.");
+            var change = changes[count++];
+            if (rows.Long(4) != 1 || rows.Long(0) != change.Sequence || rows.Text(1) != change.OperationId ||
+                rows.Long(2) != Phase(change.State) || rows.Text(3) != change.State)
+                throw new InvalidDataException("Projected events disagree with the engine catalog.");
+            if (change.Receipt is { } receipt) requireReceipt(receipt);
+        }
+        if (covered is { } expected && count != expected)
+            throw new InvalidDataException("Incomplete projected events.");
+        return count;
     }
 
     private static void SaveCursor(LocalDatabase db, string epoch, long through)

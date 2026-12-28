@@ -26,6 +26,14 @@ pub(super) fn ticket(
     Ok(tx)
 }
 
+// The worker holds the ticket lease. Stage and exchange records write only
+// that ticket. BEGIN IMMEDIATE would also reserve the attached catalog and
+// require its readers to leave at commit. Keep both schema checks in the
+// transaction, but acquire a write lock only on the database we change.
+pub(super) fn evidence(db: &Connection, indexed: bool) -> Result<Transaction<'_>, String> {
+    ticket(db, TransactionBehavior::Deferred, indexed)
+}
+
 // Check inside the transaction. The schema may have changed since claim.
 // Only inspect persisted objects. Fault tests use connection-local TEMP triggers.
 fn check(tx: &Transaction<'_>, indexed: bool) -> Result<(), String> {

@@ -41,12 +41,22 @@ internal sealed partial class PilotInstallation
         file.Position = 0;
         if (!header[..16].SequenceEqual("SQLite format 3\0"u8) || header[18] != 1 || header[19] != 1)
             throw new InvalidDataException("Unrecognized or uncheckpointed database.");
-        return new LocalDatabase(path, ct, readOnly: true);
+        return LocalDatabase.OpenCheckpoint(path, ct);
+    }
+
+    private static long QueueVersion(LocalDatabase db)
+    {
+        // Match the engine's write transactions. A readable ticket or catalog
+        // with a persistent trigger cannot be reopened safely for new work.
+        if (db.Scalar("SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='trigger')") != 0)
+            throw new InvalidDataException("Unsupported trigger in transfer storage.");
+        return db.Scalar("PRAGMA user_version");
     }
 
     private static PilotEvidence ReadProfile(string profile, PilotEvidence owner, int selectionVersion, CancellationToken ct,
-        Dictionary<string, LocalCopyReceipt>? receipts = null, string? liveCatalog = null)
+        PilotReplayCheckpoint? replay = null, string? liveCatalog = null)
     {
+        var receipts = replay?.Receipts;
         var queue = Path.Combine(profile, "transfer-queue");
         using var pin = FileRevision.HoldCopyFolder(queue);
         var files = CheckpointedQueue(profile, queue);
@@ -73,7 +83,7 @@ internal sealed partial class PilotInstallation
             if (name == "copy-index.db")
             {
                 using var db = OpenSnapshot(path, file, ct);
-                var version = db.Scalar("PRAGMA user_version");
+                var version = QueueVersion(db);
                 jobs = db.Scalar("SELECT jobs FROM profile WHERE id=1");
                 if (version is < 1 or > 8 || jobs is < 0 or > 4096 ||
                     db.Scalar("SELECT high_water FROM profile WHERE id=1") != owner.CatalogWatermark ||
@@ -94,7 +104,7 @@ internal sealed partial class PilotInstallation
                 Guid.TryParseExact(name[..^6], "N", out var id) && name == $"{id:N}.queue")
             {
                 using var db = OpenSnapshot(path, file, ct);
-                var version = db.Scalar("PRAGMA user_version");
+                var version = QueueVersion(db);
                 var operation = id.ToString("N");
                 if (selectionVersion < PilotSelection.MinimumVersion(version))
                     throw new InvalidDataException("Unknown ticket layout.");
@@ -147,7 +157,7 @@ internal sealed partial class PilotInstallation
             throw new InvalidDataException("Captured work does not match the queue.");
         locations.Seal(stamps, ref remaining, ct);
         SealRetainedFiles(profile, kept, stamps, ref remaining, ct);
-        SealPassiveState(profile, catalog > 1 || maxTicket >= 5, receipts, stamps, ref remaining, ct);
+        SealPassiveState(profile, catalog > 1 || maxTicket >= 5, replay, stamps, ref remaining, ct);
         var work = Fingerprint(stamps);
         if (receipts is not null)
             return owner with { WorkDigest = work, CatalogVersion = catalog, MinTicketVersion = minTicket,
@@ -196,7 +206,7 @@ internal sealed partial class PilotInstallation
     }
 
     private static void SealPassiveState(string profile, bool requireProjection,
-        Dictionary<string, LocalCopyReceipt>? receipts, List<string> stamps, ref long remaining, CancellationToken ct)
+        PilotReplayCheckpoint? replay, List<string> stamps, ref long remaining, CancellationToken ct)
     {
         // Preserve passive user state. No recovery, projection, schema writes
         // or backup restoration are permitted while testing a generation.
@@ -211,10 +221,10 @@ internal sealed partial class PilotInstallation
             using var file = FileRevision.OpenOrdinaryFile(path);
             if (!FileRevision.IsPlainInventoryFile(file.SafeFileHandle) || (remaining -= file.Length) < 0)
                 throw new InvalidDataException("Unsupported state file.");
-            if (name == "copy-history.db" && requireProjection && receipts is not null)
+            if (name == "copy-history.db" && replay is not null)
             {
                 using var db = OpenSnapshot(path, file, ct);
-                CheckProjection(db, receipts);
+                replay.Verify(db, requireProjection);
             }
             if (name == "metadata.db") PilotSettingsCheckpoint.Verify(path, ct);
             if (name is PilotWorkspaceCheckpoint.FileName or PilotWorkspaceCheckpoint.BackupFileName)
@@ -229,16 +239,8 @@ internal sealed partial class PilotInstallation
             throw new InvalidDataException("Cannot read either saved workspace.");
     }
 
-    private static void CheckProjection(LocalDatabase db, Dictionary<string, LocalCopyReceipt> receipts)
-    {
-        if (db.Scalar("SELECT count(*) FROM copy_history") != receipts.Count)
-            throw new InvalidDataException("The projection contains an unexpected or missing receipt.");
-        using var projection = new LocalCopyProjection(db);
-        foreach (var receipt in receipts.Values) projection.RequireExisting(receipt);
-    }
-
     private static void CheckLedger(LocalDatabase db, int version, Dictionary<string, List<string>> history,
-        Dictionary<string, LocalCopyReceipt>? receipts, PilotMoveLocations locations)
+        IReadOnlyDictionary<string, LocalCopyReceipt>? receipts, PilotMoveLocations locations)
     {
         // The live engine verifies the original checksum even for retained
         // bodies. Count those exact rows without relying on SQLite JSON1.

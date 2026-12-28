@@ -25,6 +25,7 @@ pub fn extract_archive_with(
     ctx.check_cancelled()?;
     let archive = Path::new(&archive_path);
     let dest = Path::new(&destination);
+    crate::file_ops::recovery::require_ordinary(dest)?;
     match archive_kind_for_path(archive) {
         Some(ArchiveKind::Engine { engine, format }) => {
             return extract_engine_archive(engine.as_ref(), &format, archive, dest, ctx);
@@ -60,10 +61,13 @@ fn extract_engine_archive(
     let dest_canonical = dest
         .canonicalize()
         .map_err(|e| format!("Failed to resolve destination: {e}"))?;
-    let relative_paths: Vec<PathBuf> = planned
+    // The engine writes exact listed paths in staging. Public names follow
+    // the same collision and recovery-name rules as ZIP, tar and RAR.
+    let entries: Vec<_> = planned
         .iter()
-        .map(|(_, relative)| relative.clone())
+        .map(|(entry, _)| (entry.path.clone(), entry.is_dir))
         .collect();
+    let relative_paths = plan_extract_paths(&entries, engine.name(), EntryNames::WindowsSafe)?;
     let root_remap = top_level_remap(&dest_canonical, &relative_paths)?;
 
     let staging = ArchiveStaging::create(&dest_canonical)?.produced_by(engine.name());
@@ -75,9 +79,9 @@ fn extract_engine_archive(
         staging.check_entry(relative, entry.is_dir)?;
     }
 
-    for (entry, relative) in planned {
+    for ((entry, relative), output) in planned.into_iter().zip(relative_paths) {
         ctx.check_cancelled()?;
-        let outpath = output_path_for_entry(&dest_canonical, &relative, root_remap.as_ref());
+        let outpath = output_path_for_entry(&dest_canonical, &output, root_remap.as_ref());
         ensure_extract_path_within_destination(&dest_canonical, &outpath)?;
         ensure_no_link_ancestors(&dest_canonical, &outpath)?;
         if entry.is_dir {

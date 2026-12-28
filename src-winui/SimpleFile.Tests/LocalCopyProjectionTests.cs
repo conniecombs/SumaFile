@@ -217,6 +217,64 @@ public sealed partial class LocalCopyPilotTests
         });
 
     [LocalCopyServiceTheory]
+    [InlineData("ticket", false)]
+    [InlineData("trigger", false)]
+    [InlineData("history-view", false)]
+    [InlineData("trigger", true)]
+    [InlineData("cursor-view", true)]
+    [InlineData("accepted-id", true)]
+    [InlineData("receipt-path", true)]
+    [InlineData("ack-phase", true)]
+    [InlineData("ack-state", true)]
+    public Task SharedProjectionRechecksSettledHistory(string fault, bool replay) =>
+        WithUnacknowledgedCopyAsync(async (files, id, client, receipt, ct) =>
+        {
+            await ProjectFirstAsync(true, client, files.Profile, id, ct);
+            Assert.Equal(3, await LocalCopyReplay.CatchUpAsync(client, files.Profile, 1, ct));
+            Assert.NotNull(LocalCopyPilot.UndoCandidate(files.Profile, id, receipt, ct));
+
+            // The monitor can cache the terminal response and the cursor can
+            // already be current. Neither makes the underlying files immutable.
+            var path = fault == "ticket" ? new TransferQueueStore(files.Profile).TicketPrefix(id) + ".queue"
+                : Path.Combine(files.Profile, "copy-history.db");
+            var (change, restore) = fault switch
+            {
+                "ticket" => ("UPDATE copy_attempt SET acknowledged=0", "UPDATE copy_attempt SET acknowledged=1"),
+                "trigger" => ("CREATE TRIGGER drift AFTER UPDATE ON copy_replay_cursor BEGIN DELETE FROM copy_history; END",
+                    "DROP TRIGGER drift"),
+                "history-view" => ("ALTER TABLE copy_history RENAME TO saved; CREATE VIEW copy_history AS SELECT * FROM saved",
+                    "DROP VIEW copy_history; ALTER TABLE saved RENAME TO copy_history"),
+                "cursor-view" => ("ALTER TABLE copy_replay_cursor RENAME TO saved; CREATE VIEW copy_replay_cursor AS SELECT * FROM saved",
+                    "DROP VIEW copy_replay_cursor; ALTER TABLE saved RENAME TO copy_replay_cursor"),
+                "accepted-id" => ("UPDATE copy_replay_events SET operation_id='!'||operation_id WHERE sequence=1",
+                    "UPDATE copy_replay_events SET operation_id=substr(operation_id,2) WHERE sequence=1"),
+                "receipt-path" => ("UPDATE copy_history SET destination=destination||'!'",
+                    "UPDATE copy_history SET destination=substr(destination,1,length(destination)-1)"),
+                "ack-phase" => ("UPDATE copy_replay_events SET phase=4 WHERE sequence=3",
+                    "UPDATE copy_replay_events SET phase=3 WHERE sequence=3"),
+                "ack-state" => ("UPDATE copy_replay_events SET state=state||char(0)||'!' WHERE sequence=3",
+                    "UPDATE copy_replay_events SET state='acknowledged' WHERE sequence=3"),
+                _ => throw new ArgumentOutOfRangeException(nameof(fault)),
+            };
+            using (var db = new LocalDatabase(path, ct)) db.Execute(change);
+            try
+            {
+                if (replay)
+                    await Assert.ThrowsAsync<InvalidDataException>(() =>
+                        LocalCopyReplay.CatchUpAsync(client, files.Profile, fault == "accepted-id" ? 1 : 64, ct));
+                else
+                    Assert.Throws<InvalidDataException>(() => LocalCopyPilot.UndoCandidate(files.Profile, id, receipt, ct));
+            }
+            finally
+            {
+                using var db = new LocalDatabase(path, ct);
+                db.Execute(restore);
+            }
+            Assert.Equal(3, await LocalCopyReplay.CatchUpAsync(client, files.Profile, 1, ct));
+            Assert.NotNull(LocalCopyPilot.UndoCandidate(files.Profile, id, receipt, ct));
+        });
+
+    [LocalCopyServiceTheory]
     [InlineData(true)]
     [InlineData(false)]
     public Task SharedProjectionBindsReplayColumnsByName(bool events) =>

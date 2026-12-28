@@ -67,11 +67,7 @@ impl Job {
             .as_mut()
             .filter(|live| live.stage.is_none())
             .ok_or("Missing or already staged worker")?;
-        let tx = transaction::ticket(
-            &self.db,
-            TransactionBehavior::Immediate,
-            self.changes.is_some(),
-        )?;
+        let tx = transaction::evidence(&self.db, self.changes.is_some())?;
         let changed = tx
             .execute(
                 "INSERT INTO copy_stage

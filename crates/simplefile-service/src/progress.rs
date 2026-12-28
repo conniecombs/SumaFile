@@ -804,8 +804,9 @@ fn plan_item(
 
 enum RenameOutcome {
     Done(PathBuf),
-    Uncertain(PathBuf, Failure),
-    Conflict(String),
+    /// The source is protected, the destination cannot be chosen, or the
+    /// server may already have moved it. Never retry per child in these cases.
+    Failed(PathBuf, Failure),
     Fallback,
     /// The rename was refused because the folder is on another volume than
     /// its path shows (a drive mounted in a folder): it is copied.
@@ -825,19 +826,28 @@ fn after_folder_rename_error(error: &std::io::Error) -> RenameOutcome {
 }
 
 /// A whole selected directory moves by one rename when its destination is free.
-fn rename_directory_move(plan: &TransferPlan, reserved: &mut HashSet<String>) -> RenameOutcome {
+fn rename_directory_move(
+    plan: &TransferPlan,
+    reserved: &mut HashSet<String>,
+    cancel: &Arc<AtomicBool>,
+) -> RenameOutcome {
     if !plan::same_volume(&plan.source_path, &plan.final_dest)
         || simplefile_core::path_conflict::path_exists_no_follow(&plan.final_dest)
     {
         return RenameOutcome::Fallback;
     }
     let mut target = plan.final_dest.clone();
+    if let Err(message) = simplefile_core::file_ops::check_ordinary_tree(&plan.source_path, || {
+        check_cancelled(cancel)
+    }) {
+        return RenameOutcome::Failed(target, Failure::from(message));
+    }
     for _ in 0..100 {
         match rename_exclusive(&plan.source_path, &target) {
             Ok(()) => return RenameOutcome::Done(target),
             Err(error) => {
                 if let Some(failure) = execute::uncertain_move(&plan.source_path, &target, &error) {
-                    return RenameOutcome::Uncertain(target, failure);
+                    return RenameOutcome::Failed(target, failure);
                 }
                 if !is_already_exists_error(&error) {
                     return after_folder_rename_error(&error);
@@ -857,7 +867,7 @@ fn rename_directory_move(plan: &TransferPlan, reserved: &mut HashSet<String>) ->
                         reserved.insert(simplefile_core::path_conflict::path_collision_key(&next));
                         target = next;
                     }
-                    Err(error) => return RenameOutcome::Conflict(error),
+                    Err(error) => return RenameOutcome::Failed(target, Failure::conflict(error)),
                 }
             }
         }
@@ -1227,7 +1237,7 @@ fn transfer_with_policy_blocking(
                 {
                     RenameOutcome::OtherVolume
                 } else {
-                    rename_directory_move(plan, &mut reserved)
+                    rename_directory_move(plan, &mut reserved, &cancel)
                 };
                 match rename {
                     RenameOutcome::Done(target) => {
@@ -1253,17 +1263,10 @@ fn transfer_with_policy_blocking(
                         });
                         continue;
                     }
-                    RenameOutcome::Conflict(message) => {
-                        failed.push(TransferFailure::new(
-                            &plan.source_path,
-                            &plan.final_dest,
-                            &Failure::conflict(message),
-                        ));
-                        continue;
-                    }
-                    RenameOutcome::Uncertain(target, failure) => {
-                        // Do not fall back to moving the children of a directory
-                        // that the server may already have renamed.
+                    RenameOutcome::Failed(target, failure) => {
+                        if cancel.load(Ordering::Relaxed) {
+                            break;
+                        }
                         failed.push(TransferFailure::new(&plan.source_path, &target, &failure));
                         continue;
                     }

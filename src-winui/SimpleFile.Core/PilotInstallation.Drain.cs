@@ -116,7 +116,8 @@ internal sealed partial class PilotInstallation
         // Replay the bounded durable prefix without projecting receipts or
         // requiring a UI acknowledgement. Fail on gaps even across page boundaries.
         var operations = new Dictionary<string, string>(StringComparer.Ordinal);
-        var receipts = new Dictionary<string, LocalCopyReceipt>(StringComparer.Ordinal);
+        var replay = new PilotReplayCheckpoint();
+        var receipts = replay.Receipts;
         // Bind the service's decoding of full and retained changes to the
         // exact bytes we will inspect after the owner exits.
         var catalog = atFreeze ? null : CatalogDigest(profile);
@@ -138,12 +139,12 @@ internal sealed partial class PilotInstallation
                         change.Receipt is { Reason: "interrupted", UndoEligible: false }:
                     case "completed" or "failed" when previous == "accepted":
                         receipt = change.Sequence;
-                        receipts.Add(change.OperationId, change.Receipt!);
                         break;
                     case "acknowledged" when previous is "completed" or "failed" or "needsReview": break;
                     default: throw new InvalidDataException("Unresolved or inconsistent operation.");
                 }
                 operations[change.OperationId] = change.State;
+                replay.Record(change);
             }
             if (!page.HasMore) break;
             page = await scan.ReadAsync(page.NextSequence, ct);
@@ -171,7 +172,7 @@ internal sealed partial class PilotInstallation
                 throw new InvalidDataException("Ticket and catalog disagree.");
         }
         owner = owner with { CatalogWatermark = page.HighWater, ReceiptWatermark = receipt };
-        var captured = ReadProfile(profile, owner, selectionVersion, ct, receipts, catalog);
+        var captured = ReadProfile(profile, owner, selectionVersion, ct, replay, catalog);
         if ((captured.CatalogVersion != 1 || captured.MaxTicketVersion >= 5) &&
             operations.Values.Any(value => value != "acknowledged"))
             throw new InvalidDataException("Newer transfer layouts require acknowledged receipts.");

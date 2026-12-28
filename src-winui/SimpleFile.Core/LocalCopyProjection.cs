@@ -11,9 +11,9 @@ internal sealed class LocalCopyProjection(LocalDatabase db) : IDisposable
     private LocalDatabase.Statement? _match;
     private LocalDatabase.Statement? _lookup;
 
-    // Run inside the write transaction. A trigger could change a different
-    // receipt after we have checked it, including when saving the cursor.
-    internal void RequireWritable()
+    // Check inside the same snapshot as the read, write or update trial.
+    // A trigger could change another receipt, even when saving the cursor.
+    internal void RequireCompatibleSchema()
     {
         if (db.Scalar("""
             SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type IN ('trigger','view')

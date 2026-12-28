@@ -36,6 +36,7 @@ internal static partial class FileRevision
 
     private static SafeFileHandle OpenMetadata(string path, bool write)
     {
+        TransferArtifacts.RequireOrdinaryPath(path);
         var native = NativePath.Win32Path(path) ?? throw new IOException($"Invalid path. {path}");
         const uint readAttributes = 0x80, writeAttributes = 0x100, openExisting = 3;
         const uint openReparsePoint = 0x00200000, backupSemantics = 0x02000000;

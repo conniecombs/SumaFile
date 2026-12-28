@@ -1,5 +1,17 @@
 . (Join-Path $PSScriptRoot 'qualification-source.ps1')
 
+# Include staged binaries, retained interruption cases and space for test
+# reports. Desktop smoke can have two 1 GiB files open at the same time
+# alongside the separate browser-loss and desktop recovery exercises.
+function Assert-BackgroundTestSpace {
+    param([Parameter(Mandatory)][long]$AvailableBytes, [switch]$DesktopSmoke)
+    $minimum = if ($DesktopSmoke) { 7GB } else { 4GB }
+    if ($AvailableBytes -lt $minimum) {
+        $free = [Math]::Floor(100 * $AvailableBytes / 1GB) / 100
+        throw "Background transfer tests need $($minimum / 1GB) GiB free. Only $free GiB available. Choose another local NTFS -WorkRoot or free space before testing."
+    }
+}
+
 # Evidence from the production processes is separate from the engine pilot.
 # The default run exercises the headless routes. Optional branches must leave
 # a distinct observation in the correct passing test, even on a custom build.

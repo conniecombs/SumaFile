@@ -1,7 +1,8 @@
 //! Recycle Bin listing, restore, and empty for Windows `$Recycle.Bin`.
 
+use crate::file_ops::recovery;
 use crate::models::{DirectoryListing, FileEntry, PathOutcome};
-use crate::path_conflict::path_collision_key;
+use crate::path_conflict::{path_collision_key, path_exists_no_follow};
 use crate::utils::{format_system_time, name_looks_hidden};
 use std::collections::HashSet;
 use std::fs;
@@ -91,12 +92,18 @@ pub fn empty_recycle_bin_from_roots(roots: &[PathBuf]) -> Result<(), String> {
 pub fn delete_recycle_item(path: &str) -> Result<(), String> {
     let data = PathBuf::from(path);
     let info = paired_info_path(&data);
-    if data.is_dir() {
-        fs::remove_dir_all(&data)
-            .map_err(|error| format!("Failed to delete Recycle Bin item: {error}"))?;
-    } else if data.exists() {
-        fs::remove_file(&data)
-            .map_err(|error| format!("Failed to delete Recycle Bin item: {error}"))?;
+    // A missing data file leaves just its orphaned info. A dangling link is
+    // still a data file. Check the actual entry without following its target.
+    if !matches!(data.symlink_metadata(), Err(e) if e.kind() == std::io::ErrorKind::NotFound) {
+        let kind = recovery::check_tree(&data, || Ok(()))?.file_type();
+        let removed = if crate::utils::link_is_dir(&kind) {
+            fs::remove_dir(&data)
+        } else if kind.is_dir() {
+            fs::remove_dir_all(&data)
+        } else {
+            fs::remove_file(&data)
+        };
+        removed.map_err(|error| format!("Failed to delete Recycle Bin item: {error}"))?;
     }
     if info.exists() {
         let _ = fs::remove_file(&info);
@@ -232,39 +239,33 @@ fn restore_one(path: &str) -> Result<String, String> {
     let parsed =
         parse_recycle_info(&bytes).ok_or_else(|| "Recycle Bin info is unreadable".to_string())?;
     let original = PathBuf::from(&parsed.original_path);
+    recovery::check_tree(&data, || Ok(()))?;
+    let destination = unique_destination(&original)?;
     if let Some(parent) = original.parent() {
+        for ancestor in parent.ancestors() {
+            recovery::require_ordinary(ancestor)?;
+        }
         fs::create_dir_all(parent)
             .map_err(|error| format!("Could not recreate original folder: {error}"))?;
     }
-    let destination = unique_destination(&original)?;
     rename_or_copy(&data, &destination)?;
     let _ = fs::remove_file(&info_path);
     Ok(destination.to_string_lossy().to_string())
 }
 
 fn unique_destination(path: &Path) -> Result<PathBuf, String> {
-    if !path.exists() {
-        return Ok(path.to_path_buf());
-    }
-    let parent = path.parent().unwrap_or(path);
-    let stem = path
-        .file_stem()
-        .map(|value| value.to_string_lossy().to_string())
-        .unwrap_or_else(|| "restored".to_string());
-    let extension = path
-        .extension()
-        .map(|value| format!(".{}", value.to_string_lossy()))
-        .unwrap_or_default();
-    for index in 1..10_000 {
-        let candidate = parent.join(format!("{stem} ({index}){extension}"));
-        if !candidate.exists() {
-            return Ok(candidate);
+    let (Some(parent), Some(name)) = (path.parent(), path.file_name()) else {
+        return Err("Missing original Recycle Bin name".to_string());
+    };
+    // A receipt may need its vacant name back later. Restore an actual
+    // recovery file under a numbered name, but refuse stream aliases.
+    if !sumafile_transfer::paths::is_recovery_name(name) {
+        recovery::require_ordinary(path)?;
+        if !path_exists_no_follow(path) {
+            return Ok(path.to_path_buf());
         }
     }
-    Err(format!(
-        "Could not find a unique restore path after 9,999 attempts for {}",
-        path.display()
-    ))
+    sumafile_transfer::paths::unique_destination_path(parent, name, &HashSet::new())
 }
 
 fn rename_or_copy(source: &Path, destination: &Path) -> Result<(), String> {
@@ -637,6 +638,88 @@ mod tests {
 
         let _ = fs::remove_dir_all(&root);
         let _ = fs::remove_dir_all(&original_dir);
+    }
+
+    #[test]
+    fn restore_numbers_a_reserved_name_even_when_the_receipt_path_is_vacant() {
+        let root = unique_temp("reserved");
+        let original = root.join(".sumafile-0123456789abcdef0123456789ABCDEF.UNDO");
+        let collision = root.join(".sumafile-0123456789abcdef0123456789ABCDEF (1).UNDO");
+        let expected = root.join(".sumafile-0123456789abcdef0123456789ABCDEF (2).UNDO");
+        let data = root.join("$Rabc.undo");
+        fs::write(&collision, b"keep").unwrap();
+        fs::write(&data, b"restored").unwrap();
+        write_info_v2(&paired_info_path(&data), &original.to_string_lossy(), 8);
+
+        let restored = restore_one(data.to_str().unwrap()).unwrap();
+        assert_eq!(Path::new(&restored), expected);
+        assert_eq!(fs::read(expected).unwrap(), b"restored");
+        assert_eq!(fs::read(collision).unwrap(), b"keep");
+        assert!(!original.exists());
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn restoring_or_emptying_a_bin_folder_preserves_nested_recovery_data_and_info() {
+        let root = unique_temp("protected");
+        let bin = root.join("$Recycle.Bin");
+        let data = bin.join("S-1-5-21-1/$Rabc");
+        let info = paired_info_path(&data);
+        let original = root.join("absent/album");
+        let parked = data.join("sub/.sumafile-0123456789abcdef0123456789abcdef.original");
+        fs::create_dir_all(parked.parent().unwrap()).unwrap();
+        fs::write(&parked, b"retained").unwrap();
+        write_info_v2(&info, &original.to_string_lossy(), 8);
+        let before = fs::read(&info).unwrap();
+
+        assert!(restore_one(data.to_str().unwrap()).is_err());
+        assert!(!original.parent().unwrap().exists());
+        assert!(empty_recycle_bin_from_roots(&[bin]).is_err());
+        assert!(crate::file_ops::delete_entry(data.to_str().unwrap()).is_err());
+        assert_eq!(fs::read(&info).unwrap(), before);
+        assert_eq!(fs::read(parked).unwrap(), b"retained");
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn restore_cannot_recreate_a_reserved_parent_folder() {
+        let root = unique_temp("reserved-parent");
+        let parent = root.join(".sumafile-0123456789abcdef0123456789abcdef.ready");
+        let data = root.join("$Rabc");
+        let info = paired_info_path(&data);
+        fs::write(&data, b"safe").unwrap();
+        write_info_v2(&info, &parent.join("child").to_string_lossy(), 4);
+        assert!(restore_one(data.to_str().unwrap()).is_err());
+        assert!(!parent.exists());
+        assert!(info.is_file());
+        assert_eq!(fs::read(&data).unwrap(), b"safe");
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn deleting_a_recycled_junction_leaves_the_parked_target_alone() {
+        use crate::links::{create_link, NewLink};
+
+        let root = unique_temp("junction");
+        let target = root.join("target");
+        let parked = target.join(".sumafile-0123456789abcdef0123456789abcdef.undo");
+        let link = root.join("$Rlink");
+        let info = paired_info_path(&link);
+        fs::create_dir(&target).unwrap();
+        fs::write(&parked, b"retained").unwrap();
+        create_link(
+            NewLink::Junction,
+            target.to_str().unwrap(),
+            link.to_str().unwrap(),
+        )
+        .unwrap();
+        write_info_v2(&info, &root.join("link").to_string_lossy(), 0);
+        delete_recycle_item(link.to_str().unwrap()).unwrap();
+        assert!(link.symlink_metadata().is_err());
+        assert!(!info.exists());
+        assert_eq!(fs::read(parked).unwrap(), b"retained");
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

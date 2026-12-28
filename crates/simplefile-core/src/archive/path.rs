@@ -269,7 +269,7 @@ pub(super) enum EntryNames {
 /// Windows reads as an alternate data stream) refuse the archive. With
 /// `EntryNames::WindowsSafe` a name that is only unusable on Windows is
 /// mapped: reserved characters and control characters become `_`, trailing
-/// dots and spaces are dropped, and a device name gets a leading `_`. This
+/// dots and spaces are dropped, and device and recovery names get a leading `_`. This
 /// runs on every platform, because the files are meant for Windows. A
 /// mapped name never takes the name of another entry in the same folder; it
 /// gets a ` (1)` suffix instead. With `EntryNames::Exact` such a name
@@ -439,7 +439,10 @@ fn windows_safe_name(
     entry_name: &str,
     archive_type: &str,
 ) -> Result<Option<String>, String> {
-    if !part.contains(':') && crate::utils::validate_name(part).is_ok() {
+    if !part.contains(':')
+        && crate::utils::validate_name(part).is_ok()
+        && !sumafile_transfer::paths::is_recovery_name(OsStr::new(part))
+    {
         return Ok(None);
     }
     let replaced: String = part
@@ -456,7 +459,9 @@ fn windows_safe_name(
     if safe.trim().is_empty() {
         safe = "_".to_string();
     }
-    if sumafile_transfer::paths::is_windows_reserved_device_name(&safe) {
+    if sumafile_transfer::paths::is_windows_reserved_device_name(&safe)
+        || sumafile_transfer::paths::is_recovery_name(OsStr::new(&safe))
+    {
         safe.insert(0, '_');
     }
     if crate::utils::validate_name(&safe).is_err() {

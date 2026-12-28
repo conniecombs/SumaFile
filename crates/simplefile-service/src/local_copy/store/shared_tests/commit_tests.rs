@@ -2,7 +2,8 @@
 //! refuse to extend either database until the two records agree again.
 
 use super::{
-    ack, assert_committed, attached, checksum, fixture, params, Job, SetAdmission, FIRST, SECOND,
+    ack, assert_committed, attached, catalog_reader, checksum, fixture, params, Job, SetAdmission,
+    FIRST, SECOND,
 };
 use crate::local_copy::catalog;
 use crate::local_copy::store::WriteIntent;
@@ -32,6 +33,25 @@ fn a_change_to_the_catalog_schema_blocks_admission_and_control() {
         job.accept("source-revision").unwrap();
         assert_committed(profile, &shared, 1);
         assert!(shared.control("session", freeze()).unwrap().frozen);
+    });
+}
+
+#[test]
+fn catalog_reader_allows_stage_but_cannot_split_the_receipt_commit() {
+    fixture(|profile, shared| {
+        let mut job = attached(profile, &shared, FIRST);
+        job.accept("source-revision").unwrap();
+        let reader = catalog_reader(&shared, &job);
+        job.record_test_stage();
+        job.require_publication().unwrap();
+        assert!(job
+            .finish("completed", "published", Some("owned".into()))
+            .is_err());
+        assert_committed(profile, &shared, 1);
+        drop(reader);
+        job.finish("completed", "published", Some("owned".into()))
+            .unwrap();
+        assert_committed(profile, &shared, 2);
     });
 }
 

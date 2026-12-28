@@ -55,6 +55,7 @@ internal sealed class LocalDatabase : SafeHandleZeroOrMinusOneIsInvalid
                 if (!db.IsClosed && !db.IsInvalid) sqlite3_interrupt(db.DangerousGetHandle());
             }, this);
             Execute("PRAGMA temp_store=FILE; PRAGMA cache_size=-16384; PRAGMA foreign_keys=ON;");
+            if (immutable) Execute("PRAGMA trusted_schema=OFF; PRAGMA query_only=ON;");
         }
         catch
         {

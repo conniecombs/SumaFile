@@ -101,6 +101,17 @@ fn attached(profile: &Path, shared: &Shared, id: &str) -> Job {
     job
 }
 
+// Model a desktop client reading the catalog throughout a publication.
+// A lock conflict must fail immediately instead of waiting for the test itself.
+fn catalog_reader(shared: &Shared, job: &Job) -> Connection {
+    job.db.busy_timeout(std::time::Duration::ZERO).unwrap();
+    let reader = shared.history_connection().unwrap();
+    reader
+        .execute_batch("BEGIN; SELECT count(*) FROM pending")
+        .unwrap();
+    reader
+}
+
 fn request(after_sequence: i64, through_sequence: i64, limit: i64) -> PageRequest {
     PageRequest {
         epoch: "session".into(),

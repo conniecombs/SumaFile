@@ -488,7 +488,7 @@ internal static partial class LocalCopyPilot
         using var transaction = db.Begin();
         EnsureHistory(db);
         using var projection = new LocalCopyProjection(db);
-        projection.RequireWritable();
+        projection.RequireCompatibleSchema();
         projection.Write(receipt);
         transaction.Commit();
     }
@@ -523,10 +523,16 @@ internal static partial class LocalCopyPilot
 
     internal static bool HasProjectedCopy(string profile, Guid id, LocalCopyReceipt receipt, CancellationToken ct)
     {
-        ValidateReceipt(profile, id, receipt, ct);
+        // The monitor can reuse a terminal snapshot. Check the current ticket
+        // and projection again before offering or dispatching Undo or Redo.
+        ValidateReceipt(profile, id, receipt, ct, requireAcknowledged: true);
         if (!receipt.UndoEligible) return false;
         using var db = new LocalDatabase(Path.Combine(profile, "copy-history.db"), ct, readOnly: true);
+        using var snapshot = db.BeginRead();
         using var projection = new LocalCopyProjection(db);
-        return projection.Contains(receipt);
+        projection.RequireCompatibleSchema();
+        var found = projection.Contains(receipt);
+        snapshot.Commit();
+        return found;
     }
 }

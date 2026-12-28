@@ -13,6 +13,26 @@ internal static class TransferArtifacts
             || name.StartsWith(".sumafile-recycle-check-", StringComparison.OrdinalIgnoreCase)
             || name.StartsWith(".sumafile-sync-", StringComparison.OrdinalIgnoreCase));
 
+    // Match sumafile_transfer::paths::is_recovery_path for user-supplied paths.
+    // A Win32 suffix or a stream can name the same recovery file. Directory
+    // enumerations already have the real name and use IsRecoveryName directly.
+    internal static bool IsRecoveryPath(string path)
+    {
+        var name = Path.GetFileName(path.AsSpan().TrimEnd("\\/"));
+        if (OperatingSystem.IsWindows())
+        {
+            var stream = name.IndexOf(':');
+            if (stream >= 0) name = name[..stream];
+            name = name.TrimEnd(". ");
+        }
+        return IsRecoveryName(name);
+    }
+
+    internal static void RequireOrdinaryPath(string path)
+    {
+        if (IsRecoveryPath(path)) throw new IOException($"This name is reserved for transfer recovery. {path}");
+    }
+
     // Match sumafile_transfer::paths::is_recovery_name, including NTFS case aliases.
     internal static bool IsRecoveryName(ReadOnlySpan<char> name)
     {

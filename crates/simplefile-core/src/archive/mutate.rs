@@ -72,6 +72,7 @@ pub fn copy_entry_resolved(
             ensure_archive_can_modify(&destination_parsed.kind)?;
             if source_parsed.is_none() {
                 refuse_archive_inside_source(Path::new(&source), &destination_parsed.archive_path)?;
+                crate::file_ops::recovery::check_tree(Path::new(&source), || Ok(()))?;
             }
             if EngineArchive::of(&destination_parsed).is_some() {
                 return mutate_engine::copy_into(
@@ -658,6 +659,9 @@ pub(super) fn copy_archive_entry_to_local_with_limits(
             build_virtual_archive_path(&parsed.archive_path, &parsed.inner_path)
         ));
     }
+    // A selective export promises the exact member name. Refuse an
+    // ambiguous file or subtree before moving aside anything on disk.
+    crate::file_ops::recovery::check_tree(&source_path, || Ok(()))?;
     let final_dest = copy_with_conflict(&source_path, &dest_dir, conflict_action)?;
     match final_dest {
         Some(path) => Ok(path.to_string_lossy().to_string()),
@@ -901,6 +905,7 @@ fn resolve_transfer_destination(
             }
             // Moved aside, not deleted: it is deleted once the new item is
             // whole under its name, and comes back when it does not get there.
+            crate::file_ops::recovery::check_tree(&final_dest, || Ok(()))?;
             let aside = aside_path(&final_dest)?;
             fs::rename(&final_dest, &aside).map_err(|error| {
                 format!(

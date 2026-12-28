@@ -335,6 +335,13 @@ fn refused_outright(group: &DuplicateGroupToCheck) -> Option<String> {
     if group.keep.is_empty() {
         return Some("Every copy is selected: one copy is always kept".to_string());
     }
+    // A parked copy can disappear with the next Undo or Redo. It cannot
+    // justify deleting an ordinary file, even if their contents match.
+    for file in group.keep.iter().chain(&group.act_on) {
+        if let Err(reason) = crate::file_ops::recovery::require_ordinary(Path::new(&file.path)) {
+            return Some(reason);
+        }
+    }
     let keep_paths: Vec<String> = group.keep.iter().map(|file| key(&file.path)).collect();
     group
         .act_on

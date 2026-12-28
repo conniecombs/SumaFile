@@ -59,9 +59,7 @@ fn selected<'a>(root: &Path, side: &str, raw: &'a str) -> Result<(&'a str, bool)
 // Do not adopt another operation's ready copy or parked output as a new
 // input or conflicting target. Existing receipts still have to be readable.
 pub(super) fn private_leaf(path: &str) -> bool {
-    Path::new(path)
-        .file_name()
-        .is_some_and(sumafile_transfer::paths::is_recovery_name)
+    sumafile_transfer::paths::is_recovery_path(Path::new(path))
 }
 
 // Every retirement is a no-replace rename on the object's own volume.

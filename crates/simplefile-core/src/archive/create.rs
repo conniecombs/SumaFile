@@ -48,6 +48,7 @@ pub fn create_archive_with_options(
     match normalized_format.as_str() {
         "zip" | "tar" | "tar.gz" | "tgz" => {
             let plan = PackPlan::collect(&paths, ctx)?;
+            plan.check_local_inputs(ctx)?;
             let extension = match normalized_format.as_str() {
                 "zip" => ".zip",
                 "tar" => ".tar",
@@ -116,6 +117,9 @@ fn create_engine_archive_via_temp(
     sources: &[PathBuf],
     ctx: &EngineContext<'_>,
 ) -> Result<(), String> {
+    for source in sources {
+        crate::file_ops::recovery::check_tree(source, || ctx.check_cancelled())?;
+    }
     let temp = super::path::unique_engine_temp_path(archive, extension)?;
     let result = engine.create(&temp, sources, ctx).and_then(|()| {
         ctx.check_cancelled()?;
@@ -177,6 +181,7 @@ fn create_built_in_via_temp(
 
 fn validate_archive_create_request(paths: &[String], archive_path: &str) -> Result<(), String> {
     let archive_path = Path::new(archive_path);
+    crate::file_ops::recovery::require_ordinary(archive_path)?;
     if archive_path.exists() {
         return Err(format!(
             "Archive already exists: {}",

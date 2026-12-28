@@ -394,11 +394,10 @@ internal sealed partial class PilotDesktopController(string root, string profile
     private bool CanChangeHistory(Guid id, LocalCopyReceipt receipt, LocalCopyHistory history, bool move, bool replace,
         CancellationToken ct)
     {
-        if (history.Version >= 64 || history.Revision is null
-            || !LocalCopyPilot.HasProjectedCopy(profile, id, receipt, ct))
-            return false;
+        if (history.Version >= 64 || history.Revision is null) return false;
         try
         {
+            if (!LocalCopyPilot.HasProjectedCopy(profile, id, receipt, ct)) return false;
             if (receipt.Reason == "verifiedMove")
                 return LocalCopyPilot.CanChangeVerifiedMove(profile, id, receipt, history, ct);
             var guarded = move || replace || LocalCopyScope.RequiresParents(profile, receipt);

@@ -114,6 +114,16 @@ pub(super) struct PackPlan {
 }
 
 impl PackPlan {
+    /// Public creation validates the collected names without relisting the
+    /// tree. Private archive rebuilds must preserve their exact member names.
+    pub(super) fn check_local_inputs(&self, ctx: &EngineContext<'_>) -> Result<(), String> {
+        for source in &self.sources {
+            ctx.check_cancelled()?;
+            crate::file_ops::recovery::require_ordinary(&source.path)?;
+        }
+        Ok(())
+    }
+
     pub(super) fn collect(paths: &[String], ctx: &EngineContext<'_>) -> Result<Self, String> {
         let mut plan = Self::default();
         for path in paths {

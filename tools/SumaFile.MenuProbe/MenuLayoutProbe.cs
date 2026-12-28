@@ -138,12 +138,15 @@ internal static class MenuLayoutProbe
         var opened = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var closed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var shown = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var hidden = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         void MenuOpened(object? sender, object args) => opened.TrySetResult();
         void MenuClosed(object? sender, object args) => closed.TrySetResult();
         void OptionsShown(object? sender, object args) => shown.TrySetResult();
+        void OptionsClosed(object? sender, object args) => hidden.TrySetResult();
         menu.Opened += MenuOpened;
         menu.Closed += MenuClosed;
         options.Flyout.Opened += OptionsShown;
+        options.Flyout.Closed += OptionsClosed;
         try
         {
             menu.ShowAt(owner);
@@ -159,13 +162,19 @@ internal static class MenuLayoutProbe
                 throw new InvalidOperationException("View options did not replace the open menu.");
             CheckClosed(menu);
             if (item.Tag is not null) throw new InvalidOperationException("Retired menu peer retained its target.");
+
+            // Hide returns before the popup finishes closing. Opening another
+            // heading during that transition can dismiss the new menu as well.
+            options.Flyout.Hide();
+            await hidden.Task.WaitAsync(TimeSpan.FromSeconds(5));
         }
         finally
         {
             menu.Opened -= MenuOpened;
             menu.Closed -= MenuClosed;
             options.Flyout.Opened -= OptionsShown;
-            options.Flyout.Hide();
+            options.Flyout.Closed -= OptionsClosed;
+            if (options.Flyout.IsOpen) options.Flyout.Hide();
             menu.Hide();
         }
     }

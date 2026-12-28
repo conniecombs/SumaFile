@@ -101,8 +101,7 @@ public class BackendSessionTests
         var home = await session.GetHomeDirAsync();
         Assert.False(string.IsNullOrWhiteSpace(home));
 
-        var drives = await session.ListDrivesAsync();
-        Assert.NotEmpty(drives);
+        Assert.NotEmpty(await session.ListDrivesLightAsync());
 
         var chunks = new List<DirectoryListingChunk>();
         var listing = await session.ListDirectoryAsync(Path.GetTempPath(), chunks.Add);
@@ -116,6 +115,22 @@ public class BackendSessionTests
         Assert.True(hostOwned.IsHostOwned);
         Assert.Equal(Protocol.ErrHostOwned, hostOwned.Code);
         Assert.StartsWith(Protocol.PrefixHostOwned, hostOwned.Message, StringComparison.Ordinal);
+    }
+
+    // A full refresh can contact every mapped share. Allow offline runs to
+    // skip only that probe while retaining the rest of the service checks.
+    [Fact]
+    [Trait("Category", "FullDriveProbe")]
+    public async Task FullDriveRefresh_ListsDrivesAgainstBuiltService()
+    {
+        if (ServiceLocator.FindServiceExecutable() is null)
+        {
+            return;
+        }
+
+        await using var session = new BackendSession();
+        await session.StartAsync();
+        Assert.NotEmpty(await session.ListDrivesAsync());
     }
 
     [Fact]

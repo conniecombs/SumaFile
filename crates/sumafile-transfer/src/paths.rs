@@ -9,9 +9,31 @@ use std::path::{Path, PathBuf};
 /// aliases. Match TransferArtifacts.IsRecoveryName without decoding an entire
 /// listing or assuming that every OS name is valid UTF-8.
 pub fn is_recovery_name(name: &OsStr) -> bool {
+    recovery_bytes(name.as_encoded_bytes())
+}
+
+/// A user-supplied path can name the same file through a Win32 suffix or
+/// alternate data stream. Directory listings already supply the actual name.
+pub fn is_recovery_path(path: &Path) -> bool {
+    let Some(name) = path.file_name() else {
+        return false;
+    };
+    let bytes = name.as_encoded_bytes();
+    #[cfg(windows)]
+    let bytes = {
+        // Do not require a stream name to be valid UTF-8 to check the base.
+        let mut base = bytes.split(|&b| b == b':').next().unwrap_or_default();
+        while let [rest @ .., b'.' | b' '] = base {
+            base = rest;
+        }
+        base
+    };
+    recovery_bytes(bytes)
+}
+
+fn recovery_bytes(name: &[u8]) -> bool {
     const PREFIX: &[u8] = b".sumafile-";
     const END: usize = PREFIX.len() + 32;
-    let name = name.as_encoded_bytes();
     if name.len() <= END || !name[..PREFIX.len()].eq_ignore_ascii_case(PREFIX) {
         return false;
     }

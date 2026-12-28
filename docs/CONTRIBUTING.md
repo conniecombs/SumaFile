@@ -114,6 +114,12 @@ The five .NET checks that read the pinned plugin checkout carry the
 template consent run independently against the host and staged fixtures.
 The normal WinUI check runs both groups.
 
+A full drive refresh can contact mapped shares. To run the service checks
+without that probe, add `--filter "Category!=FullDriveProbe"` to the
+`dotnet test` command. The remaining session tests exercise the lightweight
+drive list, directory streaming and host-owned commands. Include the full
+drive refresh when qualifying mapped drives.
+
 ### Live Windows Search
 
 The [four integration tests](../src-winui/SimpleFile.Tests/LiveWindowsSearchTests.cs)

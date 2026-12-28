@@ -47,6 +47,32 @@ test('Debug staging keeps solution and direct project builds distinct', { skip: 
   assert.match(testRunner, /Get-DebugDesktopDirectory -SolutionDirectory \$solution/u);
 });
 
+test('the background fixture checks space before staging, including the simultaneous desktop copies', { skip: missing }, () => {
+  const script = readText(path.join(root, 'scripts', 'test-background-transfers.ps1'));
+  assert.match(script, /Assert-BackgroundTestSpace -AvailableBytes \$workDrive\.AvailableFreeSpace -DesktopSmoke:\$DesktopSmoke[\s\S]*?^\$base = \(New-Item/mu);
+  const run = pwsh(['-Command', String.raw`
+    $ErrorActionPreference = 'Stop'
+    . ./scripts/lib/background-evidence.ps1
+    $rejected = 0
+    foreach ($desktop in $false,$true) {
+      $minimum = if ($desktop) { 7GB } else { 4GB }
+      Assert-BackgroundTestSpace -AvailableBytes $minimum -DesktopSmoke:$desktop
+      foreach ($free in 0,($minimum - 1)) {
+        try { Assert-BackgroundTestSpace -AvailableBytes $free -DesktopSmoke:$desktop }
+        catch {
+          if ($_.Exception.Message -notlike 'Background transfer tests need *-WorkRoot*') { throw }
+          $rejected++
+          continue
+        }
+        throw "Accepted insufficient free space ($free)"
+      }
+    }
+    Write-Output $rejected
+  `]);
+  assert.equal(run.status, 0, run.stderr);
+  assert.equal(run.stdout.trim(), '4');
+});
+
 test('Release packaging uses only the selected publish output', () => {
   const release = readText(path.join(root, 'scripts', 'build-winui-release.ps1'));
   assert.match(release, /"publish", \$appProject,[\s\S]*?"--output", \$publishDir,/u);
@@ -160,7 +186,7 @@ const pilotTrx = `
 
 // Pin the expected counts once for both the TRX reader and the saved report.
 const expectedPilotScenarios = {
-  DesktopSmoke: 21, Journey: 42, Settings: 29, Replay: 23, Preservation: 24, CrashRecovery: 55,
+  DesktopSmoke: 21, Journey: 42, Settings: 29, Replay: 48, Preservation: 43, CrashRecovery: 55,
   Publication: 38,
 };
 
@@ -193,6 +219,8 @@ test('pilot evidence requires distinct passing rows for every requested suite', 
       'ManagedTransactionMoveDefersAfterSupervisedLossWithoutRetryingAcceptance'
       'ManagedTransactionPreservationRequiresCandidateAndRollbackReaders'
       'ManagedTransactionPreservationDefersWithUnclassifiedStage'
+      'ManagedTransactionSnapshotDefersInconsistentHistory'
+      'ManagedTransactionSnapshotChecksPartialReplay'
       'ManagedTransactionStagedInterruptionRefusesChangedEvidence'
       'CatalogInitializationRestartsWithoutLosingTheProposal'
       'EngineHandoffRecoversAFrozenQueueAfterTheFirstOwnerExits'
@@ -214,6 +242,11 @@ test('pilot evidence requires distinct passing rows for every requested suite', 
       'LocalPublicationChecksRetiredSourceAtReceiptCommit'
       'SharedRefreshProjectsOnlyTheReceiptsAtItsOriginalWatermark'
       'SharedReplaySurvivesLostAckReplyWithoutDuplicatingHistory'
+      'CopyRetentionPreservesPinnedReplayAndHistoryAcrossRestarts'
+      'CopyRetentionWaitsForANewOwnerAfterExplicitThaw'
+      'CopyRetentionReplaysFailureEvenWhenDestinationBecomesFree'
+      'CopyRetentionPreservesUnresolvedOrUnprojectedReceipts'
+      'CopyRetentionRequiresUnambiguousProjection'
       'SharedProjectionBindsColumnsByNameBeforeAcknowledging'
       'SharedProjectionDoesNotAcknowledgeAlteredHistory'
       'AcknowledgementRefusesAnInconsistentWriter'
@@ -221,6 +254,7 @@ test('pilot evidence requires distinct passing rows for every requested suite', 
       'SharedProjectionRechecksTheTicketAfterReadingAPage'
       'SharedProjectionRefusesAnAckMissingFromTheTicket'
       'SharedProjectionChecksBothRevisionsOnAnAckOnlyPage'
+      'SharedProjectionRechecksSettledHistory'
       'SharedProjectionBindsReplayColumnsByName'
       'ManagedTransactionDeltaChecksSegmentBoundariesAndFallback'
       'ManagedTransactionDeltaLoadPairRequiresBothRevisionsAndOriginalBytes'

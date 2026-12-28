@@ -276,17 +276,7 @@ pub(super) fn require_exact_target(item: &super::TransferItem, _pass: &str) -> R
 }
 
 pub(super) fn require_ordinary_name(path: &Path) -> Result<(), String> {
-    let Some(name) = path.file_name() else {
-        return Ok(());
-    };
-    // Win32 can address the same file through a trailing dot, whitespace
-    // or a named data stream. Directory enumeration already returns its leaf.
-    #[cfg(windows)]
-    let name = name.to_str().map_or(name, |part| {
-        let base = part.split_once(':').map_or(part, |(base, _)| base);
-        std::ffi::OsStr::new(base.trim_end_matches(['.', ' ']))
-    });
-    if sumafile_transfer::paths::is_recovery_name(name) {
+    if sumafile_transfer::paths::is_recovery_path(path) {
         return Err(format!(
             "File name reserved for transfer recovery: {}",
             path.display()

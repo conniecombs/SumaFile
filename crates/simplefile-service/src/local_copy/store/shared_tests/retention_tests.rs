@@ -196,6 +196,32 @@ fn compaction_fences_downgrade_tampering_and_missing_evidence() {
 }
 
 #[test]
+fn compaction_skips_only_the_ambiguous_identity_until_the_projection_is_repaired() {
+    fixture(|profile, shared| {
+        let projected = projection(profile);
+        settle(profile, &shared, &projected, FIRST);
+        proposal(profile, SECOND, "second.bin");
+        settle(profile, &shared, &projected, SECOND);
+        // Older projections may not have a unique operation index.
+        projected
+            .execute(
+                "INSERT INTO copy_history(receipt_id,operation_id) VALUES('other',?1)",
+                [FIRST],
+            )
+            .unwrap();
+        let mut index = shared.history_connection().unwrap();
+        let mut compact = || retention::compact(&mut index, &projected, 0, |_| Ok(())).unwrap();
+        assert_eq!(compact(), 1);
+        assert_eq!(compact(), 0);
+        projected
+            .execute("DELETE FROM copy_history WHERE receipt_id='other'", [])
+            .unwrap();
+        assert_eq!(compact(), 1);
+        assert_eq!(retention::counts(&index, "main").unwrap(), (2, 0));
+    });
+}
+
+#[test]
 fn compaction_protects_recent_receipts_and_refuses_bad_projection_or_sidecars() {
     fixture(|profile, shared| {
         let projection = projection(profile);

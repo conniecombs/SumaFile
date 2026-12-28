@@ -46,7 +46,7 @@ internal sealed class LocalCopyScope : IDisposable
             ContainsLeaf(right, Path.GetFileName(left.AsSpan()));
     }
 
-    internal static bool IsPrivateFile(string path) => TransferArtifacts.IsRecoveryName(Path.GetFileName(path.AsSpan()));
+    internal static bool IsPrivateFile(string path) => TransferArtifacts.IsRecoveryPath(path);
 
     // Companion to scope::retained. Each rename must stay on its volume.
     internal enum Retained { Copy, Replaced, Moved }

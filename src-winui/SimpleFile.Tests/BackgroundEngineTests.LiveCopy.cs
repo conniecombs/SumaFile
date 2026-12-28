@@ -22,12 +22,11 @@ public sealed partial class BackgroundEngineTests
     {
         var root = Environment.GetEnvironmentVariable("SUMAFILE_BACKGROUND_TEST_ROOT")!;
         var input = Directory.CreateDirectory(Path.Combine(root, "choice-input")).FullName;
-        var source = Path.Combine(input, "choice.bin");
-        WriteSample(source, 1024);
-        var original = Fingerprint(source);
+        var sample = TransferTestFile.Generate(input, "choice.bin", 1024 * 1024 * 1024);
+        var source = sample.Source;
         await CheckAsync(WindowProbe.ContinueOnClose);
         await CheckAsync(WindowProbe.PauseOnClose);
-        Assert.Equal(original, Fingerprint(source));
+        sample.RetireSource();
         Checked("desktop active close");
 
         async Task CheckAsync(WindowProbe choice)
@@ -61,12 +60,12 @@ public sealed partial class BackgroundEngineTests
             while ((await observer.Client.GetLocalCopySnapshotAsync(key, ct)).Receipt is null) await Task.Delay(25, ct);
             var receipt = await LocalCopyPilot.GetReceiptAsync(observer.Client, profile, id, ct);
             Assert.Equal("published", receipt.Reason);
-            Assert.Equal(original, Fingerprint(target));
             var result = await LocalCopyPilot.ReadSnapshotAsync(observer.Client, profile, id, ct);
             Assert.Equal(observer.Epoch, result.Epoch);
             Assert.Equal(1, result.ReceiptCount);
             Assert.True(result.Acknowledged);
             Assert.True(await BackgroundRuntime.StopAsync(ct));
+            sample.RetireCopy(target, Assert.IsType<string>(receipt.Revision));
         }
     }
 
@@ -77,10 +76,9 @@ public sealed partial class BackgroundEngineTests
         using var state = new TestProfile(root, "live-copy-profile");
         var input = Directory.CreateDirectory(Path.Combine(root, "live-source")).FullName;
         var output = Directory.CreateDirectory(Path.Combine(root, "live-target")).FullName;
-        var source = Path.Combine(input, "live.bin");
+        var sample = TransferTestFile.Generate(input, "live.bin", 512 * 1024 * 1024);
+        var source = sample.Source;
         var target = Path.Combine(output, Path.GetFileName(source));
-        WriteSample(source, 512);
-        var hash = Fingerprint(source);
         var id = SaveCopy(source, output);
 
         using var mode = WriterModeGate.EnterBackground();
@@ -123,12 +121,12 @@ public sealed partial class BackgroundEngineTests
         using (var db = new LocalDatabase(Path.Combine(profile, "copy-history.db"), ct, readOnly: true))
             Assert.Equal(1, db.Scalar("SELECT count(*) FROM copy_history"));
         Assert.Empty(BackgroundQueue.Available(ct));
-        Assert.Equal(hash, Fingerprint(source));
-        Assert.Equal(hash, Fingerprint(target));
         Assert.True(recovered.CloseMainWindow());
         await recovered.WaitForExitAsync(ct);
         Assert.Equal(0, recovered.ExitCode);
         Assert.True(await BackgroundRuntime.StopAsync(ct));
+        sample.RetireCopy(target, Assert.IsType<string>(snapshot.Receipt!.Revision));
+        sample.RetireSource();
         Checked("desktop live copy");
     }
 

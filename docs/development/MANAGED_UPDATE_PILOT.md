@@ -58,6 +58,18 @@ Explorer launch invalidates prior consent.
 Keep the catalog with its original stage. Do not downgrade the catalog,
 discard retained files or rerun the trial on a partial profile.
 
+During drainage the updater compares each saved receipt with the frozen
+engine history, including any receipts already projected for a version 1
+catalog. A desktop that saved a receipt directly can lack replay tables.
+Once present, saved events must form a contiguous prefix of the same
+history. A cursor may lag the events or belong to an earlier engine
+session. It cannot point past the saved events. A terminal event requires
+its matching receipt even if the desktop has yet to observe the ACK.
+The updater also checks for schema changes that would block the next
+write, including triggers on tickets or the catalog and unexpected
+triggers or views on the history and replay tables. The checkpoint check
+never repairs the profile or sends an acknowledgment.
+
 Enrollment checks the signed trial assembly for each supported reader. The membership
 marker binds the installation and profile directory identities. Version 1
 selections keep copies and skips. Version 2 adds move and Keep both.

@@ -34,6 +34,7 @@ fn lock_seven_z_registry() -> std::sync::MutexGuard<'static, ()> {
 }
 
 mod json_engine;
+mod recovery;
 mod streaming;
 
 fn unique_temp_dir(name: &str) -> PathBuf {

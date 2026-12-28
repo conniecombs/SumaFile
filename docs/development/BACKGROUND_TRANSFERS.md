@@ -92,6 +92,33 @@ pilot cut points, worker hold or test root option.
   move reports an incomplete move if it finds one. Selecting a recovery
   file for an ordinary transfer or targeting it in a retry is refused.
   Only the active, accepted replacement can stage its own ready copy.
+- Create, rename, link, delete and recycle commands protect these names.
+  A batch rename checks every source and destination before moving the
+  first item. Removing, renaming or moving a whole folder by rename now
+  scans the names in that tree first, without following directory links.
+  This costs a directory walk even for a same-volume rename. An unreadable
+  folder or a recovery file stops the operation on that tree. A refused
+  whole-folder rename cannot fall back to moving individual children.
+  Other items selected for removal still have individual outcomes.
+  A recovery refusal never offers permanent deletion as a fallback.
+- Metadata edits and their Undo and Redo actions leave recovery files
+  unchanged. A report, clipboard document or split or joined file cannot
+  take a reserved name, even when that name is vacant. The desktop also
+  checks Windows stream names and trailing dots or spaces on live paths.
+  These checks leave older saved receipts readable.
+- Recycle Bin restore uses the next numbered name for a reserved filename,
+  even if the original path is vacant. Restore and permanent deletion leave
+  a recycled folder and its restore information intact if that folder
+  contains a recovery file. Removing a directory link leaves its target alone.
+- Disk Cleanup and Duplicate Finder omit these files. A saved selection
+  cannot use one as the copy to keep or the copy to remove or hard-link.
+  Creating or adding to an archive refuses local recovery files, including
+  those nested inside a selected folder. Selective export refuses a reserved
+  name or replacement of a folder containing recovery data. Full extraction
+  adds a leading underscore to reserved names and numbers any collisions.
+  The names stored inside the source archive stay unchanged.
+- These checks protect names in the selected folders at the time of the
+  check. Another program can still change the files afterwards.
   Sync also rejects folders that contain or sit inside the profile's
   background transfer workspace or sync databases, including for restores.
   A whole-folder rename can still move the folder and its contents together.
@@ -162,6 +189,12 @@ separate observations. Before settling or acknowledging a job the engine
 checks the claimed proposal, ticket and catalog inside the same SQLite
 write transaction. If they disagree, it leaves the outcome untouched.
 
+While a catalog reader is open, the worker can still record the staging
+file and each exchange step in its own ticket. These transactions check
+both schemas and write only the ticket. The final receipt and catalog
+event commit together after the reader releases its lock. If that commit
+fails, the saved evidence remains available for review.
+
 The desktop compares each terminal receipt with the proposal and saved
 outcome in one ticket snapshot. It checks the exact row in the local
 [history projection](../../src-winui/SimpleFile.Core/LocalCopyProjection.cs)
@@ -194,6 +227,12 @@ for review and cannot authorize another rename.
 If a check fails, inspect both locations. A verified copy may already
 be visible or the original may already be parked. A damaged ticket
 can prevent settlement until its evidence is available again.
+
+Before skipping events already covered by its cursor, the desktop checks
+the saved portion of the first engine page, including every receipt field.
+Missing projection rows can be rebuilt from the engine. A conflicting row
+stops replay. The managed update check compares all saved events against
+the frozen catalog, including those outside that first page.
 
 History navigation reads only IDs from the existing receipt projection,
 in descending order of terminal event sequence. A late acknowledgement
@@ -293,6 +332,11 @@ recovery can identify the original and staged files after an interruption.
 Build the desktop, supervisor, regular service, production engine and tests
 with **npm run build:winui**. Use an unelevated PowerShell session with a
 fresh local NTFS working directory. Close other SumaFile modes first.
+The runner checks for 4 GiB free before staging, or 7 GiB with **-DesktopSmoke**.
+Use a drive with additional room if other builds or tests are running.
+The desktop and load cases remove their large generated samples after
+checking the contents and file revisions. A failed check leaves the
+affected files in the test directory for inspection.
 
 ~~~powershell
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts\test-background-transfers.ps1 -WorkRoot $env:TEMP -DesktopSmoke -InstallationGate

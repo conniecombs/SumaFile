@@ -118,11 +118,7 @@ impl Job {
     ) -> Result<(), String> {
         let phase = phase.label();
         let digest = self.swap_stamp(version, phase, pair);
-        let tx = transaction::ticket(
-            &self.db,
-            TransactionBehavior::Immediate,
-            self.changes.is_some(),
-        )?;
+        let tx = transaction::evidence(&self.db, self.changes.is_some())?;
         let written = tx
             .execute(
                 "INSERT INTO replacement_steps(version,phase,original,replacement,checksum)

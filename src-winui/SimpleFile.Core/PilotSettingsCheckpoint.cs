@@ -17,7 +17,6 @@ internal static class PilotSettingsCheckpoint
     internal static void Verify(string path, CancellationToken ct)
     {
         using var db = LocalDatabase.OpenCheckpoint(path, ct);
-        db.Execute("PRAGMA trusted_schema=OFF; PRAGMA query_only=ON;");
         if (db.Scalar("SELECT count(*) FROM sqlite_master WHERE type='table' AND name='settings' AND rootpage>0") != 1)
             throw new InvalidDataException("Unrecognized settings database.");
         if (Value(db, KeyboardShortcutMap.SettingsKey) is { } bindings)

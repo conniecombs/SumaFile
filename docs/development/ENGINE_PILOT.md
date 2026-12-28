@@ -133,6 +133,12 @@ file revision. The engine keeps the original receipt and records each
 action separately. It allows up to 32 pairs per copy. Refresh after a
 lost reply or an action in another window.
 
+The desktop checks the current ticket's acknowledgment and the exact
+projected receipt before offering or applying Undo or Redo. An earlier
+monitor response cannot overrule a changed ticket. Even when the saved
+cursor is current, replay checks the history tables for unexpected views
+or triggers before trusting the cursor.
+
 Before Undo or Redo for Copy, Keep both or Replace, the service reads
 the entire source and the published or parked copy through held handles.
 If the bytes differ, even with unchanged file identities and times, it
@@ -356,8 +362,11 @@ on open with admission active, or when reopening drained admission. It
 keeps the 256 newest acknowledgements in full. Compaction requires a
 settled result, its ACK and an exact match in the durable projection.
 Pending cases, operations with prior history actions and unconfirmed
-results stay in full. The owner skips a projection with outstanding
-SQLite sidecars. Each batch processes at most 64 entries.
+results stay in full. Exactly one row must match by receipt or operation
+ID, and all its fields must agree, including path capitalization. The
+owner skips a projection with outstanding SQLite sidecars, a view in
+place of a history or replay table, or a trigger on those tables. It
+leaves that database untouched. Each batch processes at most 64 entries.
 
 The first batch upgrades index version 1 to 3, or 2 to 4, in the same
 transaction. A compact record retains the original ID, intent digest,
@@ -482,6 +491,36 @@ All 56 menu opening p95 values stayed below 100 ms. The highest was
 and +0.06 ms. Dispatcher p95 increased in six of seven 100,000-entry
 copy pairs, with a median paired increase of 1.10 ms. Check this again
 on other displays and with active plugins.
+
+#### Active Git extension on 28 December 2026 UTC
+
+Seven alternating pairs compared `e78195c` with checkout `dd263acd919c`
+at 100% scale on one machine. Both x64 Release builds used the same
+listing service and a separate copy of the baseline probe. This local
+experiment started only the Git backend, from a verified copy of the
+installed plugin. The standard pilot still loads manifests only.
+Each run checked the active backend on 28 menu and 28 palette visits,
+then disabled Git and checked that its command disappeared.
+
+Each cell shows the baseline and candidate medians of per-run p95
+times in milliseconds.
+
+| Entries | Copy running | Menu open | Palette open | Dispatcher |
+| ---: | --- | ---: | ---: | ---: |
+| 10,000 | No | 32.32 → 31.67 | 14.38 → 13.60 | 12.46 → 10.69 |
+| 10,000 | Yes | 36.81 → 39.65 | 9.60 → 9.39 | 10.22 → 11.08 |
+| 100,000 | No | 29.39 → 29.27 | 6.92 → 6.92 | 9.41 → 9.87 |
+| 100,000 | Yes | 36.06 → 36.15 | 9.60 → 10.01 | 10.15 → 9.50 |
+
+The highest menu opening p95 was 40.54 ms. During copying, the median
+paired increases were 2.29 ms and 0.25 ms for the smaller and larger
+folders. Repeat on other displays and with other active providers.
+
+Two earlier baseline attempts failed before loading Git. The next menu
+opened while View options was still closing. Both measured builds waited
+for the WinUI `Closed` event, which arrived 132–215 ms after requesting
+closure. The 14 measured runs exclude those attempts and the unpaired
+candidate check.
 
 ## Ownership and recovery
 

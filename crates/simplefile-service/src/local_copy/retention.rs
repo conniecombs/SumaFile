@@ -165,14 +165,38 @@ pub(super) fn validate(db: &Connection, schema: &str) -> Result<(), String> {
     Ok(())
 }
 
-fn projected(db: &Connection, r: &LocalCopyReceipt) -> Result<bool, String> {
-    db.query_one(
-        "SELECT EXISTS(SELECT 1 FROM copy_history WHERE receipt_id=?1 AND operation_id=?2
-         AND attempt_id=?3 AND intent_digest=?4 AND status=?5 AND source=?6 AND destination=?7
-         AND revision IS ?8 AND source_revision=?9 AND sequence=2 AND reason=?10 AND undo_eligible=?11)",
-        params![r.receipt_id,r.operation_id,r.attempt_id,r.intent_digest,r.status,r.source,r.destination,
-            r.revision,r.source_revision,r.reason,r.undo_eligible], |row|row.get(0)
-    ).map_err(error)
+// Keep this in step with LocalCopyProjection. Even an exact match cannot
+// authorize compaction if another row claims either identity. Older tables
+// can lack one of the unique indexes or use a case-insensitive collation.
+const MATCH_RECEIPT: &str =
+    "SELECT coalesce(receipt_id=?1 COLLATE BINARY AND operation_id=?2 COLLATE BINARY
+            AND attempt_id=?3 COLLATE BINARY AND intent_digest=?4 COLLATE BINARY
+            AND status=?5 COLLATE BINARY AND source=?6 COLLATE BINARY
+            AND destination=?7 COLLATE BINARY AND revision IS ?8 COLLATE BINARY
+            AND source_revision=?9 COLLATE BINARY AND sequence=2
+            AND reason=?10 COLLATE BINARY AND undo_eligible=?11,0)
+        FROM copy_history WHERE receipt_id=?1 OR operation_id=?2 LIMIT 2";
+
+fn projected(query: &mut rusqlite::Statement<'_>, r: &LocalCopyReceipt) -> Result<bool, String> {
+    let mut rows = query
+        .query(params![
+            r.receipt_id,
+            r.operation_id,
+            r.attempt_id,
+            r.intent_digest,
+            r.status,
+            r.source,
+            r.destination,
+            r.revision,
+            r.source_revision,
+            r.reason,
+            r.undo_eligible
+        ])
+        .map_err(error)?;
+    let Some(row) = rows.next().map_err(error)? else {
+        return Ok(false);
+    };
+    Ok(row.get::<_, bool>(0).map_err(error)? && rows.next().map_err(error)?.is_none())
 }
 
 // Only run with exclusive profile ownership after all tickets and ledgers
@@ -214,16 +238,6 @@ pub(super) fn on_open(db: &mut Connection, profile: &Path, jobs: i64) -> Result<
     projection
         .execute_batch("PRAGMA trusted_schema=OFF; PRAGMA query_only=ON;")
         .map_err(error)?;
-    let tables: bool = projection
-        .query_one(
-            "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name='copy_history')",
-            [],
-            |r| r.get(0),
-        )
-        .map_err(error)?;
-    if !tables {
-        return Ok(());
-    }
     let projection = projection.transaction().map_err(error)?;
     compact(
         db,
@@ -240,6 +254,22 @@ pub(super) fn compact(
     keep: i64,
     checkpoint: impl Fn(&str) -> Result<(), String>,
 ) -> Result<i64, String> {
+    // A missing or incompatible desktop checkpoint leaves full receipts
+    // available. Check its schema in the same read snapshot as its rows.
+    let compatible: bool = projection
+        .query_one(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_schema
+                       WHERE type='table' AND name='copy_history' AND rootpage>0)
+                AND NOT EXISTS(SELECT 1 FROM sqlite_schema WHERE type IN ('trigger','view')
+                       AND tbl_name COLLATE NOCASE IN ('copy_history','copy_replay_events','copy_replay_cursor'))",
+            [],
+            |r| r.get(0),
+        )
+        .map_err(error)?;
+    if !compatible {
+        return Ok(0);
+    }
+    let mut lookup = projection.prepare(MATCH_RECEIPT).map_err(error)?;
     let mut changed = 0;
     let mut after = 0;
     loop {
@@ -274,7 +304,7 @@ pub(super) fn compact(
                 let stamp: String = row.get(4).map_err(error)?;
                 let change = decode(seq, &id, &digest, &body, &stamp)?;
                 let receipt = change.receipt.as_ref().ok_or("Missing copy receipt")?;
-                if projected(projection, receipt)? {
+                if projected(&mut lookup, receipt)? {
                     let compact = pack(receipt)?;
                     if change != decode(seq, &id, &digest, &compact, &stamp)? {
                         return Err("Compaction changed a copy receipt".into());

@@ -96,6 +96,8 @@ function Get-PilotScenarioRequirements($Modes) {
             ManagedTransactionRetentionRefusesDriftAndUnsettledOwners = 5
         }
         Preservation = @{
+            ManagedTransactionSnapshotDefersInconsistentHistory = 6
+            ManagedTransactionSnapshotChecksPartialReplay = 13
             ManagedTransactionCarriesAnAcknowledgedStagedInterruptionWithoutGrantingUndo = 2
             ManagedTransactionStagedInterruptionRefusesChangedEvidence = 9
             ManagedTransactionMoveDefersAfterSupervisedLossWithoutRetryingAcceptance = 2
@@ -133,6 +135,11 @@ function Get-PilotScenarioRequirements($Modes) {
             LocalPublicationChecksRetiredSourceAtReceiptCommit = 3
         }
         $required.Replay = @{
+            CopyRetentionPreservesPinnedReplayAndHistoryAcrossRestarts = 2
+            CopyRetentionWaitsForANewOwnerAfterExplicitThaw = 2
+            CopyRetentionReplaysFailureEvenWhenDestinationBecomesFree = 2
+            CopyRetentionPreservesUnresolvedOrUnprojectedReceipts = 4
+            CopyRetentionRequiresUnambiguousProjection = 6
             SharedRefreshProjectsOnlyTheReceiptsAtItsOriginalWatermark = 2
             SharedReplaySurvivesLostAckReplyWithoutDuplicatingHistory = 2
             SharedProjectionBindsColumnsByNameBeforeAcknowledging = 2
@@ -142,6 +149,7 @@ function Get-PilotScenarioRequirements($Modes) {
             SharedProjectionRechecksTheTicketAfterReadingAPage = 2
             SharedProjectionRefusesAnAckMissingFromTheTicket = 2
             SharedProjectionChecksBothRevisionsOnAnAckOnlyPage = 2
+            SharedProjectionRechecksSettledHistory = 9
             SharedProjectionBindsReplayColumnsByName = 2
         }
     }

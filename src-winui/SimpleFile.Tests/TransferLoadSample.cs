@@ -1,5 +1,4 @@
 using System.Diagnostics;
-using System.Security.Cryptography;
 using SimpleFile.Core;
 using SimpleFile.Ipc;
 using Xunit;
@@ -14,38 +13,7 @@ internal sealed record TransferLoadSample(int Round, string Route, string Operat
     double PrepareMs, double PublishMs, double FinishMs, double WorkerCpuMs,
     long WorkingSetBytes, int HandlesBefore, int HandlesAfter, uint UnreadBytes)
 {
-    internal sealed record Input(string Path, long Bytes, string Revision, string Sha256);
-
-    internal static Input Generate(string directory, string name, int bytes)
-    {
-        var source = Path.Combine(directory, name);
-        var random = new Random(4031);
-        var block = new byte[Math.Min(bytes, 1024 * 1024)];
-        using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
-        using (var file = File.Open(source, FileMode.CreateNew, FileAccess.Write, FileShare.None))
-        {
-            for (var offset = 0; offset < bytes; offset += block.Length)
-            {
-                random.NextBytes(block);
-                var count = Math.Min(block.Length, bytes - offset);
-                file.Write(block, 0, count);
-                hash.AppendData(block, 0, count);
-            }
-            file.Flush(true);
-        }
-        return new(source, bytes, FileRevision.Read(source), Convert.ToHexString(hash.GetHashAndReset()));
-    }
-
-    private static string Verify(string path, Input expected)
-    {
-        using var file = FileRevision.OpenOrdinaryFile(path);
-        Assert.True(FileRevision.IsPlainInventoryFile(file.SafeFileHandle));
-        Assert.Equal(expected.Bytes, file.Length);
-        Assert.Equal(expected.Sha256, Convert.ToHexString(SHA256.HashData(file)));
-        return FileRevision.ViewerVersion(file);
-    }
-
-    internal static async Task<TransferLoadSample> MeasureAsync(int round, string output, Input input, Process worker,
+    internal static async Task<TransferLoadSample> MeasureAsync(int round, string output, TransferTestFile input, Process worker,
         ISimpleFileIpc? ordinary, PilotSession? session, StalledCopyReader? stalled, CancellationToken ct,
         TransferPolicy? ordinaryPolicy = null)
     {
@@ -53,7 +21,7 @@ internal sealed record TransferLoadSample(int Round, string Route, string Operat
         var route = session is null
             ? ordinaryPolicy!.VerifiesContents ? "verified" : "ordinary"
             : stalled is null ? "background" : "stalled";
-        var source = input.Path;
+        var source = input.Source;
         var target = Path.Combine(output, Path.GetFileName(source));
         Assert.True(LocalCopyScope.Vacant(target));
         FileRevision.Require(source, input.Revision);
@@ -68,12 +36,14 @@ internal sealed record TransferLoadSample(int Round, string Route, string Operat
         var key = id.ToString("N");
         var prepared = timer.Elapsed;
         TimeSpan published;
+        string? revision;
         if (session is not null)
         {
             var receipt = await session.Client.SubmitLocalCopyAsync(key, source, target, ct);
             published = timer.Elapsed;
             Assert.Equal("completed", receipt.Status);
             Assert.Equal("published", receipt.Reason);
+            revision = receipt.Revision;
             Assert.Equal(receipt, await LocalCopyPilot.GetReceiptAsync(session.Client, profile, id, ct));
         }
         else
@@ -83,6 +53,7 @@ internal sealed record TransferLoadSample(int Round, string Route, string Operat
             var result = Assert.Single(results);
             Assert.Equal(target, result.Destination);
             Assert.Equal(source, result.Source);
+            revision = result.Revision;
             job!.Forget();
         }
         timer.Stop();
@@ -99,12 +70,7 @@ internal sealed record TransferLoadSample(int Round, string Route, string Operat
             Assert.Equal(1, snapshot.ReceiptCount);
             Assert.True(snapshot.Acknowledged);
         }
-        Assert.Equal(input.Revision, Verify(source, input));
-        var revision = Verify(target, input);
-        Assert.NotEqual(input.Revision, revision);
-        // Retire only the generated output with the exact bytes and revision
-        // just inspected. No scan or recursive deletion of the working tree.
-        FileRevision.DeleteConfirmed(target, revision);
+        input.RetireCopy(target, Assert.IsType<string>(revision));
         return sample;
     }
 }

@@ -16,8 +16,8 @@ public sealed partial class BackgroundEngineTests
         var input = Directory.CreateDirectory(Path.Combine(root, "load-source", "nested")).FullName;
         var files = new[]
         {
-            TransferLoadSample.Generate(input, "small.bin", 4096),
-            TransferLoadSample.Generate(input, "large.bin", (measure ? 64 : 4) * 1024 * 1024),
+            TransferTestFile.Generate(input, "small.bin", 4096),
+            TransferTestFile.Generate(input, "large.bin", (measure ? 64 : 4) * 1024 * 1024),
         };
         using var limit = new CancellationTokenSource(TimeSpan.FromMinutes(measure ? 8 : 1));
         using var containment = JobObject.CreateKillOnCloseOnly();
@@ -27,12 +27,13 @@ public sealed partial class BackgroundEngineTests
         {
             using var state = new TestProfile(root, $"load-profile-{round}");
             var output = Directory.CreateDirectory(Path.Combine(root, $"load-target-{round}", "nested")).FullName;
-            var seed = TransferLoadSample.Generate(input, $"seed-{round}.bin", 8192);
+            var seed = TransferTestFile.Generate(input, $"seed-{round}.bin", 8192);
             // Alternate the order within each pair. No participant can
             // start until the other route has released the writer gate.
             if (measure && round % 2 == 1) await OrdinaryAsync();
             await BackgroundAsync();
             if (measure && round % 2 == 0) await OrdinaryAsync();
+            seed.RetireSource();
 
             async Task OrdinaryAsync()
             {
@@ -91,6 +92,7 @@ public sealed partial class BackgroundEngineTests
                 Assert.True(await BackgroundRuntime.StopAsync(ct));
             }
         }
+        foreach (var file in files) file.RetireSource();
         if (!measure) return;
         var app = BackgroundTransfers.Install;
         using var evidence = File.Open(Path.Combine(root, "results", "transfer-load.json"), FileMode.CreateNew);

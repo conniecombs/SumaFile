@@ -132,6 +132,26 @@ fn only_the_accepted_replacement_can_plan_its_exact_ready_copy() {
 }
 
 #[test]
+fn catalog_reader_allows_replacement_evidence_to_commit() {
+    use crate::local_copy::store::{Swap, SwapPhase, WriteIntent};
+
+    fixture(|profile, shared| {
+        let pair = Case::reviewed(profile, false, true);
+        let mut job = attached(profile, &shared, FIRST);
+        job.accept_intent(&pair.source_revision, None).unwrap();
+        job.record_test_stage();
+        let swap = Swap {
+            original: revision(&pair.existing),
+            replacement: pair.source_revision,
+        };
+        let _reader = catalog_reader(&shared, &job);
+        job.record_swap(0, SwapPhase::Prepared, &swap).unwrap();
+        job.require_swap(WriteIntent::Transfer, SwapPhase::Prepared, &swap)
+            .unwrap();
+    });
+}
+
+#[test]
 fn interrupted_replacement_recovers_the_journal_without_repeating_a_rename() {
     fixture(|profile, shared| {
         let pair = Case::reviewed(profile, false, true);

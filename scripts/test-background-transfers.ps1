@@ -30,7 +30,9 @@ foreach ($path in $Desktop,$Tests,$WorkRoot) {
         throw "Use absolute paths on fixed local drives. Check '$path'."
     }
 }
-if ([IO.DriveInfo]::new($WorkRoot.Substring(0,3)).DriveFormat -ne 'NTFS') { throw 'Choose a fixed NTFS test folder.' }
+$workDrive = [IO.DriveInfo]::new($WorkRoot.Substring(0,3))
+if ($workDrive.DriveFormat -ne 'NTFS') { throw 'Choose a fixed NTFS test folder.' }
+Assert-BackgroundTestSpace -AvailableBytes $workDrive.AvailableFreeSpace -DesktopSmoke:$DesktopSmoke
 $runtime = @(Get-TransferRuntimeFiles)
 foreach ($name in $runtime) {
     if (!(Test-Path -LiteralPath "$Desktop\$name" -PathType Leaf)) { throw "Missing desktop component $name." }

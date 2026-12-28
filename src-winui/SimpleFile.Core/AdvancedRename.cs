@@ -593,7 +593,7 @@ public static partial class AdvancedRename
             && !Regex.IsMatch(trimmed, "[<>:\"/\\\\|?*\u0000-\u001F]")
             && trimmed is not "." and not ".."
             && !Regex.IsMatch(name, "[ .]$")
-            && !IsReservedWindowsDeviceName(baseName);
+            && !IsReservedWindowsDeviceName(baseName) && !TransferArtifacts.IsRecoveryName(name);
     }
 
     public static string ExtensionForPath(string path)
