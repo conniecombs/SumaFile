@@ -68,13 +68,12 @@ internal sealed partial class PilotInstallation
         CheckWorkerOwner(state, build);
         VerifyWorker(state, build, ticket);
         if (state.Worker is not null) throw new InvalidDataException("Worker refresh is not a forward upgrade.");
-        using var writer = FileRevision.AcquirePilotTransitionLock(_root, "selection.lock");
+        using var writer = new SelectionWriter(this);
         using var gate = FileRevision.OpenOrdinaryFile(Path.Combine(_root, Gate));
         using var portable = PilotPortable.Validate(_root, state);
         using var active = state.Selected.Verify(_root, state.Publisher, state.Selected.Sequence - 1);
         active.RequireReaders(state.Version);
-        var stamp = FileRevision.Read(Path.Combine(_root, Journal));
-        if (state.Phase != PilotPhase.Stable || Fingerprint(Read()) != Fingerprint(state))
+        if (state.Phase != PilotPhase.Stable || Fingerprint(writer.Read()) != Fingerprint(state))
             throw new InvalidDataException("The installation changed before worker refresh.");
         RequireMaintenanceMarkers(state);
         using var current = FileRevision.OpenOrdinaryFile(Path.Combine(build.Root, PilotDeltaWorker.Executable));
@@ -85,13 +84,13 @@ internal sealed partial class PilotInstallation
         ct.ThrowIfCancellationRequested();
         active.Revalidate();
         RequireMaintenanceMarkers(state);
-        RequireMaintenanceRecord(state, stamp);
+        RequireMaintenanceRecord(state, writer.Stamp);
         VerifyWorker(state, build, ticket);
         // Commit exactly once, with the same protected, handle-published record
         // used for app selection. A refresh grants no new deletion authority.
         var next = state with { Worker = ticket, Revision = checked(state.Revision + 1), Retention = null };
         ct.ThrowIfCancellationRequested();
-        Save(next);
+        writer.Save(next);
         using var confirmed = ConfirmMaintenanceRecord(next);
         afterPublish?.Invoke();
     }

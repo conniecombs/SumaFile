@@ -629,6 +629,7 @@ enum ItemPlan {
 /// cannot be used fails the whole retry.
 fn plans_for_items(
     items: &[TransferItem],
+    pass: &str,
     destination: &str,
     volumes: &mut VolumeKindCache,
     cancel: &Arc<AtomicBool>,
@@ -650,15 +651,20 @@ fn plans_for_items(
         let dest_network = Path::new(item.destination.trim())
             .parent()
             .is_some_and(|parent| volumes.is_network(parent));
-        match plan_item(
-            item,
-            dest_network,
-            volumes,
-            &mut scanned_dirs,
-            &reserved,
-            cancel,
-            task,
-        ) {
+        let planned_item = plan::require_exact_target(item, pass)
+            .map_err(Failure::from)
+            .and_then(|()| {
+                plan_item(
+                    item,
+                    dest_network,
+                    volumes,
+                    &mut scanned_dirs,
+                    &reserved,
+                    cancel,
+                    task,
+                )
+            });
+        match planned_item {
             Err(failure) if failure.is_cancelled() => return Err(CANCELLED_MESSAGE.into()),
             Ok(ItemPlan::Transfer(plan)) => {
                 reserved.insert(simplefile_core::path_conflict::path_collision_key(
@@ -1100,24 +1106,31 @@ fn transfer_with_policy_blocking(
             }
             plans
         }),
-        Request::Items(items) => plans_for_items(items, &destination, &mut volumes, &cancel, &task)
-            .map(|planned| {
-                for (source, final_dest, failure) in &planned.failed {
-                    failed.push(TransferFailure::new(source, final_dest, failure));
-                }
-                for skip in planned.skipped {
-                    planned_skipped_bytes = planned_skipped_bytes.saturating_add(skip.byte_size);
-                    planned_skipped_files = planned_skipped_files.saturating_add(skip.file_count);
-                    skipped.push(TransferResult {
-                        revision: None,
-                        streams_omitted: false,
-                        source: skip.source.to_string_lossy().into(),
-                        destination: skip.destination.to_string_lossy().into(),
-                        changes: None,
-                    });
-                }
-                planned.plans
-            }),
+        Request::Items(items) => plans_for_items(
+            items,
+            &operation_id,
+            &destination,
+            &mut volumes,
+            &cancel,
+            &task,
+        )
+        .map(|planned| {
+            for (source, final_dest, failure) in &planned.failed {
+                failed.push(TransferFailure::new(source, final_dest, failure));
+            }
+            for skip in planned.skipped {
+                planned_skipped_bytes = planned_skipped_bytes.saturating_add(skip.byte_size);
+                planned_skipped_files = planned_skipped_files.saturating_add(skip.file_count);
+                skipped.push(TransferResult {
+                    revision: None,
+                    streams_omitted: false,
+                    source: skip.source.to_string_lossy().into(),
+                    destination: skip.destination.to_string_lossy().into(),
+                    changes: None,
+                });
+            }
+            planned.plans
+        }),
     };
     if cancel.load(Ordering::Relaxed) {
         return Err(cancelled_before_start());

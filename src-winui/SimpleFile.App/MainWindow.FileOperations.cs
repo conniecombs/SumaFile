@@ -85,7 +85,7 @@ public sealed partial class MainWindow
 
     private async Task PromptAndRename()
     {
-        // Details view renames in place; other views (or no editable row) use the dialog.
+        // Use the dialog when there is no single editable row.
         if (TryBeginInlineRename())
         {
             return;

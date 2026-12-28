@@ -50,7 +50,9 @@ $env:DOTNET_CLI_HOME = Join-Path $WorkRoot 'dotnet'
 $env:DOTNET_CLI_TELEMETRY_OPTOUT = '1'
 $env:NUGET_SCRATCH = Join-Path $WorkRoot 'nuget-scratch'
 $env:NUGET_HTTP_CACHE_PATH = Join-Path $WorkRoot 'nuget-http'
-$env:CARGO_TARGET_DIR = Join-Path $WorkRoot 'target'
+$buildRoot = Get-PilotBuildRoot $WorkRoot $PWD.ProviderPath
+$env:CARGO_TARGET_DIR = Join-Path $buildRoot 'target'
+$env:CARGO_BUILD_BUILD_DIR = $null
 $env:CARGO_NET_OFFLINE = 'true'
 $env:MSBuildEnableWorkloadResolver = 'false'
 $env:SUMAFILE_SMB_SHARE = $null
@@ -104,7 +106,7 @@ if ($LASTEXITCODE) { exit $LASTEXITCODE }
 # and from the binaries of any other running test generation.
 $common = @("-p:RestoreSources=$OfflinePackages", "-p:RestoreFallbackFolders=$OfflinePackages",
     '-p:NuGetAudit=false', '-p:UseSharedCompilation=false', '--disable-build-servers', '-m:1',
-    '--artifacts-path', (Join-Path $WorkRoot 'pilot-out'))
+    '--artifacts-path', (Join-Path $buildRoot 'pilot-out'))
 foreach ($tool in 'SumaFile.PilotClient', 'SumaFile.PilotSupervisor') {
     dotnet build "tools\$tool\$tool.csproj" @common -o $stage
     if ($LASTEXITCODE) { exit $LASTEXITCODE }
@@ -150,7 +152,7 @@ if ($MaintenanceOnly) {
     $filter = @('--filter', 'FullyQualifiedName~ManagedTransaction|FullyQualifiedName~LocalCopyInventory|FullyQualifiedName~LocalCopyFeedTransport|FullyQualifiedName~LocalCopyRoute|FullyQualifiedName~MaintenanceRequires|FullyQualifiedName~EnginePilotPause|FullyQualifiedName~CheckedUpdateOffer')
 }
 $testProject = 'tools\SumaFile.PilotTests\SumaFile.PilotTests.csproj'
-$testDirectory = Join-Path $WorkRoot 'pilot-out\bin\SumaFile.PilotTests\debug'
+$testDirectory = Join-Path $buildRoot 'pilot-out\bin\SumaFile.PilotTests\debug'
 dotnet build $testProject @common -c Debug
 if ($LASTEXITCODE) { exit $LASTEXITCODE }
 $testHost = Get-PilotTestHost $stage $testDirectory

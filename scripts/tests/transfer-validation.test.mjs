@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdirSync, writeFileSync, readFileSync, renameSync, symlinkSync, rmSync, utimesSync } from 'node:fs';
 import { join } from 'node:path';
-import { sandbox, dispose, reset, windows } from '../transfer-validation/engine.mjs';
+import { sandbox, dispose, reset, validationTarget, windows } from '../transfer-validation/engine.mjs';
 import { compare, manifest, summary, verifyCopy } from '../transfer-validation/manifest.mjs';
 import { random } from '../transfer-validation/stress.mjs';
 import { assess, growth, workloads, corpus, metrics } from '../transfer-validation/performance.mjs';
@@ -15,6 +15,20 @@ import {
 } from '../transfer-validation/filesystem.mjs';
 import { combine, failed, failure, writeReport, schema } from '../transfer-validation/report.mjs';
 import { parseWorkflow } from '../lib/workflow-policy.mjs';
+import { qualificationSource } from '../lib/qualification-source.mjs';
+import { startInputs } from '../transfer-validation/inputs.mjs';
+
+test('a shared Cargo target keeps separate incremental builds for each checkout', () => {
+  const one = join(process.cwd(), 'first checkout'), two = join(process.cwd(), 'other checkout');
+  const shared = join(process.cwd(), 'work area');
+  const target = validationTarget(one, shared);
+  assert.notEqual(target, validationTarget(two, shared));
+  assert.equal(target, validationTarget(one, join('..', 'work area')));
+  assert.equal(target, validationTarget(join(one, '.'), shared));
+  assert.ok(target.startsWith(join(shared, 'build-')));
+  assert.equal(validationTarget(one, 'target'), join(one, 'target'));
+  assert.equal(validationTarget(one, join(one, 'target')), join(one, 'target'));
+});
 
 test('IPC evidence requires the two distinct service refusal results and no skips', () => {
   const row = name => '<UnitTestResult testName="' + name + '" outcome="Passed"/>';
@@ -189,6 +203,41 @@ function planFixture(t) {
   return { dir, git, commit };
 }
 
+test('checkout checks ignore only the new report directory while detecting edited or added inputs', t => {
+  const { dir, git, commit } = planFixture(t);
+  const input = join(dir, 'input.txt');
+  writeFileSync(input, 'original');
+  git('add', 'input.txt');
+  commit('Tracked test input');
+  const before = qualificationSource(dir);
+  const out = join(dir, 'evidence');
+  const run = startInputs(dir, out);
+  writeFileSync(join(out, 'Partial.json'), '{}');
+  assert.deepEqual(run.source, before);
+  run.verify();
+  assert.throws(() => startInputs(dir, out), /EEXIST/);
+  writeFileSync(input, 'modified');
+  assert.throws(run.verify, /Checkout changed/);
+  writeFileSync(input, 'original');
+  writeFileSync(join(dir, 'evidence-other'), 'extra');
+  assert.throws(run.verify, /Checkout changed/);
+});
+
+test('transfer evidence detects a changed prebuilt driver outside the checkout and keeps its path private', t => {
+  const { dir } = planFixture(t);
+  const [external] = fixture(t);
+  writeFileSync(join(dir, 'source.txt'), 'unchanged');
+  const path = join(external, 'service.exe');
+  writeFileSync(path, 'original');
+  const run = startInputs(dir, join(dir, 'reports'));
+  run.track('service', path, 'provided');
+  assert.deepEqual(Object.keys(run.drivers.service), ['origin', 'sha256']);
+  assert.equal(run.drivers.service.origin, 'provided');
+  run.verify();
+  writeFileSync(path, 'modified');
+  assert.throws(run.verify, /service driver changed/);
+});
+
 test('a local working-tree plan compares with HEAD on the first and subsequent commits', t => {
   const { dir, git, commit } = planFixture(t);
   const parsed = parse(['--plan', '--strict', '--modules', 'performance-regression', '--working-tree'], {});
@@ -270,11 +319,15 @@ test('GitHub plan passes bounded numeric options as data and pins the revision',
 test('missing, duplicate, stale, failed, foreign and empty groups cannot pass a gate', () => {
   const options = settings({ modules: 'integrity,policy,ui' }),
     sha = 'a'.repeat(40);
+  const source = { head: sha, files: 2000, sha256: 'f'.repeat(64) };
   const parts = matrix(options).include.map(({ group, modules }) => ({
     group,
     modules,
     schema,
     sha,
+    source,
+    status: 'passed',
+    drivers: group === 'core' ? { service: { origin: 'cargo', sha256: '1'.repeat(64) } } : {},
     provider: 'github-hosted',
     options: { ...options, modules },
     tests: modules.map(module => ({ module, name: 'verified', passed: true })),
@@ -284,18 +337,28 @@ test('missing, duplicate, stale, failed, foreign and empty groups cannot pass a 
   }));
   const run = p => failed(combine(options, sha, p));
   assert(!run(parts));
+  assert.deepEqual(combine(options, sha, parts).source, source);
   assert(run(parts.slice(1)));
   assert(run([...parts, parts[0]]));
+  assert(run([...parts, { ...parts[0], group: 'unknown' }]));
   for (const change of [
     { tests: [] },
+    { status: 'failed' },
+    { drivers: {} },
+    { drivers: { service: { origin: 'provided', sha256: '1'.repeat(64) } } },
     { tests: parts[0].tests.slice(1) },
     { sha: 'b'.repeat(40) },
+    { source: undefined },
+    { source: { ...source, sha256: '0'.repeat(64) } },
+    { source: { ...source, files: source.files + 1 } },
     { schema: 333 },
     { options: { ...parts[0].options, seed: 1 } },
     { provider: 'hardware' },
     { tests: [...parts[0].tests, failure('policy', 'error', 'x')] },
   ])
     assert(run([{ ...parts[0], ...change }, parts[1]]));
+  for (const mismatch of [{ head: 'c'.repeat(40) }, { files: 0 }, { files: '2000' }, { sha256: 'bad' }])
+    assert(run(parts.map(p => ({ ...p, source: { ...source, ...mismatch } }))));
   const hardware = parts.map(p => ({ ...p, provider: 'hardware' }));
   assert(!failed(combine(options, sha, hardware, 'hardware')));
 });
@@ -504,17 +567,26 @@ function uiReport(mode, counts = [10000]) {
   }
   if (mode !== 'plain')
     for (const key of ['plugins', 'remote', 'sevenzip', 'git']) results.push({ ...passed(key), mode });
-  if (mode === 'with') results.push(...['remote-backend-loss', 'sevenzip-backend-loss', 'service-reconnect', 'settings-reconnect'].map(passed));
+  if (mode === 'with') {
+    results.find(row => row.scenario === 'plugins').pluginPinMenus = ['wide', 'compact'];
+    results.push(...['remote-backend-loss', 'sevenzip-backend-loss', 'service-reconnect', 'settings-reconnect'].map(passed));
+  }
+  for (const [name, width] of [['wide', 1280], ['medium', 680], ['narrow', 520], ['restored', 1280]]) {
+    results.push({ scenario: 'classic-menu', name, width, collapsed: width === 520, labeled: width === 1280,
+      widths: width === 520 ? [56] : [41, 44, 50, 69, 76, 52, 65, 49] });
+  }
   const views = ['list', 'tiles', 'details', 'list'];
   for (const width of [1000, 1280, 1920])
     for (const requestedView of views)
       results.push({ ...passed('dual-pane-layout'), width, appliedWidth: width, requestedView });
   for (const requestedView of views) results.push({ ...passed('single-pane-layout'), requestedView });
   results.push(
-    ...['interrupted-transfer', 'unpack-folders', 'transfer-preflight', 'comparison-report', 'compare-to-pane', 'links', 'typing-and-columns',
+    ...['interrupted-transfer', 'unpack-folders', 'transfer-preflight', 'comparison-report', 'compare-to-pane', 'links',
       'quick-look', 'live-folder-changes', 'thumbnails', 'video-thumbnails',
       'pane-filter-search-controls', 'preview-collapse-expand-pin', 'rename-before-after-preview', 'transfer-guide',
       'duplicate-checker', 'duplicate-streams', 'duplicate-stop', 'cleanup-recheck'].map(passed),
+    { ...passed('typing-and-columns'), renameCancellation: true },
+    { scenario: 'row-snapshots', folderRefresh: true },
     { scenario: 'preview-exact-name', hiddenReads: 0, names: 2 },
     { scenario: 'watch-partial-download', published: 1, selectionPreserved: true },
     { scenario: 'settings-pages', ...goodSettings },
@@ -532,6 +604,14 @@ function uiReport(mode, counts = [10000]) {
   );
   return { passed: true, results, uiHeartbeat: { samples: 125, p95GapMs: 8 } };
 }
+
+test('the normal desktop report requires rename cancellation and folder refresh checks', () => {
+  for (const [scenario, field] of [['typing-and-columns', 'renameCancellation'], ['row-snapshots', 'folderRefresh']]) {
+    const report = uiReport('plain');
+    delete report.results.find(row => row.scenario === scenario)[field];
+    assert.throws(() => checkUi(report, 'plain', { extended: false }), new RegExp(scenario + ' ' + field));
+  }
+});
 
 test('the failed transfer capture cannot carry over activity from the preceding operation', () => {
   const report = uiReport('plain', [10000]);
@@ -552,6 +632,44 @@ test('the normal smoke checks every requested size, optional mouse input and the
   assert.throws(() => run(true), /adaptive-bulk-copy files/);
   report.results.splice(1, 1);
   assert.throws(() => run(true), /navigate-during-loading folder sizes/);
+});
+
+test('a valid menu report covers resize, compact layout and restoration with visible headings', () => {
+  const report = uiReport('plain');
+  const run = () => checkUi(report, 'plain', { extended: false });
+  const menus = report.results.filter(row => row.scenario === 'classic-menu');
+  const [wide, medium, narrow, restored] = menus;
+  run();
+  // Text scaling can also collapse the medium row.
+  Object.assign(medium, { collapsed: true, widths: [65] });
+  run();
+  for (const [row, invalid] of [
+    [wide, { name: 'restored' }], [medium, { width: 520 }], [medium, { collapsed: 1 }],
+    [narrow, { collapsed: false, widths: wide.widths }], [narrow, { labeled: true }],
+    [narrow, { widths: [40, 50] }], [narrow, { widths: ['40'] }], [narrow, { widths: [NaN] }],
+    [wide, { widths: wide.widths.slice(1) }], [wide, { widths: Array(8).fill(0) }],
+    [wide, { widths: Array(8).fill(170) }], [restored, { labeled: false }],
+  ]) {
+    const original = { ...row };
+    Object.assign(row, invalid);
+    assert.throws(run, /classic-menu/);
+    Object.assign(row, original);
+  }
+  report.results.push(restored);
+  assert.throws(run, /classic-menu/);
+  report.results = report.results.filter(row => row !== restored);
+  assert.throws(run, /classic-menu/);
+  report.results = report.results.filter(row => row.scenario !== 'classic-menu');
+  checkUi(report, 'plain', { baseline: true });
+});
+
+test('with plugins the pin must work through both attached menus', () => {
+  const report = uiReport('with');
+  const plugins = report.results.find(row => row.scenario === 'plugins');
+  for (const menus of [undefined, ['wide'], ['compact', 'compact']]) {
+    plugins.pluginPinMenus = menus;
+    assert.throws(() => checkUi(report, 'with', { extended: false }), /pluginPinMenus/);
+  }
 });
 
 test('capped window sizes still require each layout transition at every requested width', () => {

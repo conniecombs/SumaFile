@@ -14,8 +14,21 @@ public sealed partial class BackgroundEngineTests
     [Fact]
     public void FolderReceiptChecksTheTicketVersionAndTheActualDestinationVolume()
     {
-        var proposal = new LocalCopyPilot.Intent(@"R:\input\name", @"F:\output\name", true, "fixture",
-            "1.7.0.4", "2.3.0.7", "1.2.0.4.5.6", 12, null);
+        const string source = @"X:\input\name", local = @"X:\output\name", otherDrive = @"Y:\output\name";
+        var same = new TransferParents("1.7.0.4", "1.3.0.7");
+        var different = same with { Destination = "2.3.0.7" };
+        same.RequireFolderDrives(source, local);
+        different.RequireFolderDrives(source, otherDrive);
+        Assert.Throws<IOException>(() => same.RequireFolderDrives(source, otherDrive));
+        Assert.Throws<IOException>(() => different.RequireFolderDrives(source, local));
+        Assert.Throws<IOException>(() => new TransferParents(same.Source, "").RequireFolderDrives(source, local));
+        Assert.Throws<IOException>(() => same.RequireFolderDrives(source, ""));
+
+        var proposal = new LocalCopyPilot.Intent(source, otherDrive, true, "fixture",
+            different.Source, different.Destination, "1.2.0.4.5.6", 12, null);
+        // Existing v11 receipts can still be read without touching either drive.
+        var previous = proposal with { Layout = 11, DestinationParent = same.Destination };
+        Assert.True(LocalCopyPilot.MatchesFolderReceipt(previous, "1.3.0.7.8.9"));
         const string valid = "2.2.0.7.8.9";
         Assert.True(LocalCopyPilot.MatchesFolderReceipt(proposal, valid));
         foreach (var stamp in new[] { "1.3.0.7.8.9", "2.3.0.7.8.9", "3.2.0.7.8.9", "2.2.1.7.8.9", "2.2.0.7.8.0", null })

@@ -175,8 +175,17 @@ public sealed partial class MainWindow
             : new(workspace.Pane(pane).Decorations, EntryPresentation.SizeFormat, EntryPresentation.DateFormat);
         var reuse = presentation is not null && details.ItemsSource is VirtualFileRows prior
             && ReferenceEquals(prior.Identity, window!.Identity) && prior.Presentation == presentation ? prior : null;
+        // Comparing freshly formatted cells for every unchanged row is expensive
+        // even when no controls need updating. Paired panes mutate their markers.
+        var plain = !searching && !workspace.PairedLocations && window is null
+            && details.ItemsSource is not VirtualRowList && workspace.Pane(pane).Decorations.HasNoDecorations;
+        FileRow? Previous(int index)
+        {
+            if (window is not null) return reuse?.LoadedAt(window.Indices[index]);
+            return plain && index < rows.Count && rows[index].CanReuseInFolder(pane) ? rows[index] : null;
+        }
         var next = searching ? _search!.Results.Select(result => SearchRowFrom(result, pane)).ToList()
-            : entries.Select((entry, i) => ToFileRow(entry, pane, reuse?.LoadedAt(window!.Indices[i]))).ToList();
+            : entries.Select((entry, i) => ToFileRow(entry, pane, Previous(i))).ToList();
         if (!searching && workspace.PairedLocations && workspace.ActiveTagFilter is null
             && workspace.ErrorMessage is null && workspace.Primary.HasCompleteSnapshot && workspace.Secondary.HasCompleteSnapshot)
         {

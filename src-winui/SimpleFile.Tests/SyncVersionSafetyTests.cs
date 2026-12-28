@@ -75,7 +75,7 @@ public sealed partial class SyncPlanTests
             Assert.Equal(1, versions.Versioned);
             var entry = Assert.Single(entries);
             Assert.False(entry.Unconfirmed);
-            Assert.Equal(path, SyncVersions.Restore(db, _pair, entry.Id, entry.Stored));
+            Assert.Equal(path, SyncVersions.Restore(db, new SyncStorage(_pair, _root), entry.Id, entry.Stored));
             Assert.Equal("original", File.ReadAllText(path));
             if (behavior == "changed-bin-item") Assert.Equal("unrelated", File.ReadAllText(bin));
         }

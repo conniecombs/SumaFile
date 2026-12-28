@@ -38,13 +38,20 @@ fn ticket(profile: &Path) -> (String, String, String) {
     let target = root.join(r"output\parent\album");
     let source = source.to_str().unwrap();
     let target = target.to_str().unwrap();
+    let digest = bind_folder_ticket(profile, source, target);
+    (source.into(), target.into(), digest)
+}
+
+fn bind_folder_ticket(profile: &Path, source: &str, target: &str) -> String {
+    let from = "1.7.0.4";
+    let to = "1.8.0.7";
     let digest = checksum(&[
         "folder-proposal-v1",
         FIRST,
         source,
         target,
-        "from",
-        "to",
+        from,
+        to,
         SOURCE,
     ]);
     let db = Connection::open(Job::ticket_path(profile, FIRST).unwrap()).unwrap();
@@ -56,12 +63,48 @@ fn ticket(profile: &Path) -> (String, String, String) {
     )
     .unwrap();
     db.execute(
-        "UPDATE proposal SET source=?1,destination=?2,source_parent='from',
-         destination_parent='to',selected_revision=?3,checksum=?4",
-        params![source, target, SOURCE, digest],
+        "UPDATE proposal SET source=?1,destination=?2,source_parent=?3,
+         destination_parent=?4,selected_revision=?5,checksum=?6",
+        params![source, target, from, to, SOURCE, digest],
     )
     .unwrap();
-    (source.into(), target.into(), digest)
+    digest
+}
+
+#[test]
+fn local_folder_cannot_be_accepted_across_drive_letters_with_matching_serials() {
+    fixture(|parent, _| {
+        // Only the ticket is real. The engine must reject the mismatch
+        // without probing either of these synthetic drive paths.
+        let profile = parent.join(r"background-v1\profile");
+        fs::create_dir_all(profile.join("transfer-queue")).unwrap();
+        fs::write(profile.join("local-copy.owner"), "shared-v1").unwrap();
+        fs::write(profile.join("local-copy.new"), []).unwrap();
+        let shared = Shared::open(&profile).unwrap();
+        proposal(&profile, FIRST, "album");
+        let source = r"X:\input\album";
+        let destination = r"Y:\output\album";
+        bind_folder_ticket(&profile, source, destination);
+        let mut job = attached(&profile, &shared, FIRST);
+        job.matches_folder(source, destination, SOURCE).unwrap();
+        assert!(job.accept_folder(SOURCE).is_err());
+        drop(job);
+        let snapshot = Job::snapshot_shared(&profile, FIRST, "epoch", &shared).unwrap();
+        assert_eq!(snapshot.state, "proposed");
+        assert_eq!(snapshot.high_water, 0);
+
+        // Model a v11 receipt committed by a previous writer. An upgrade
+        // must still be able to display it without repeating the creation.
+        let mut old = attached(&profile, &shared, FIRST);
+        old.accept_intent(SOURCE, None).unwrap();
+        let receipt = old
+            .finish("completed", "folderCreated", Some(CREATED.into()))
+            .unwrap();
+        drop(old);
+        let mut reader = attached(&profile, &shared, FIRST);
+        reader.matches_folder(source, destination, SOURCE).unwrap();
+        assert_eq!(reader.recover().unwrap(), Some(receipt));
+    });
 }
 
 #[test]

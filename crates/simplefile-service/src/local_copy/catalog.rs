@@ -3,11 +3,11 @@
 //! Acceptance, publication outcome and ACK each commit with their replay entry.
 //! No transaction spans file I/O or a client round trip.
 use super::admission::{Admission, Freeze};
-use super::retention;
+use super::{retention, transaction};
 use super::{
     LocalCopyAdmission, LocalCopyChange, LocalCopyPage, LocalCopyReceipt, PageRequest, SetAdmission,
 };
-use rusqlite::{params, Connection, OpenFlags, OptionalExtension, TransactionBehavior};
+use rusqlite::{params, Connection, OpenFlags, OptionalExtension};
 use simplefile_core::checksum::sha256_bytes;
 use std::fs::{self, File, OpenOptions};
 use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
@@ -20,7 +20,8 @@ use windows_sys::Win32::Storage::FileSystem::{
 
 mod reservations;
 pub(super) use reservations::{
-    accept, accept_transfer, check_move_source, check_pending, identity, verify_reservation,
+    accept, accept_transfer, check_move_sources, check_pending, identity, verify_reservation,
+    Checks, Mutation,
 };
 
 // Reserve space for both later transitions at admission. Never remove evidence
@@ -151,7 +152,7 @@ fn enable_pause_commands(db: &mut Connection) -> Result<(), String> {
         )
         .map_err(error)?;
     if !upgraded {
-        let tx = db.transaction().map_err(error)?;
+        let tx = transaction::catalog(db)?;
         tx.execute_batch(&format!(
             "CREATE TABLE pauses(id TEXT PRIMARY KEY, operation TEXT NOT NULL,
                expected INTEGER NOT NULL CHECK(expected >= 0 AND expected < {MAX_PAUSE_TRANSITIONS}),
@@ -260,7 +261,7 @@ impl Shared {
             .query_one("PRAGMA user_version", [], |row| row.get(0))
             .map_err(error)?;
         if initialize && version == 0 {
-            let tx = db.transaction().map_err(error)?;
+            let tx = transaction::catalog(&mut db)?;
             initialize_schema(&tx, "main")?;
             tx.commit().map_err(error)?;
         } else if !matches!(version, 1..=8) {
@@ -377,9 +378,7 @@ impl Shared {
         active_version: Option<i64>,
     ) -> Result<i64, String> {
         let mut db = connection(&self.path)?;
-        let tx = db
-            .transaction_with_behavior(TransactionBehavior::Immediate)
-            .map_err(error)?;
+        let tx = transaction::catalog(&mut db)?;
         let version = Self::read_pause_version(&tx, &request.operation_id)?;
         // Replaying a lost reply must never wake a paused worker by applying
         // an older version from a damaged or rolled-back index.
@@ -434,9 +433,7 @@ impl Shared {
 
     pub(super) fn cancel(&self, request: &super::CancelRequest, open: bool) -> Result<(), String> {
         let mut db = connection(&self.path)?;
-        let tx = db
-            .transaction_with_behavior(TransactionBehavior::Immediate)
-            .map_err(error)?;
+        let tx = transaction::catalog(&mut db)?;
         let prior: Option<(String, i64)> = tx
             .query_row(
                 "SELECT operation,expected FROM cancellations WHERE id=?1",
@@ -499,9 +496,7 @@ impl Shared {
         // disconnect never calls this and cannot end other sessions.
         let frozen = self.freeze.lock().map_err(|_| "Copy control unavailable")?;
         let mut connection = connection(&self.path)?;
-        let db = connection
-            .transaction_with_behavior(TransactionBehavior::Immediate)
-            .map_err(error)?;
+        let db = transaction::catalog(&mut connection)?;
         validate_index(&db, "main")?;
         let pending = super::review::outstanding(&db, "main", "p")?;
         let clear: bool = db
@@ -553,13 +548,11 @@ impl Shared {
             return Err("Engine shutdown has begun".into());
         }
         let mut db = connection(&self.path)?;
-        let tx = db
-            .transaction_with_behavior(if request.is_some() {
-                TransactionBehavior::Immediate
-            } else {
-                TransactionBehavior::Deferred
-            })
-            .map_err(error)?;
+        let tx = if request.is_some() {
+            transaction::catalog(&mut db)?
+        } else {
+            db.transaction().map_err(error)?
+        };
         let (mut version, mut frozen): (i64, bool) = tx
             .query_one("SELECT version,frozen FROM profile WHERE id=1", [], |r| {
                 Ok((r.get(0)?, r.get(1)?))

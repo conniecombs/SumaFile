@@ -11,6 +11,23 @@ import { missing, pwsh, root } from './powershell-fixture.mjs';
 // with them too. The patterns below are written with \n.
 const readText = file => readFileSync(file, 'utf8').replace(/\r\n/gu, '\n');
 
+test('the pilot shares build outputs only within the same checkout', { skip: missing }, () => {
+  const run = pwsh(['-Command', String.raw`
+    $ErrorActionPreference = 'Stop'
+    . ./scripts/lib/pilot-evidence.ps1
+    $parent = Join-Path $PWD 'shared work'
+    $first = Get-PilotBuildRoot $parent $PWD.ProviderPath
+    $again = Get-PilotBuildRoot $parent (Join-Path $PWD '.')
+    $other = Get-PilotBuildRoot $parent (Join-Path $PWD 'second checkout')
+    if (!$first -or $first -ne $again -or $first -eq $other -or (Split-Path $first -Parent) -ne $parent) {
+        throw 'Incorrect pilot build directory'
+    }
+    Write-Output 'isolated'
+  `]);
+  assert.equal(run.status, 0, run.stderr);
+  assert.equal(run.stdout.trim(), 'isolated');
+});
+
 test('Debug staging keeps solution and direct project builds distinct', { skip: missing }, () => {
   const run = pwsh(['-Command', String.raw`
     $ErrorActionPreference = 'Stop'
@@ -143,7 +160,8 @@ const pilotTrx = `
 
 // Pin the expected counts once for both the TRX reader and the saved report.
 const expectedPilotScenarios = {
-  DesktopSmoke: 21, Journey: 42, Settings: 17, Replay: 4, Preservation: 24, CrashRecovery: 55,
+  DesktopSmoke: 21, Journey: 42, Settings: 29, Replay: 23, Preservation: 24, CrashRecovery: 55,
+  Publication: 38,
 };
 
 test('pilot evidence requires distinct passing rows for every requested suite', { skip: missing }, () => {
@@ -181,13 +199,40 @@ test('pilot evidence requires distinct passing rows for every requested suite', 
       'MigrationPreservesOperationReceiptAndUndoAcrossRestarts'
       'LocalReplaceInterruptedHistoryProtectsEachFileAndBlocksReexecution'
       'LocalVerifiedMoveInterruptedHistoryNeverReplaysEitherRename'
+      'LocalPublicationRechecksAcceptanceBeforeRename'
+      'LocalPublicationRechecksAcceptanceBeforeFolderCreation'
+      'LocalPublicationRechecksTheCommittedStageAfterAWait'
+      'LocalPublicationKeepsTheSourceWhenMoveEvidenceChanges'
+      'LocalPublicationPreservesBothObjectsIfTheExchangeJournalChanges'
+      'LocalPublicationProtectsCopyHistoryBeforeRename'
+      'LocalPublicationProtectsMoveHistoryBeforeRename'
+      'LocalPublicationProtectsReplacementHistoryAtBothRenames'
+      'LocalPublicationProtectsVerifiedMoveHistoryBeforeRestore'
+      'LocalPublicationLeavesHistoryPendingIfEvidenceChangesAfterRename'
+      'LocalPublicationChecksStageAtReceiptCommit'
+      'LocalPublicationChecksReplacementAtReceiptCommit'
+      'LocalPublicationChecksRetiredSourceAtReceiptCommit'
       'SharedRefreshProjectsOnlyTheReceiptsAtItsOriginalWatermark'
       'SharedReplaySurvivesLostAckReplyWithoutDuplicatingHistory'
+      'SharedProjectionBindsColumnsByNameBeforeAcknowledging'
+      'SharedProjectionDoesNotAcknowledgeAlteredHistory'
+      'AcknowledgementRefusesAnInconsistentWriter'
+      'SharedProjectionRefusesAnotherOutcomeForTheSameIntent'
+      'SharedProjectionRechecksTheTicketAfterReadingAPage'
+      'SharedProjectionRefusesAnAckMissingFromTheTicket'
+      'SharedProjectionChecksBothRevisionsOnAnAckOnlyPage'
+      'SharedProjectionBindsReplayColumnsByName'
       'ManagedTransactionDeltaChecksSegmentBoundariesAndFallback'
       'ManagedTransactionDeltaLoadPairRequiresBothRevisionsAndOriginalBytes'
       'ManagedTransactionJourneyJ5RepairsBaseBeforeRecoveringActivation'
       'ManagedTransactionReadsAcrossPublicationButRefusesAHeldJournal'
+      'ManagedTransactionSettingsReattachesToOnlyTheCapturedPause'
       'ManagedTransactionDoesNotReinitializeADamagedJournal'
+      'ManagedTransactionEnrollmentPreservesAnOrphanedJournal'
+      'ManagedTransactionRefusesToReplaceAChangedSelection'
+      'ManagedTransactionRecoveryStopsIfTheRollbackSelectionIsReplaced'
+      'ManagedTransactionPreservesUnexpectedSelectionStreams'
+      'ManagedTransactionPublicationPreservesLateArrivals'
       'ManagedTransactionSettingsRecoversOnlyTheObservedWorker'
       'ManagedTransactionSettingsPreparesSignedBundlesBeforeRequestingApproval'
       'ManagedTransactionSettingsChecksFreshHeadAndNeverInstallsAnUnverifiedStage'

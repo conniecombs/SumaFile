@@ -184,6 +184,8 @@ internal sealed partial class PilotInstallation
         if (publisher is not { Length: > 0 and <= 256 }) throw new InvalidDataException("Invalid publisher.");
         publisher = [.. publisher];
         portable?.Revalidate(_root, publisher);
+        if (!LocalCopyScope.Vacant(Path.Combine(_root, Journal)))
+            throw new IOException("An existing selection requires recovery.");
         using var writer = new FileStream(Path.Combine(_root, "selection.lock"), FileMode.CreateNew,
             FileAccess.Write, FileShare.None);
         using var verified = baseline.Verify(_root, publisher, 0);
@@ -202,54 +204,8 @@ internal sealed partial class PilotInstallation
             marker.Flush(true);
         }
         Directory.CreateDirectory(Path.Combine(_root, "shadows"));
-        Save(new(version, _identity, build.Digest, publisher, members, 1, baseline.Sequence,
-            PilotPhase.Stable, baseline, null, null, null, [], "Initialized", PortableDigest: portable?.Digest));
-    }
-
-    private void Save(PilotSelection state)
-    {
-        using var portable = PilotPortable.Validate(_root, state);
-        if (PilotInventory.InstallIdentity(_root) != _identity || !Members().SequenceEqual(state.Members))
-            throw new InvalidDataException("The installation or its owner set changed.");
-        var data = ProtectedData.Protect(JsonSerializer.SerializeToUtf8Bytes(state, Strict), _entropy,
-            DataProtectionScope.CurrentUser);
-        if (data.Length > 512 * 1024) throw new InvalidDataException("Selection record too large.");
-        FileRevision.PublishPilotRecord(Path.Combine(_root, Journal), data);
-    }
-
-    // PublishPilotRecord renames its exclusive handle, then closes it. A
-    // concurrent Settings refresh can see the new name between those calls.
-    // Retry only that sharing violation, never a missing or invalid journal.
-    private FileStream OpenJournal()
-    {
-        var path = Path.Combine(_root, Journal);
-        for (var attempt = 0; ; attempt++)
-        {
-            try { return FileRevision.OpenOrdinaryFile(path, allowRename: true); }
-            catch (IOException error) when (attempt < 10 &&
-                error.InnerException is System.ComponentModel.Win32Exception { NativeErrorCode: 32 })
-            {
-                Thread.Sleep(10);
-            }
-        }
-    }
-
-    internal PilotSelection Read()
-    {
-        using var file = OpenJournal();
-        if (file.Length is <= 0 or > 512 * 1024) throw new InvalidDataException("Invalid selection size.");
-        var bytes = new byte[(int)file.Length];
-        file.ReadExactly(bytes);
-        var state = JsonSerializer.Deserialize<PilotSelection>(
-            ProtectedData.Unprotect(bytes, _entropy, DataProtectionScope.CurrentUser), Strict);
-        if (state is not { Version: >= 1 and <= PilotSelection.Latest, Revision: > 0 } ||
-            state.InstallId != _identity ||
-            state.Selected.Sequence > state.SequenceFloor || !Enum.IsDefined(state.Phase) ||
-            !Members().SequenceEqual(state.Members))
-            throw new InvalidDataException("Invalid installation selection or membership.");
-        state.Publishers?.Validate(state);
-        using var portable = PilotPortable.Validate(_root, state);
-        return state;
+        WriteSelection(new(version, _identity, build.Digest, publisher, members, 1, baseline.Sequence,
+            PilotPhase.Stable, baseline, null, null, null, [], "Initialized", PortableDigest: portable?.Digest), expected: null);
     }
 
     // All new connections, engine launches and proposals cross this same gate.

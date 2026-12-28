@@ -158,11 +158,14 @@ pub(crate) fn submit_folder(request: SubmitFolder) -> Result<LocalCopyReceipt, S
     if !worker.checkpoint(true)? {
         return job.finish("failed", "cancelledBeforeStart", None);
     }
-    boundary(fixture, id, "before-folder-create");
     hold_for_test(fixture, id, "hold-before-folder-create", "folder.ready")?;
-    if job.revalidate_selection().is_err() || verify_source(input, &source, stamp).is_err() {
+    if job.require_publication().is_err()
+        || job.revalidate_selection().is_err()
+        || verify_source(input, &source, stamp).is_err()
+    {
         return job.finish("needsReview", "ownershipUncertain", None);
     }
+    boundary(fixture, id, "before-folder-create");
     let result = match simplefile_core::utils::create_directory_exclusive(&parent, output) {
         Ok(folder) => {
             boundary(fixture, id, "after-folder-create");

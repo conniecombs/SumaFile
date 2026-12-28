@@ -4,7 +4,7 @@ use super::{catalog, hold_owned, verify_owned, LocalCopyHistory, LocalCopyReceip
 use crate::local_copy::{
     admission::Reservation,
     boundary, membership, open_input, replacement, scope, shared_session,
-    store::{Job, PendingCopies, Swap},
+    store::{Job, PendingCopies, Swap, WriteIntent},
     verified_move, Fixture,
 };
 use rusqlite::{Connection, Transaction};
@@ -241,28 +241,26 @@ impl Plan {
         for claim in claims {
             claim.verify(tx, "main")?;
         }
-        catalog::check_move_source(tx, "main", &receipt.destination, &self.expected)?;
-        match &self.action {
-            Action::Rename { moving: true, .. } => {
-                catalog::check_move_source(tx, "main", &receipt.source, &self.expected)
-            }
+        let other = match &self.action {
+            Action::Rename { moving: true, .. } => Some((&receipt.source[..], &self.expected[..])),
             Action::Exchange { pair, .. } => {
                 let original = if receipt.reason == "verifiedMove" {
                     &receipt.source
                 } else {
                     &receipt.destination
                 };
-                catalog::check_move_source(tx, "main", original, &pair.original)
+                Some((&original[..], &pair.original[..]))
             }
-            _ => Ok(()),
-        }
+            _ => None,
+        };
+        catalog::check_move_sources(tx, "main", (&receipt.destination, &self.expected), other)
     }
 
     pub(super) fn apply(
         &self,
         fixture: &Fixture,
         job: &Job,
-        version: i64,
+        intent: WriteIntent<'_>,
     ) -> Result<String, String> {
         match &self.action {
             Action::Exchange {
@@ -276,12 +274,13 @@ impl Plan {
                 destination: output,
                 park,
             }
-            .run(fixture, job, version, pair.clone()),
+            .run(fixture, job, intent, pair.clone()),
             Action::Rename { from, to, moving } => {
                 if *moving {
                     job.revalidate_at(from)?;
                 }
                 verify_owned(&self.file, &self.expected)?;
+                job.require_write(intent)?;
                 boundary(fixture, job.operation_id(), "before-history-rename");
                 staging::rename_handle_exclusive(&self.file, to)
                     .map_err(|e| format!("History rename needs review: {e}"))?;

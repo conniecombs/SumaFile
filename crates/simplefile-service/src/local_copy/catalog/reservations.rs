@@ -6,6 +6,9 @@ use crate::local_copy::{admission, history, retention, review, LocalCopyReceipt}
 use rusqlite::{params, Connection, OptionalExtension};
 use simplefile_core::checksum::sha256_bytes;
 
+mod checks;
+pub(in crate::local_copy) use checks::{Checks, Mutation};
+
 // Called exclusively inside the ticket's SQLite transaction.
 pub(in crate::local_copy) fn accept(
     db: &Connection,
@@ -21,7 +24,7 @@ pub(in crate::local_copy) fn accept_transfer(
     id: &str,
     digest: &str,
     destination: &str,
-    moving: Option<(&str, &str)>,
+    mutation: Option<Mutation<'_>>,
 ) -> Result<(), String> {
     admission::require_session()?;
     let (jobs, detailed) = retention::counts(db, "catalog")?;
@@ -33,21 +36,12 @@ pub(in crate::local_copy) fn accept_transfer(
     if frozen {
         return Err("Copy admission frozen".into());
     }
-    let pending = check_pending(db, "catalog", Some(destination))?;
+    let (checks, guard) = Checks::transfer(id, destination, mutation)?;
+    let pending = check_reservations(db, "catalog", &checks)?;
     if let Some(reason) = capacity_block(jobs, detailed, pending) {
         return Err(format!("Copy admission capacity reached: {reason}"));
     }
-    history::check_destination(db, "catalog", destination, None)?;
-    let guard = if let Some((source, revision)) = moving {
-        check_move_source(db, "catalog", source, revision)?;
-        move_guard(
-            id,
-            destination,
-            identity(revision).ok_or("Missing move identity")?,
-        )
-    } else {
-        pending_checksum(id, destination)
-    };
+    history::check_reservations(db, "catalog", &checks)?;
     db.execute(
         "INSERT INTO catalog.pending VALUES(?1,?2,?3)",
         params![id, destination, guard],
@@ -113,15 +107,15 @@ pub(in crate::local_copy) fn verify_reservation(
     Ok(())
 }
 
-pub(in crate::local_copy) fn check_move_source(
+pub(in crate::local_copy) fn check_move_sources(
     db: &Connection,
     schema: &str,
-    source: &str,
-    revision: &str,
+    first: (&str, &str),
+    other: Option<(&str, &str)>,
 ) -> Result<(), String> {
-    let current = identity(revision).ok_or("Missing move identity")?;
-    check_reservations(db, schema, Some(source), Some(current))?;
-    history::check_destination(db, schema, source, Some(current))
+    let checks = Checks::history(first, other)?;
+    check_reservations(db, schema, &checks)?;
+    history::check_reservations(db, schema, &checks)
 }
 
 pub(super) fn count_for_control(db: &Connection, confirm: bool) -> Result<i64, String> {
@@ -146,15 +140,10 @@ pub(in crate::local_copy) fn check_pending(
     schema: &str,
     destination: Option<&str>,
 ) -> Result<i64, String> {
-    check_reservations(db, schema, destination, None)
+    check_reservations(db, schema, &Checks::destination(destination))
 }
 
-fn check_reservations(
-    db: &Connection,
-    schema: &str,
-    destination: Option<&str>,
-    moving: Option<&str>,
-) -> Result<i64, String> {
+fn check_reservations(db: &Connection, schema: &str, checks: &Checks<'_>) -> Result<i64, String> {
     // Check preserved rows in the same transaction as admission, including
     // the attached catalog used by the per-ticket acceptance transaction.
     review::validate(db, schema)?;
@@ -189,7 +178,7 @@ fn check_reservations(
         return Err("Inconsistent destination reservations".into());
     }
     let filter = review::outstanding(db, schema, "p")?;
-    let query = if moving.is_some() {
+    let query = if checks.moving() {
         // Historical copies acquire a catalog source revision on settlement.
         // Only moves need this join; read at most the pending set.
         format!(
@@ -221,8 +210,8 @@ fn check_reservations(
         if checksum != expected {
             return Err("Damaged destination reservation".into());
         }
-        if let Some(current) = moving {
-            if reserved == Some(current) {
+        if checks.moving() {
+            if checks.owns(reserved) {
                 return Err("A previous move still owns this file or needs review".into());
             }
             if let Some(seq) = row.get::<_, Option<i64>>(3).map_err(error)? {
@@ -232,16 +221,12 @@ fn check_reservations(
                 let receipt = retention::decode(seq, &id, &digest, &body, &hash)?
                     .receipt
                     .ok_or("Missing unsettled receipt")?;
-                if identity(&receipt.source_revision) == Some(current) {
+                if checks.owns(identity(&receipt.source_revision)) {
                     return Err("A previous transfer needs review for this file".into());
                 }
             }
         }
-        if destination
-            .map(|dest| admission::pending_overlap(dest, &target))
-            .transpose()?
-            .unwrap_or(false)
-        {
+        if checks.overlaps(&target)? {
             return Err("A previous copy still owns this destination or needs review".into());
         }
     }

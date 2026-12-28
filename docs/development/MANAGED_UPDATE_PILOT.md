@@ -183,6 +183,30 @@ directly under the test temp directory. The supervisor, publisher key,
 registered installation, runtime and selected generation must match.
 There is no ordinary Settings command that accepts this test root.
 
+On refresh, Settings copies the bounded selection record and closes the
+file before authenticating it and checking membership. The supervisor
+varies the delay between publication retries so a periodic refresh can
+finish without blocking every attempt. The tests replace the journal
+40 times with one and four concurrent readers. Each read must verify the
+record. An exclusively held or damaged journal still blocks the update.
+
+Enrollment refuses an existing selection before creating any lock or
+membership marker. A [selection writer](../../src-winui/SimpleFile.Core/PilotInstallation.Journal.cs)
+tracks the file identity, revision and exact protected bytes under the
+installation lock. A same-size edit can fall within one timestamp tick.
+The writer checks all three before each replacement attempt, including
+retries after a sharing violation. It reopens the new file to confirm the
+identity and bytes before the next step. The lock coordinates cooperating
+writers. It cannot isolate arbitrary external edits across the final
+Windows rename.
+
+[Journal tests](../../tools/SumaFile.PilotTests/ManagedSelectionJournalTests.cs)
+remove, damage or replace the record between phases, including a replacement
+with identical bytes during rollback. The in-flight coordinator stops and
+leaves the changed record alone. Only a fresh recovery can validate an
+interrupted rollback and recheck the predecessor. Missing, damaged and
+multi-stream records keep normal launch closed.
+
 The tests give the window one of two sources in the parent directory.
 
 - `settings-offer.json` describes a signed generation already staged for
@@ -535,7 +559,9 @@ The runner records `pilot.trx` and `pilot-evidence.json` under a unique
 source hashes and staged binaries before and after the tests. A changed
 input invalidates that comparison. The [scenario requirements](../../scripts/lib/pilot-scenarios.ps1)
 check distinct passing test rows by name and requested mode. Missing,
-duplicate or skipped required cases invalidate the report. Skipped optional
+duplicate or skipped required cases invalidate the report. Full runs require
+the [publication and recovery cases](ENGINE_PILOT.md#process-interruption-coverage)
+even when the maintenance-only checks pass. Skipped optional
 checks are counted from the individual results. The report also checks
 the signed target identities, representation costs, copy and worker metrics,
 and recomputes the combined-load summaries when `-Soak` is selected.

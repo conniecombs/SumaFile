@@ -2,9 +2,9 @@
 //! The original ticket, receipt and projection remain immutable. Every action
 //! has its own command key and revision. No recovery path reissues a rename.
 use super::catalog::{self, error};
-use super::{admission, boundary, session, shared_session, store, LocalCopyReceipt};
+use super::{boundary, session, shared_session, store, LocalCopyReceipt};
 mod plan;
-use rusqlite::{params, Connection, TransactionBehavior};
+use rusqlite::{params, Connection};
 use serde::{Deserialize, Serialize};
 use simplefile_core::checksum::sha256_bytes;
 use std::fs::{File, OpenOptions};
@@ -166,11 +166,10 @@ pub(super) fn unsettled(db: &Connection) -> Result<bool, String> {
 
 // A crashed Undo may have vacated its output name. Keep it reserved even
 // across engine restarts until the outcome has been independently reviewed.
-pub(super) fn check_destination(
+pub(super) fn check_reservations(
     db: &Connection,
     schema: &str,
-    destination: &str,
-    moving: Option<&str>,
+    checks: &catalog::Checks<'_>,
 ) -> Result<(), String> {
     if !has_history(db, schema)? {
         return Ok(());
@@ -199,14 +198,12 @@ pub(super) fn check_destination(
         let version: i64 = row.get(6).map_err(error)?;
         let command: String = row.get(7).map_err(error)?;
         let partner = pending_partner(&receipt, &command, version, &pending)?;
-        if admission::pending_overlap(&receipt.destination, destination)?
+        if checks.overlaps(&receipt.destination)?
             || matches!(receipt.reason.as_str(), "moved" | "verifiedMove")
-                && admission::pending_overlap(&receipt.source, destination)?
-            || moving.is_some_and(|file| {
-                partner == Some(file)
-                    || catalog::identity(&receipt.source_revision) == Some(file)
-                    || receipt.revision.as_deref().and_then(catalog::identity) == Some(file)
-            })
+                && checks.overlaps(&receipt.source)?
+            || checks.owns(partner)
+            || checks.owns(catalog::identity(&receipt.source_revision))
+            || checks.owns(receipt.revision.as_deref().and_then(catalog::identity))
         {
             return Err("A previous history action needs review".into());
         }
@@ -429,6 +426,33 @@ pub(super) fn confirmed_interruption(
     Ok(())
 }
 
+// Check the whole command chain and the exact intent this worker committed.
+// A preservation decision leaves the pending record in place for review,
+// but the worker must no longer use that record to authorize a rename.
+pub(super) fn require_pending_write(
+    db: &Connection,
+    receipt: &LocalCopyReceipt,
+    version: i64,
+    pending: &str,
+) -> Result<(), String> {
+    confirmed_interruption(db, "catalog", receipt, version)?;
+    let outstanding = super::review::outstanding(db, "catalog", "h")?;
+    let live: bool = db
+        .query_one(
+            &format!(
+                "SELECT EXISTS(SELECT 1 FROM catalog.history_heads h
+            WHERE operation=?1 AND checksum=?2 AND {outstanding})"
+            ),
+            params![receipt.operation_id, pending],
+            |r| r.get(0),
+        )
+        .map_err(error)?;
+    if !live {
+        return Err("History command changed or was already reviewed".into());
+    }
+    Ok(())
+}
+
 pub(super) fn hold_owned(path: &Path, revision: &str) -> Result<File, String> {
     let file = OpenOptions::new()
         .access_mode(FILE_GENERIC_READ | DELETE)
@@ -506,9 +530,7 @@ pub(crate) fn apply_history(request: HistoryCommand) -> Result<LocalCopyHistory,
     let claims = plan.capture_claims(&db, &fixture.profile)?;
     // Keep all handles and reservations through settlement. No transaction
     // spans a rename, and a pending command cannot be executed again.
-    let tx = db
-        .transaction_with_behavior(TransactionBehavior::Immediate)
-        .map_err(error)?;
+    let tx = super::transaction::catalog(&mut db)?;
     enable(&tx)?;
     plan.check_claims(&tx, &receipt, claims)?;
     if read(&tx, epoch, &receipt, None)? != current {
@@ -531,15 +553,22 @@ pub(crate) fn apply_history(request: HistoryCommand) -> Result<LocalCopyHistory,
         params![id,next,pending]).map_err(error)?;
     tx.commit().map_err(error)?;
     boundary(fixture, id, "after-history-intent");
+    super::hold_for_test(fixture, id, "hold-after-history-intent", "history.ready")?;
 
-    let revision = plan.apply(fixture, &lease, next)?;
+    let intent = store::WriteIntent::History {
+        receipt: &receipt,
+        version: next,
+        pending: &pending,
+    };
+    let revision = plan.apply(fixture, &lease, intent)?;
+    super::hold_for_test(fixture, id, "hold-before-history-outcome", "history.ready")?;
     let checksum = stamp(&receipt, command, next, Some(&revision));
-    let tx = db
-        .transaction_with_behavior(TransactionBehavior::Immediate)
-        .map_err(error)?;
+    // The rename has already happened. Keep the action pending if the
+    // receipt, partner or command changed before the outcome committed.
+    let tx = lease.begin_history_outcome(intent, &revision)?;
     let changed = tx
         .execute(
-            "UPDATE history_actions SET revision=?1,checksum=?2
+            "UPDATE catalog.history_actions SET revision=?1,checksum=?2
         WHERE id=?3 AND checksum=?4 AND revision IS NULL",
             params![revision, checksum, command, pending],
         )
@@ -547,7 +576,7 @@ pub(crate) fn apply_history(request: HistoryCommand) -> Result<LocalCopyHistory,
     if changed != 1
         || tx
             .execute(
-                "UPDATE history_heads SET checksum=?1,pending=0
+                "UPDATE catalog.history_heads SET checksum=?1,pending=0
         WHERE operation=?2 AND version=?3 AND checksum=?4 AND pending=1",
                 params![checksum, id, next, pending],
             )
@@ -556,7 +585,7 @@ pub(crate) fn apply_history(request: HistoryCommand) -> Result<LocalCopyHistory,
     {
         return Err("History outcome needs review".into());
     }
-    let result = read(&tx, epoch, &receipt, Some(command))?;
+    let result = read_in(&tx, "catalog", epoch, &receipt, Some(command))?;
     tx.commit().map_err(error)?;
     boundary(fixture, id, "after-history-commit");
     Ok(result)
@@ -623,10 +652,16 @@ mod tests {
         )
         .unwrap();
         let renamed = r"D:\fixture\input\renamed.jpg";
+        let unrelated = (r"D:\fixture\input\other.jpg", "1.d.3.4.5.7");
         for revision in ["1.a.3.4.5.7", "1.b.3.4.5.7"] {
-            assert!(catalog::check_move_source(&db, "main", renamed, revision).is_err());
+            let owned = (renamed, revision);
+            assert!(catalog::check_move_sources(&db, "main", owned, None).is_err());
+            assert!(catalog::check_move_sources(&db, "main", unrelated, Some(owned)).is_err());
         }
-        catalog::check_move_source(&db, "main", renamed, "1.c.3.4.5.7").unwrap();
+        catalog::check_move_sources(&db, "main", (renamed, "1.c.3.4.5.7"), None).unwrap();
+        let named = (receipt.destination.as_str(), "1.c.3.4.5.7");
+        assert!(catalog::check_move_sources(&db, "main", unrelated, Some(named)).is_err());
+        catalog::check_move_sources(&db, "main", unrelated, Some((renamed, named.1))).unwrap();
     }
 
     #[test]

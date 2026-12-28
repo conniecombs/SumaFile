@@ -59,17 +59,9 @@ fn selected<'a>(root: &Path, side: &str, raw: &'a str) -> Result<(&'a str, bool)
 // Do not adopt another operation's ready copy or parked output as a new
 // input or conflicting target. Existing receipts still have to be readable.
 pub(super) fn private_leaf(path: &str) -> bool {
-    let Some(name) = Path::new(path).file_name().and_then(|n| n.to_str()) else {
-        return false;
-    };
-    let name = name.to_ascii_lowercase();
-    name.strip_prefix(".sumafile-")
-        .and_then(|s| {
-            [".ready", ".undo", ".original"]
-                .iter()
-                .find_map(|suffix| s.strip_suffix(suffix))
-        })
-        .is_some_and(super::catalog::valid_id)
+    Path::new(path)
+        .file_name()
+        .is_some_and(sumafile_transfer::paths::is_recovery_name)
 }
 
 // Every retirement is a no-replace rename on the object's own volume.
@@ -153,14 +145,17 @@ pub(super) fn validate_scope(root: &Path, request: &Submit) -> Result<bool, Stri
     Ok(from_child || to_child)
 }
 
-// Only new v7 moves reach this check. Keep previous receipts readable
-// without inspecting live drives. Equal serials on two letters cannot
-// authorize a rename. Admission also checks the actual pinned identities.
+// Apply only to new admissions. Older receipts must remain readable with
+// the drives offline. Admission separately verifies the pinned identities.
+pub(super) fn changes_drive(from: &Path, to: &Path) -> Result<bool, String> {
+    if !from.is_absolute() || !to.is_absolute() {
+        return Err("Expected absolute transfer paths".into());
+    }
+    Ok(from.components().next() != to.components().next())
+}
+
 pub(super) fn require_rename_drive(from: &Path, to: &Path) -> Result<(), String> {
-    if !from.is_absolute()
-        || !to.is_absolute()
-        || from.components().next() != to.components().next()
-    {
+    if changes_drive(from, to)? {
         return Err("A move between drives requires a verified move".into());
     }
     Ok(())

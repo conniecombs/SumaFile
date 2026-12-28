@@ -5,7 +5,7 @@ namespace SimpleFile.Core;
 // is accepted on a supervisor command line.
 internal static class BackgroundTransfers
 {
-    private const string Workspace = "background-v1";
+    internal const string Workspace = "background-v1";
     internal const string Supervisor = "SumaFile.Supervisor.exe";
     internal static string Profile => Path.Combine(SumaFilePaths.DataDirectory, Workspace, "profile");
     internal static string Install => Path.TrimEndingDirectorySeparator(AppContext.BaseDirectory);

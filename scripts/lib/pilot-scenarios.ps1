@@ -29,8 +29,13 @@ function Get-PilotScenarioRequirements($Modes) {
             ManagedTransactionJourneyJ5RepairsBaseBeforeRecoveringActivation = 6
         }
         Settings = @{
-            ManagedTransactionReadsAcrossPublicationButRefusesAHeldJournal = 1
+            ManagedTransactionReadsAcrossPublicationButRefusesAHeldJournal = 2
             ManagedTransactionDoesNotReinitializeADamagedJournal = 1
+            ManagedTransactionEnrollmentPreservesAnOrphanedJournal = 1
+            ManagedTransactionRefusesToReplaceAChangedSelection = 6
+            ManagedTransactionRecoveryStopsIfTheRollbackSelectionIsReplaced = 1
+            ManagedTransactionPreservesUnexpectedSelectionStreams = 1
+            ManagedTransactionPublicationPreservesLateArrivals = 2
             ManagedTransactionSettingsBindsApprovalAndRejectsStaleOrDamagedRequests = 1
             ManagedTransactionSettingsRecoversOnlyTheObservedWorker = 3
             ManagedTransactionSettingsReattachesToOnlyTheCapturedPause = 1
@@ -112,9 +117,32 @@ function Get-PilotScenarioRequirements($Modes) {
             LocalReplaceInterruptedHistoryProtectsEachFileAndBlocksReexecution = 10
             LocalVerifiedMoveInterruptedHistoryNeverReplaysEitherRename = 10
         }
+        $required.Publication = @{
+            LocalPublicationRechecksAcceptanceBeforeRename = 2
+            LocalPublicationRechecksAcceptanceBeforeFolderCreation = 2
+            LocalPublicationRechecksTheCommittedStageAfterAWait = 4
+            LocalPublicationKeepsTheSourceWhenMoveEvidenceChanges = 2
+            LocalPublicationPreservesBothObjectsIfTheExchangeJournalChanges = 3
+            LocalPublicationProtectsCopyHistoryBeforeRename = 2
+            LocalPublicationProtectsMoveHistoryBeforeRename = 4
+            LocalPublicationProtectsReplacementHistoryAtBothRenames = 4
+            LocalPublicationProtectsVerifiedMoveHistoryBeforeRestore = 2
+            LocalPublicationLeavesHistoryPendingIfEvidenceChangesAfterRename = 4
+            LocalPublicationChecksStageAtReceiptCommit = 3
+            LocalPublicationChecksReplacementAtReceiptCommit = 3
+            LocalPublicationChecksRetiredSourceAtReceiptCommit = 3
+        }
         $required.Replay = @{
             SharedRefreshProjectsOnlyTheReceiptsAtItsOriginalWatermark = 2
             SharedReplaySurvivesLostAckReplyWithoutDuplicatingHistory = 2
+            SharedProjectionBindsColumnsByNameBeforeAcknowledging = 2
+            SharedProjectionDoesNotAcknowledgeAlteredHistory = 4
+            AcknowledgementRefusesAnInconsistentWriter = 3
+            SharedProjectionRefusesAnotherOutcomeForTheSameIntent = 2
+            SharedProjectionRechecksTheTicketAfterReadingAPage = 2
+            SharedProjectionRefusesAnAckMissingFromTheTicket = 2
+            SharedProjectionChecksBothRevisionsOnAnAckOnlyPage = 2
+            SharedProjectionBindsReplayColumnsByName = 2
         }
     }
     if ($Modes.bridge) {

@@ -252,14 +252,15 @@ internal static partial class LocalCopyPilot
     internal static async Task<LocalCopyReceipt> GetReceiptAsync(NamedPipeJsonClient client, string profile, Guid id,
         CancellationToken ct = default)
     {
-        var snapshot = await ReadSnapshotAsync(client, profile, id, ct).ConfigureAwait(false);
+        // Projection below validates the receipt against the current ticket.
+        var snapshot = await FetchSnapshotAsync(client, id, null, ct).ConfigureAwait(false);
         // A read-only snapshot never attempts recovery. Only an explicit request
         // for a receipt may settle an abandoned acceptance under the ticket lease.
         var receipt = snapshot.Receipt ??
             await client.GetLocalCopyReceiptAsync(id.ToString("N"), ct).ConfigureAwait(false);
         if (snapshot.Acknowledged)
         {
-            Project(profile, id, receipt, ct);
+            Project(profile, id, receipt, ct, requireAcknowledged: true);
             return receipt;
         }
         return await ProjectAndAcknowledgeAsync(client, profile, id, receipt, ct).ConfigureAwait(false);
@@ -268,9 +269,16 @@ internal static partial class LocalCopyPilot
     internal static async Task<LocalCopySnapshot> ReadSnapshotAsync(NamedPipeJsonClient client, string profile,
         Guid id, CancellationToken ct, LocalCopySnapshot? previous = null)
     {
+        var snapshot = await FetchSnapshotAsync(client, id, previous, ct).ConfigureAwait(false);
+        if (snapshot.Receipt is { } receipt) ValidateReceipt(profile, id, receipt, ct, snapshot.Acknowledged);
+        return snapshot;
+    }
+
+    private static async Task<LocalCopySnapshot> FetchSnapshotAsync(NamedPipeJsonClient client, Guid id,
+        LocalCopySnapshot? previous, CancellationToken ct)
+    {
         var snapshot = await client.GetLocalCopySnapshotAsync(id.ToString("N"), ct).ConfigureAwait(false);
         ValidateSnapshot(id, snapshot, previous);
-        if (snapshot.Receipt is { } receipt) ValidateReceipt(profile, id, receipt, ct);
         return snapshot;
     }
 
@@ -420,21 +428,37 @@ internal static partial class LocalCopyPilot
             fields[1] != "0" && fields[5] != "0" && moved[5] != "0";
     }
 
-    internal static void ValidateChange(string profile, LocalCopyChange change, CancellationToken ct)
+    // Group a page by operation to open each ticket only once. A lone
+    // acknowledgement must match the terminal result from an earlier page.
+    internal static IReadOnlyList<LocalCopyReceipt> ValidateTickets(string profile, LocalCopyChange[] entries,
+        Func<string, LocalCopyReceipt?> earlier, CancellationToken ct)
     {
-        var id = Guid.ParseExact(change.OperationId, "N");
-        if (change.Receipt is { } receipt)
-            ValidateReceipt(profile, id, receipt, ct);
-        else if (!ReadProposal(profile, id, ct).Accepted)
-            throw new InvalidDataException("A profile change refers to an unaccepted local copy.");
+        List<LocalCopyReceipt>? previous = null;
+        foreach (var changes in entries.GroupBy(change => change.OperationId, StringComparer.Ordinal))
+        {
+            var id = Guid.ParseExact(changes.Key, "N");
+            var acknowledged = changes.Last().State == "acknowledged";
+            var receipt = changes.SingleOrDefault(change => change.Receipt is not null)?.Receipt;
+            if (acknowledged && receipt is null)
+            {
+                receipt = earlier(changes.Key) ?? throw new InvalidDataException("Missing acknowledged receipt.");
+                (previous ??= []).Add(receipt);
+            }
+            if (receipt is not null)
+                ValidateReceipt(profile, id, receipt, ct, acknowledged);
+            else if (!ReadIntent(profile, id, ct).Accepted)
+                throw new InvalidDataException("A profile change refers to an unaccepted local copy.");
+        }
+        return previous is null ? [] : previous;
     }
 
     internal const string CopyIntentTag = "local-copy-v1:create-only:staged:flush";
 
-    internal static void ValidateReceipt(string profile, Guid id, LocalCopyReceipt receipt, CancellationToken ct)
+    internal static void ValidateReceipt(string profile, Guid id, LocalCopyReceipt receipt, CancellationToken ct,
+        bool requireAcknowledged = false)
     {
         ValidateReceiptShape(id, receipt);
-        var proposal = ReadIntent(profile, id, ct);
+        var proposal = ReadIntent(profile, id, ct, receipt, requireAcknowledged);
         var (tag, success) = proposal.Layout switch
         {
             7 => ("local-move-v1:create-only:rename", "moved"),
@@ -453,15 +477,19 @@ internal static partial class LocalCopyPilot
             throw new InvalidDataException("The receipt does not match the accepted local copy.");
     }
 
-    internal static void Project(string profile, Guid id, LocalCopyReceipt receipt, CancellationToken ct)
+    internal static void Project(string profile, Guid id, LocalCopyReceipt receipt, CancellationToken ct,
+        bool requireAcknowledged = false)
     {
-        ValidateReceipt(profile, id, receipt, ct);
+        ValidateReceipt(profile, id, receipt, ct, requireAcknowledged);
         // Apply the receipt key and the original Undo revision in one transaction.
         // Replaying an old receipt must never adopt a replacement at the same path.
         using var db = new LocalDatabase(Path.Combine(profile, "copy-history.db"), ct);
         db.Execute("PRAGMA synchronous=FULL;");
         using var transaction = db.Begin();
-        Project(db, receipt);
+        EnsureHistory(db);
+        using var projection = new LocalCopyProjection(db);
+        projection.RequireWritable();
+        projection.Write(receipt);
         transaction.Commit();
     }
 
@@ -473,31 +501,6 @@ internal static partial class LocalCopyPilot
                 destination TEXT NOT NULL, revision TEXT, source_revision TEXT NOT NULL,
                 sequence INTEGER NOT NULL, reason TEXT NOT NULL, undo_eligible INTEGER NOT NULL);
             """);
-
-    // The caller owns the transaction so replay can commit a complete page at once.
-    internal static void Project(LocalDatabase db, LocalCopyReceipt receipt)
-    {
-        EnsureHistory(db);
-        using var insert = db.Prepare("INSERT INTO copy_history VALUES(?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(receipt_id) DO NOTHING");
-        insert.Bind(1, receipt.ReceiptId).Bind(2, receipt.OperationId).Bind(3, receipt.AttemptId).Bind(4, receipt.IntentDigest)
-            .Bind(5, receipt.Status).Bind(6, receipt.Source).Bind(7, receipt.Destination).Bind(8, receipt.Revision)
-            .Bind(9, receipt.SourceRevision).Bind(10, receipt.Sequence).Bind(11, receipt.Reason)
-            .Bind(12, receipt.UndoEligible ? 1 : 0).Run();
-        if (db.Changes == 0)
-        {
-            using var prior = db.Prepare("""
-                SELECT operation_id,attempt_id,intent_digest,status,source,destination,revision,
-                       source_revision,sequence,reason,undo_eligible
-                FROM copy_history WHERE receipt_id=?
-                """);
-            if (!prior.Bind(1, receipt.ReceiptId).Read() || prior.Text(0) != receipt.OperationId || prior.Text(1) != receipt.AttemptId
-                || prior.Text(2) != receipt.IntentDigest || prior.Text(3) != receipt.Status || prior.Text(4) != receipt.Source
-                || prior.Text(5) != receipt.Destination || prior.String(6) != receipt.Revision
-                || prior.Text(7) != receipt.SourceRevision || prior.Long(8) != receipt.Sequence
-                || prior.Text(9) != receipt.Reason || prior.Int(10) != (receipt.UndoEligible ? 1 : 0))
-                throw new InvalidDataException("The receipt conflicts with a previously recorded copy.");
-        }
-    }
 
     // Rehydrate only a projected, still-owned destination. The returned result
     // carries the original revision so UndoStack also rechecks it at use time.
@@ -523,13 +526,7 @@ internal static partial class LocalCopyPilot
         ValidateReceipt(profile, id, receipt, ct);
         if (!receipt.UndoEligible) return false;
         using var db = new LocalDatabase(Path.Combine(profile, "copy-history.db"), ct, readOnly: true);
-        using var query = db.Prepare("""
-            SELECT 1 FROM copy_history WHERE receipt_id=? AND operation_id=? AND attempt_id=? AND intent_digest=?
-                AND source=? AND destination=? AND revision=? AND source_revision=? AND sequence=2
-                AND status='completed' AND reason=? AND undo_eligible=1
-            """);
-        return query.Bind(1, receipt.ReceiptId).Bind(2, receipt.OperationId).Bind(3, receipt.AttemptId)
-                .Bind(4, receipt.IntentDigest).Bind(5, receipt.Source).Bind(6, receipt.Destination)
-                .Bind(7, receipt.Revision).Bind(8, receipt.SourceRevision).Bind(9, receipt.Reason).Read();
+        using var projection = new LocalCopyProjection(db);
+        return projection.Contains(receipt);
     }
 }

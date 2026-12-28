@@ -262,6 +262,39 @@ thread_local! {
     pub(super) static SOURCE_PROBES: std::cell::Cell<(usize, usize)> = const { std::cell::Cell::new((0, 0)) };
 }
 
+pub(super) fn require_exact_target(item: &super::TransferItem, _pass: &str) -> Result<(), String> {
+    let path = Path::new(item.destination.trim());
+    let result = require_ordinary_name(path);
+    #[cfg(all(windows, feature = "durable-transfers"))]
+    if result.is_err()
+        && item.action == "create-only"
+        && crate::local_copy::owns_ready(_pass, &item.source, path)
+    {
+        return Ok(());
+    }
+    result
+}
+
+pub(super) fn require_ordinary_name(path: &Path) -> Result<(), String> {
+    let Some(name) = path.file_name() else {
+        return Ok(());
+    };
+    // Win32 can address the same file through a trailing dot, whitespace
+    // or a named data stream. Directory enumeration already returns its leaf.
+    #[cfg(windows)]
+    let name = name.to_str().map_or(name, |part| {
+        let base = part.split_once(':').map_or(part, |(base, _)| base);
+        std::ffi::OsStr::new(base.trim_end_matches(['.', ' ']))
+    });
+    if sumafile_transfer::paths::is_recovery_name(name) {
+        return Err(format!(
+            "File name reserved for transfer recovery: {}",
+            path.display()
+        ));
+    }
+    Ok(())
+}
+
 /// Shared by ordinary and exact-item planning. Later opened-handle checks
 /// still use the version actually read by the worker.
 pub(super) fn source_details(
@@ -279,7 +312,9 @@ pub(super) fn source_details(
         }
     });
     check_cancelled(cancel)?;
-    result.map_err(|error| format!("Failed to stat {path}: {error}"))
+    let (source, metadata) = result.map_err(|error| format!("Failed to stat {path}: {error}"))?;
+    require_ordinary_name(&source)?;
+    Ok((source, metadata))
 }
 
 /// Decide where a top-level item goes. Directories merge into an existing

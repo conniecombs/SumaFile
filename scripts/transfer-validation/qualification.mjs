@@ -4,6 +4,7 @@ import { readFileSync } from 'node:fs';
 import { settings } from './options.mjs';
 import { assess, median, workloads } from './performance.mjs';
 import { schema } from './report.mjs';
+import { validDrivers, validSource } from './inputs.mjs';
 
 const regression = 'performance-regression';
 const commit = /^[0-9a-f]{40}$/;
@@ -32,7 +33,9 @@ function inputs(reports) {
 
   let end = -Infinity;
   for (const r of [...calibrations, ...comparisons]) {
-    assert(r.schema === schema && Array.isArray(r.warnings), 'invalid report schema');
+    // A historical baseline can predate checkout fingerprints. Keep those
+    // sessions identifiable, and never mix schemas within one revision.
+    assert((r.schema === 1 || r.schema === schema) && Array.isArray(r.warnings), 'invalid report schema');
     const start = Date.parse(r.started);
     assert(start >= end && Date.parse(r.finished) > start, 'duplicate, overlapping or out-of-order sessions');
     end = Date.parse(r.finished);
@@ -43,6 +46,13 @@ function inputs(reports) {
     assert(r.options.runs >= 7, 'at least seven trials required');
     const paired = r.modules.includes(regression);
     const reference = paired ? comparisons[0] : calibrations[0];
+    assert.equal(r.schema, reference.schema, 'source schema mismatch');
+    if (r.schema === 1) assert(!('source' in r || 'drivers' in r), 'unexpected legacy source');
+    else {
+      assert(validSource(r.source, r.workingTree?.base ?? r.sha), 'invalid checkout source');
+      assert.deepEqual(r.source, reference.source, 'checkout source mismatch');
+      assert(validDrivers(r), 'invalid benchmark driver identity');
+    }
     assert.deepEqual(r.options, reference.options, 'session options mismatch');
     assert.equal(r.sha, reference.sha, 'revision mismatch');
     assert.deepEqual(r.workingTree, paired ? workingTree : undefined, 'working-tree build mismatch');
@@ -58,7 +68,11 @@ function inputs(reports) {
   assert.deepEqual(common(calibrations[0].options), common(comparisons[0].options), 'calibration options mismatch');
   const baseline = comparisons[0].options.baseline;
   assert(baseline === 'HEAD^' || baseline === baselineSha, 'baseline reference mismatch');
-  return { calibrations, comparisons, baselineSha, candidateSha, workingTree, provider, machine };
+  return {
+    calibrations, comparisons, baselineSha, candidateSha, workingTree, provider, machine,
+    baselineSource: calibrations[0].source ?? null,
+    candidateSource: comparisons[0].source ?? null,
+  };
 }
 
 function summarize(rows, started, missing) {

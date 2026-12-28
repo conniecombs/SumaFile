@@ -70,8 +70,11 @@ internal sealed partial class ExplorerEngineRoute
             var missing = parentMissing || allowCreation && LocalCopyScope.Vacant(to);
             if (missing) LocalCopyPilot.RequireFolderPair(_profile, from, to);
             else pins.Pin(to);
-            folders.Add(new(from, to, CheckFolder(from), missing ? null : CheckFolder(to),
-                LocalCopyScope.Identity(from), parentMissing ? null : LocalCopyScope.Identity(to)));
+            var fromParent = LocalCopyScope.Identity(from);
+            var toParent = parentMissing ? null : LocalCopyScope.Identity(to);
+            if (missing && toParent is not null)
+                new TransferParents(fromParent, toParent).RequireFolderDrives(from, to);
+            folders.Add(new(from, to, CheckFolder(from), missing ? null : CheckFolder(to), fromParent, toParent));
             int before = files.Count;
             // One level at a time. Check each child before it can become
             // an enumeration root. Do not hide inaccessible or system items.

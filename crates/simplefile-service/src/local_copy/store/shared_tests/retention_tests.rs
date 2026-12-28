@@ -96,6 +96,7 @@ pub(super) fn projection(profile: &Path) -> Connection {
 fn settle(profile: &Path, shared: &Shared, db: &Connection, id: &str) {
     let mut job = attached(profile, shared, id);
     job.accept("source").unwrap();
+    job.record_test_stage();
     let r = job
         .finish("completed", "published", Some("1.2.3.4.5.6".into()))
         .unwrap();

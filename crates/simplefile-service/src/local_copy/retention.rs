@@ -2,7 +2,7 @@
 //! command identities, stage records, sequence slots and original checksum
 //! remain intact. Clients always see the same complete, immutable receipt.
 use super::{catalog::error, migration, LocalCopyChange, LocalCopyReceipt};
-use rusqlite::{params, Connection, OpenFlags, TransactionBehavior};
+use rusqlite::{params, Connection, OpenFlags};
 use serde::{Deserialize, Serialize};
 use simplefile_core::checksum::sha256_bytes;
 use std::path::Path;
@@ -243,9 +243,7 @@ pub(super) fn compact(
     let mut changed = 0;
     let mut after = 0;
     loop {
-        let tx = db
-            .transaction_with_behavior(TransactionBehavior::Immediate)
-            .map_err(error)?;
+        let tx = super::transaction::catalog(db)?;
         let format = version(&tx, "main")?;
         let history = if format % 2 == 0 {
             "AND NOT EXISTS(SELECT 1 FROM history_actions h WHERE h.operation=t.operation)"

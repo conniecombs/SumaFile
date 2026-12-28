@@ -1554,6 +1554,21 @@ pub(crate) fn copy_selection(
                                     let entry = entry_res
                                         .map_err(|e| Failure::io("Read directory", &src_dir, e))?;
                                     let name = entry.file_name();
+                                    // A retained sibling belongs to its receipt. A copy omits
+                                    // it like Compare. A move must leave its parent in place
+                                    // and report that the folder could not be emptied.
+                                    if sumafile_transfer::paths::is_recovery_name(&name) {
+                                        if delete_source {
+                                            return Err(Failure::new(
+                                                format!(
+                                                    "Folder contains transfer recovery data: {}",
+                                                    src_dir.display()
+                                                ),
+                                                false,
+                                            ));
+                                        }
+                                        continue;
+                                    }
                                     if earlier.contains(&name) {
                                         continue;
                                     }

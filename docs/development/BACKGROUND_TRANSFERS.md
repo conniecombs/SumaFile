@@ -60,6 +60,10 @@ pilot cut points, worker hold or test root option.
   Explorer closes. Files wait for the directory receipts. Layout 11 binds
   a same-volume creation. Layout 12 binds the source and destination
   volumes and the new directory identity for a cross-volume creation.
+  For new folders, the drive letters and pinned volume serials must agree
+  on whether the drives differ. Two letters with identical serials are
+  ambiguous. Creation stops before acceptance and prior receipts remain
+  readable with either drive disconnected.
   The managed trial reader remains restricted to its supported layouts.
 - If a window exits during a conflict decision, use **Interrupted copy…**
   in the monitor. **Recheck** verifies the original selection, both parents,
@@ -80,6 +84,19 @@ pilot cut points, worker hold or test root option.
   the profile volume retained files use the existing *.kept convention.
   These are recovery data. A transfer receipt can outlive the original
   storage. Receipt compaction does not purge retained file contents.
+- After stopping the engine, Sync, the file name catalog and new-file
+  workflows ignore recovery siblings. The reserved name is `.sumafile-`
+  followed by exactly 32 hexadecimal digits and `.ready`, `.undo` or
+  `.original`, ignoring case. A name like `photo.ready` is an ordinary file.
+  Folder comparisons and file-by-file copies skip these siblings. A merge
+  move reports an incomplete move if it finds one. Selecting a recovery
+  file for an ordinary transfer or targeting it in a retry is refused.
+  Only the active, accepted replacement can stage its own ready copy.
+  Sync also rejects folders that contain or sit inside the profile's
+  background transfer workspace or sync databases, including for restores.
+  A whole-folder rename can still move the folder and its contents together.
+  Leave the parent in place while a receipt needs its original path for
+  review or Undo.
 - Jobs in **Saved transfers…** are explicit imports from the ordinary queue.
   Only checksum-valid, unstarted, single-file copies and moves without a stored policy
   qualify. The selection must still identify a plain file, its two parents,
@@ -144,6 +161,39 @@ appears in the next scan. Live progress and control availability are
 separate observations. Before settling or acknowledging a job the engine
 checks the claimed proposal, ticket and catalog inside the same SQLite
 write transaction. If they disagree, it leaves the outcome untouched.
+
+The desktop compares each terminal receipt with the proposal and saved
+outcome in one ticket snapshot. It checks the exact row in the local
+[history projection](../../src-winui/SimpleFile.Core/LocalCopyProjection.cs)
+before committing a page and sending acknowledgements. A changed ticket,
+a conflicting history row or a missing acknowledgement stops replay.
+When an acknowledgement arrives on a later page, the desktop also checks
+the earlier history row against the terminal ticket before advancing the
+cursor. The ticket can be ahead of the page if the engine acknowledged a result
+after the scan started. After correcting the storage problem, refresh to
+read the same receipts without repeating the copies.
+
+Only the worker that committed acceptance can finish a live publication.
+After a pause it checks its acceptance against the ticket and catalog
+before creating a folder, renaming a file or publishing a staged copy.
+The exact staging path and file identity must still match the worker's
+record. A verified move checks again before retiring its original.
+An exchange also checks each recorded rename before the next step.
+After the last rename, the worker checks the staging record and any
+exchange journal again in the transaction that writes the receipt.
+If this evidence changed, a valid ticket records `needsReview` with
+`ownershipUncertain`. The reservation stays in place. Restarting the
+engine cannot repeat the transfer or make Undo available.
+
+Before each Undo or Redo rename the worker checks the acknowledged receipt,
+the full command history and the exact pending command in one database
+snapshot. It checks them again when recording the outcome. A damaged
+exchange journal can leave the command pending even if both files moved.
+Once you choose to preserve an interruption, that command stays on record
+for review and cannot authorize another rename.
+If a check fails, inspect both locations. A verified copy may already
+be visible or the original may already be parked. A damaged ticket
+can prevent settlement until its evidence is available again.
 
 History navigation reads only IDs from the existing receipt projection,
 in descending order of terminal event sequence. A late acknowledgement
@@ -229,6 +279,14 @@ transfer must have released it. Admission also checks that each job has
 an unbroken sequence of acceptance, outcome and acknowledgement up to
 its latest event. A missing acceptance, an orphan acknowledgement or an
 unknown outcome blocks admission even when aggregate counts balance.
+
+For a move or replacement, the engine checks the destination, the name
+being changed and its file identity in one pass over outstanding claims.
+Undo and Redo can supply a second identity for an exchange. The engine
+reads competing copy tickets before taking the write lock, then checks
+that the set of claims is unchanged under the lock. Direct renames keep
+their move guard. Staged moves and replacements keep their copy claim so
+recovery can identify the original and staged files after an interruption.
 
 ## Local qualification
 
@@ -328,6 +386,23 @@ service. A separate process test kills a launcher after it hands the
 writer handles to a child. Both the engine and Setup stay blocked while
 that child completes a write. Run the full fixture and release matrices
 separately.
+
+### Measure admission with a long history
+
+Use a disposable fixed NTFS test directory for `TEMP` and `TMP`. Run
+the following with a warm Release build on an idle machine.
+
+```powershell
+cargo test --offline --locked --release -p simplefile-service --features engine-pilot --lib measure_mixed_local_intents -- --ignored --nocapture
+```
+
+The fixture settles 3,072 copy tickets, then alternates 128 copies with
+128 direct moves. It measures the time to check and commit each intent,
+including the move's pending-copy checks. Paths and revisions are
+synthetic. The SQLite tickets, reservations and commits are real. It
+reopens the catalog and checks the final event count. Compare the sorted
+microsecond samples for each route across runs, reversing the build order
+between pairs. Use the transfer load test for actual file publication.
 
 ### Measure a stalled observer
 

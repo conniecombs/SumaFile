@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.IO.Pipes;
+using System.Runtime.ExceptionServices;
 using System.Security.Cryptography;
 using SimpleFile.Core;
 using SimpleFile.Core.Storage;
@@ -332,7 +333,8 @@ public sealed partial class LocalCopyPilotTests
         }
         var crash = cut is not (null or "hold-before-promotion" or "hold-after-acceptance"
             or "hold-before-move-rename" or "hold-after-replace-park" or "hold-before-source-retirement"
-            or "hold-before-folder-create");
+            or "hold-after-history-intent" or "hold-after-history-park" or "hold-before-history-outcome"
+            or "hold-before-folder-create" or "hold-before-receipt");
         using var job = JobObject.CreateKillOnCloseOnly();
         using var process = Process.Start(start)!;
         try
@@ -343,6 +345,7 @@ public sealed partial class LocalCopyPilotTests
             var secret = Convert.ToHexString(RandomNumberGenerator.GetBytes(32));
             await process.StandardInput.WriteLineAsync(secret);
             process.StandardInput.Close();
+            Exception? scenarioFailure = null;
             try
             {
                 await using var client = await NamedPipeJsonClient.ConnectAsync(pipe, TimeSpan.FromSeconds(10),
@@ -350,14 +353,22 @@ public sealed partial class LocalCopyPilotTests
                         BackendSession.ServerProcessId(stream), process.Id), token);
                 var handshake = await client.HandshakeAsync(secret, token);
                 Assert.Equal(Protocol.PilotDomainMethodCount, handshake.MethodCount);
-                await exercise(client);
-                if (!crash) await client.ShutdownAsync(token);
+                if (crash) await exercise(client);
+                else
+                {
+                    // On a failed assertion let the worker drop its directory pins
+                    // normally. Killing it here can hide the assertion behind a
+                    // sharing violation when the fixture deletes its profile.
+                    scenarioFailure = await Record.ExceptionAsync(() => exercise(client));
+                    await client.ShutdownAsync(token);
+                }
             }
             catch (Exception error) when (process.HasExited)
             {
                 throw new InvalidOperationException($"Copy fixture exited with {process.ExitCode}: {await stderr}", error);
             }
             await process.WaitForExitAsync(token);
+            if (scenarioFailure is not null) ExceptionDispatchInfo.Capture(scenarioFailure).Throw();
             Assert.True(process.ExitCode == (crash ? 86 : 0), await stderr);
             var events = (await stdout).Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries);
             if (crash) Assert.Contains($"{id:N} {cut}", events);

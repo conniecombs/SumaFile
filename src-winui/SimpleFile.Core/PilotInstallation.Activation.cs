@@ -21,8 +21,8 @@ internal sealed partial class PilotInstallation
         string trialMode, string startupMode)
     {
         target = target.Snapshot();
-        using var writer = FileRevision.AcquirePilotTransitionLock(_root, "selection.lock");
-        var state = Read();
+        using var writer = new SelectionWriter(this);
+        var state = writer.Read();
         using var portable = PilotPortable.Validate(_root, state);
         if (portable is not null && consent.BridgeSignature is not null)
             throw new InvalidDataException("Portable roots cannot be bridged.");
@@ -64,45 +64,46 @@ internal sealed partial class PilotInstallation
                 Phase = PilotPhase.Quiescing, Consent = consent, Revision = checked(state.Revision + 1),
                 Evidence = owners, Candidate = target, Result = "Admission closed",
             };
-            Save(state);
+            writer.Save(state);
         }
         cut?.Invoke(state.Phase);
+        writer.RequireCurrent();
         try
         {
-            state = await DrainAsync(build, state, cut, ct);
+            state = await DrainAsync(writer, build, state, cut, ct);
             RequireExits(state);
             state = SealProfiles(state, ct);
-            state = Publish(state, PilotPhase.Ready, "All owners verified");
+            state = writer.Publish(state, PilotPhase.Ready, "All owners verified");
             cut?.Invoke(state.Phase);
             previous.Revalidate();
             candidate.Revalidate();
             RequireCurrentConsent(consent, ct);
-            state = Publish(state, PilotPhase.Trial, "Testing candidate");
+            state = writer.Publish(state, PilotPhase.Trial, "Testing candidate");
             cut?.Invoke(state.Phase);
-            await ProbeAsync(state, candidate, trialMode, ct);
+            await ProbeAsync(writer, state, candidate, trialMode, ct);
 
             // Selection changes atomically, but ordinary startup remains
             // blocked until a separate postcommit readiness check succeeds.
             RequireSwitch();
-            state = Publish(state with { Predecessor = state.Selected, Selected = target,
+            state = writer.Publish(state with { Predecessor = state.Selected, Selected = target,
                 SequenceFloor = target.Sequence }, PilotPhase.Committed, "Awaiting startup readiness");
             cut?.Invoke(state.Phase);
-            await ProbeAsync(state, candidate, startupMode, ct);
+            await ProbeAsync(writer, state, candidate, startupMode, ct);
             var retention = CaptureRetention(state, previous);
             RequireSwitch();
             // The registration and both shortcut projections become visible
             // in the same durable record that reopens admission.
-            return Publish(state with { Candidate = null, Registration = bridge?.Projection ?? state.Registration,
+            return writer.Publish(state with { Candidate = null, Registration = bridge?.Projection ?? state.Registration,
                     Retention = retention },
                 PilotPhase.Stable, "Candidate ready");
         }
         catch (PilotTrialExitUnverified)
         {
-            return Publish(Read(), PilotPhase.Rescue, "Trial exit not confirmed. Admission remains closed.");
+            return writer.Publish(writer.Read(), PilotPhase.Rescue, "Trial exit not confirmed. Admission remains closed.");
         }
         catch (Exception error) when (ExpectedFailure(error))
         {
-            return await ResolveAsync(build, Read(), bridge, cut);
+            return await ResolveAsync(writer, build, writer.Read(), bridge, cut);
         }
 
         void RequireSwitch()
@@ -120,8 +121,8 @@ internal sealed partial class PilotInstallation
     // candidate bytes. It returns to the last verified graph or stays closed.
     internal async Task<PilotSelection> RecoverAsync(PilotGeneration build, PilotConsent? expected = null)
     {
-        using var writer = FileRevision.AcquirePilotTransitionLock(_root, "selection.lock");
-        var state = Read();
+        using var writer = new SelectionWriter(this);
+        var state = writer.Read();
         using var portable = PilotPortable.Validate(_root, state);
         if (state.Runtime != build.Digest) throw new InvalidDataException("Wrong recovery runtime.");
         if (expected is not null && state.Consent != expected)
@@ -130,32 +131,32 @@ internal sealed partial class PilotInstallation
         try
         {
             using var bridge = PilotBridge.Verify(build, _root, state.Consent!, state.Publisher);
-            return await ResolveAsync(build, state, bridge);
+            return await ResolveAsync(writer, build, state, bridge);
         }
         catch (Exception error) when (ExpectedFailure(error))
         {
-            return Publish(Read(), PilotPhase.Rescue, "Recovery could not verify installation ownership.");
+            return writer.Publish(writer.Read(), PilotPhase.Rescue, "Recovery could not verify installation ownership.");
         }
     }
 
-    private async Task<PilotSelection> ResolveAsync(PilotGeneration build, PilotSelection state, PilotBridge? bridge,
-        Action<PilotPhase>? cut = null)
+    private async Task<PilotSelection> ResolveAsync(SelectionWriter writer, PilotGeneration build,
+        PilotSelection state, PilotBridge? bridge, Action<PilotPhase>? cut = null)
     {
         if (state.AllowsLaunch || state.Phase == PilotPhase.Rescue) return state;
-        if (state.Phase is PilotPhase.Quiescing or PilotPhase.Draining) return await DeferAsync(build, state, bridge);
+        if (state.Phase is PilotPhase.Quiescing or PilotPhase.Draining) return await DeferAsync(writer, build, state, bridge);
         var previous = state.Selected.Digest == state.Consent!.Source ? state.Selected : state.Predecessor;
-        state = Publish(state, PilotPhase.RollingBack, "Rechecking predecessor against current state");
+        state = writer.Publish(state, PilotPhase.RollingBack, "Rechecking predecessor against current state");
         cut?.Invoke(state.Phase);
         try
         {
             if (previous is null || previous.Digest != state.Consent!.Source) throw new InvalidDataException();
             using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(20));
             using var inventory = previous.Verify(_root, state.Publisher, previous.Sequence - 1);
-            await ProbeAsync(state, inventory, "normal", timeout.Token);
+            await ProbeAsync(writer, state, inventory, "normal", timeout.Token);
             bridge?.Revalidate();
             inventory.Revalidate();
             timeout.Token.ThrowIfCancellationRequested();
-            return Publish(state with
+            return writer.Publish(state with
             {
                 Selected = previous, Candidate = null,
                 Predecessor = state.Predecessor?.Digest == previous.Digest ? null : state.Predecessor,
@@ -163,11 +164,12 @@ internal sealed partial class PilotInstallation
         }
         catch (Exception error) when (ExpectedFailure(error))
         {
-            return Publish(state, PilotPhase.Rescue, "Rollback cannot be verified. Admission remains closed.");
+            return writer.Publish(state, PilotPhase.Rescue, "Rollback cannot be verified. Admission remains closed.");
         }
     }
 
-    private async Task ProbeAsync(PilotSelection state, PilotInventory inventory, string mode, CancellationToken ct)
+    private async Task ProbeAsync(SelectionWriter writer, PilotSelection state, PilotInventory inventory,
+        string mode, CancellationToken ct)
     {
         RequireExits(state);
         CheckProfiles(state, ct);
@@ -177,9 +179,10 @@ internal sealed partial class PilotInstallation
         inventory.RequireReaders(state.Version);
         for (int i = 0; i < state.Evidence.Length; i++)
         {
+            writer.RequireCurrent();
             var proof = state.Evidence[i];
             var receipt = await PilotHealthTrial.RunAsync(inventory, state.Consent!.Transaction, proof, mode, ct,
-                () => ShadowReady?.Invoke(state.Phase))
+                () => { ShadowReady?.Invoke(state.Phase); writer.RequireCurrent(); })
                 ?? throw new IOException("No valid health receipt.");
             state.Evidence[i] = state.Phase switch
             {
@@ -194,13 +197,6 @@ internal sealed partial class PilotInstallation
         RequireExits(state);
         CheckProfiles(state, ct);
         ct.ThrowIfCancellationRequested();
-    }
-
-    private PilotSelection Publish(PilotSelection state, PilotPhase phase, string result)
-    {
-        var next = state with { Phase = phase, Result = result };
-        Save(next);
-        return next;
     }
 
     private static void RequireCurrentConsent(PilotConsent consent, CancellationToken ct)

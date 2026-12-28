@@ -47,6 +47,7 @@ public enum SyncGroup { Changes, ToRight, ToLeft, DeleteRight, DeleteLeft, Confl
 /// </summary>
 public sealed partial class SyncPlan : IDisposable
 {
+    private readonly SyncStorage _storage;
     private readonly FileStream _lease;
     private string _file;
     private string? _versionsFile;
@@ -56,7 +57,7 @@ public sealed partial class SyncPlan : IDisposable
     private long _leftCount, _rightCount, _unchanged, _timeDifferences, _interrupted;
     private int _running;
     private bool _disposed;
-    public SyncPair Pair { get; }
+    public SyncPair Pair => _storage.Pair;
     public SyncSummary Summary { get; private set; } = new();
     public bool HasHistory { get; private set; }
 
@@ -70,11 +71,9 @@ public sealed partial class SyncPlan : IDisposable
         var normalized = pair.Normalize();
         // An unsaved edit may share its ID with a saved pair. Isolate its
         // working inventory and keep only receipts needed to restore versions.
-        Pair = oneOff ? normalized with { Id = Guid.NewGuid(), LastRun = null } : normalized;
-        var root = Path.Combine(profile ?? SumaFilePaths.DataDirectory, "sync", Pair.Id.ToString("N"));
-        if (SyncPaths.Under(root, Pair.Left) || SyncPaths.Under(root, Pair.Right))
-            throw new InvalidDataException("The sync database must be outside the folders being synced.");
-        Directory.CreateDirectory(root);
+        if (oneOff) normalized = normalized with { Id = Guid.NewGuid(), LastRun = null };
+        _storage = new SyncStorage(normalized, profile ?? SumaFilePaths.DataDirectory);
+        var root = _storage.PairDirectory;
         _lease = new FileStream(Path.Combine(root, "pair.lock"), oneOff ? FileMode.CreateNew : FileMode.OpenOrCreate,
             FileAccess.ReadWrite, FileShare.None, 1, oneOff ? FileOptions.DeleteOnClose : FileOptions.None);
         _file = Path.Combine(root, oneOff ? "preview.db" : "plan.db");
@@ -210,8 +209,8 @@ public sealed partial class SyncPlan : IDisposable
 
     private void Scan(IProgress<SyncProgress>? progress, CancellationToken token)
     {
-        _resolvedLeft = SyncPaths.VerifyRoot(Pair.Left);
-        _resolvedRight = SyncPaths.VerifyRoot(Pair.Right);
+        _resolvedLeft = _storage.VerifyRoot(Pair.Left);
+        _resolvedRight = _storage.VerifyRoot(Pair.Right);
         _leftIdentity = SyncPaths.RootIdentity(Pair.Left);
         _rightIdentity = SyncPaths.RootIdentity(Pair.Right);
         if (SyncPaths.Under(_resolvedLeft, _resolvedRight) || SyncPaths.Under(_resolvedRight, _resolvedLeft)

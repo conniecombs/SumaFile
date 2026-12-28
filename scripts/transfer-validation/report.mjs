@@ -2,8 +2,9 @@ import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { matrix } from './options.mjs';
 import { isDeepStrictEqual } from 'node:util';
+import { validDrivers, validSource } from './inputs.mjs';
 
-export const schema = 1;
+export const schema = 2;
 export function failed(report) {
   return report.tests.some(t => !t.passed) || report.modules.some(id => !report.tests.some(t => t.module === id));
 }
@@ -35,15 +36,21 @@ export function combine(options, sha, parts, provider = 'github-hosted') {
     performance: [],
     resources: [],
     machines: [],
+    drivers: {},
   };
-  for (const { group, modules } of matrix(options).include) {
-    const found = parts.filter(p => p.group === group);
+  const expected = matrix(options).include;
+  if (parts.some(p => !expected.some(row => row.group === p?.group)))
+    result.tests.push(failure('infrastructure', 'group coverage', 'Unexpected group report'));
+  for (const { group, modules } of expected) {
+    const found = parts.filter(p => p?.group === group);
     const [r] = found;
     if (
       found.length !== 1 ||
       r.schema !== schema ||
       r.sha !== sha ||
       r.provider !== provider ||
+      !validSource(r.source, sha) ||
+      (result.source && !isDeepStrictEqual(r.source, result.source)) ||
       !isDeepStrictEqual(r.options, { ...options, modules }) ||
       !isDeepStrictEqual(r.modules, modules) ||
       !Array.isArray(r.tests) ||
@@ -51,12 +58,16 @@ export function combine(options, sha, parts, provider = 'github-hosted') {
       !Array.isArray(r.performance) ||
       !Array.isArray(r.resources) ||
       r.tests.some(
-        t => typeof t.passed !== 'boolean' || (!modules.includes(t.module) && t.module !== 'infrastructure'),
-      )
+        t => typeof t?.passed !== 'boolean' || (!modules.includes(t.module) && t.module !== 'infrastructure'),
+      ) ||
+      r.status !== (failed(r) ? 'failed' : 'passed') ||
+      (r.status === 'passed' && !validDrivers(r))
     ) {
       result.tests.push(failure('infrastructure', group, 'Missing, duplicate or mismatched group report'));
       continue;
     }
+    result.source ??= r.source;
+    result.drivers[group] = r.drivers;
     if (r.started < result.started) result.started = r.started;
     result.machines.push({ group, ...r.machine });
     for (const key of ['tests', 'warnings', 'performance', 'resources']) result[key].push(...r[key]);
@@ -89,6 +100,7 @@ function markdown(r) {
     '## Transfer Engine Validation • ' + (failed(r) ? 'FAIL' : 'PASS'),
     '',
     '`' + r.sha + '` · ' + r.options.profile + ' · seed `' + r.options.seed + '` · ' + r.provider,
+    ...(r.source ? ['', 'Checkout SHA-256 `' + r.source.sha256 + '` · ' + r.source.files + ' files'] : []),
     '',
     '| Module | Passed | Failed | Seconds |',
     '| --- | ---: | ---: | ---: |',
@@ -154,6 +166,8 @@ export function writeReport(dir, r, history = []) {
     'IntegrityReport.json',
     json({
       sha: r.sha,
+      source: r.source,
+      drivers: r.drivers,
       seed: r.options.seed,
       tests: r.tests.filter(t =>
         [
@@ -228,6 +242,8 @@ export function writeReport(dir, r, history = []) {
     json({
       schema,
       sha: r.sha,
+      source: r.source,
+      drivers: r.drivers,
       options: { ...r.options, baseline: baseline ?? r.options.baseline },
       command: r.options.physical
         ? null

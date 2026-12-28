@@ -5,6 +5,62 @@ use super::{
     ack, assert_committed, attached, checksum, fixture, params, Job, SetAdmission, FIRST, SECOND,
 };
 use crate::local_copy::catalog;
+use crate::local_copy::store::WriteIntent;
+
+#[test]
+fn a_change_to_the_catalog_schema_blocks_admission_and_control() {
+    fixture(|profile, shared| {
+        let mut job = attached(profile, &shared, FIRST);
+        job.db
+            .execute_batch(
+                "CREATE TRIGGER catalog.drift AFTER UPDATE ON profile
+                 BEGIN DELETE FROM pending; END",
+            )
+            .unwrap();
+        let freeze = || {
+            Some(SetAdmission {
+                epoch: "session".into(),
+                command_id: SECOND.into(),
+                expected_version: 0,
+                frozen: true,
+            })
+        };
+        assert!(job.accept("source-revision").is_err());
+        assert!(shared.control("session", freeze()).is_err());
+        job.db.execute_batch("DROP TRIGGER catalog.drift").unwrap();
+        assert_committed(profile, &shared, 0);
+        job.accept("source-revision").unwrap();
+        assert_committed(profile, &shared, 1);
+        assert!(shared.control("session", freeze()).unwrap().frozen);
+    });
+}
+
+#[test]
+fn a_late_ticket_trigger_cannot_erase_staging_or_authorize_publication() {
+    fixture(|profile, shared| {
+        let mut job = attached(profile, &shared, FIRST);
+        job.accept("source-revision").unwrap();
+        let drift = "CREATE TRIGGER drift AFTER UPDATE ON copy_attempt
+                     BEGIN DELETE FROM copy_stage; END";
+        job.db.execute_batch(drift).unwrap();
+        assert!(job
+            .record_stage(std::path::Path::new("stage"), "v.f")
+            .is_err());
+        job.db.execute_batch("DROP TRIGGER drift").unwrap();
+        job.record_test_stage();
+        job.db.execute_batch(drift).unwrap();
+        assert!(job.require_write(WriteIntent::Transfer).is_err());
+        assert!(job
+            .finish("completed", "published", Some("owned".into()))
+            .is_err());
+        job.db.execute_batch("DROP TRIGGER drift").unwrap();
+        assert_committed(profile, &shared, 1);
+        job.require_write(WriteIntent::Transfer).unwrap();
+        job.finish("completed", "published", Some("owned".into()))
+            .unwrap();
+        assert_committed(profile, &shared, 2);
+    });
+}
 
 fn reserve(job: &Job, destination: &str) {
     job.db
@@ -53,6 +109,7 @@ fn settled_work_cannot_be_acknowledged_with_a_leftover_reservation() {
     fixture(|profile, shared| {
         let mut job = attached(profile, &shared, FIRST);
         job.accept("source-revision").unwrap();
+        job.record_test_stage();
         let receipt = job
             .finish("completed", "published", Some("owned".into()))
             .unwrap();
@@ -222,6 +279,7 @@ fn even_a_valid_ticket_checksum_cannot_acknowledge_a_different_outcome() {
     fixture(|profile, shared| {
         let mut job = attached(profile, &shared, FIRST);
         job.accept("source-revision").unwrap();
+        job.record_test_stage();
         let receipt = job
             .finish("completed", "published", Some("original".into()))
             .unwrap();

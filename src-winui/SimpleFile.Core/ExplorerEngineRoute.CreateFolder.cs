@@ -14,6 +14,8 @@ internal sealed record EngineFolderReview(string Source, string Destination, str
         if ((File.GetAttributes(source) & unsafeFlags) != 0)
             throw new IOException("Choose an ordinary input folder.");
         if (!LocalCopyScope.Vacant(target)) throw new IOException("The output name is already in use.");
+        var parents = TransferParents.Read(source, target);
+        parents.RequireFolderDrives(source, target);
 
         // NTFS can give two directory changes the same timestamp. Compare the immediate
         // names as well, without opening children, descending into links or retaining a list.
@@ -27,7 +29,7 @@ internal sealed record EngineFolderReview(string Source, string Destination, str
         }
         if (revision.Length == 0 || FileRevision.Read(source) != revision)
             throw new IOException("The input folder changed while it was being checked.");
-        return new(source, target, revision, LocalCopyScope.Identity(source), LocalCopyScope.Identity(target),
+        return new(source, target, revision, parents.Source, parents.Destination,
             Convert.ToHexString(names.GetHashAndReset()));
     }
 }

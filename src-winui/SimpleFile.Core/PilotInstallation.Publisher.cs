@@ -45,10 +45,9 @@ internal sealed partial class PilotInstallation
         if (ticket is not { Manifest.Length: > 0 and <= 4096, CurrentSignature.Length: 64, NextSignature.Length: 64 })
             throw new InvalidDataException("Invalid publisher change envelope.");
         ticket = new([.. ticket.Manifest], [.. ticket.CurrentSignature], [.. ticket.NextSignature]);
-        using var writer = FileRevision.AcquirePilotTransitionLock(_root, "selection.lock");
+        using var writer = new SelectionWriter(this);
         using var gate = FileRevision.AcquirePilotTransitionLock(_root, Gate);
-        var stamp = FileRevision.Read(Path.Combine(_root, Journal));
-        var state = Read();
+        var state = writer.Read();
         if (state.Runtime != build.Digest || !state.AllowsLaunch || state.Candidate is not null)
             throw new InvalidOperationException("The installation is unavailable for publisher maintenance.");
         var id = Fingerprint(ticket);
@@ -86,14 +85,14 @@ internal sealed partial class PilotInstallation
         if (state.Worker is { } worker) VerifyWorker(state, build, worker);
 
         beforeCommit?.Invoke();
-        RequireMaintenanceRecord(state, stamp);
+        RequireMaintenanceRecord(state, writer.Stamp);
         RequireMaintenanceMarkers(state);
         selected.Revalidate();
         rollback?.Revalidate();
         if (next.Worker is { } refreshed) VerifyWorker(next, build, refreshed);
         RequireFresh(change);
         ct.ThrowIfCancellationRequested();
-        Save(next);
+        writer.Save(next);
         using var confirmed = ConfirmMaintenanceRecord(next);
         afterCommit?.Invoke();
         return next;

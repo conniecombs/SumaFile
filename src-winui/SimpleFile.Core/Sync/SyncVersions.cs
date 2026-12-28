@@ -229,27 +229,29 @@ internal sealed partial class SyncVersions(LocalDatabase db, SyncPair pair, ISyn
         return before.Length == 6 && after.Length == 6 && before.Take(5).SequenceEqual(after.Take(5));
     }
 
-    internal static string SavedFolder(LocalDatabase db, SyncPair pair, SyncVersion version)
+    internal static string SavedFolder(LocalDatabase db, SyncStorage storage, SyncVersion version)
     {
+        var pair = storage.Pair;
         using var select = db.Prepare("SELECT root,relative,stored FROM versions WHERE id=? AND root IN (?,?)");
         if (!select.Bind(1, version.Id).Bind(2, pair.Left).Bind(3, pair.Right).Read()
             || select.Text(0) != version.Root || select.Text(1) != version.Relative || select.Text(2) != version.Stored)
             throw new IOException("This version changed while the list was open. Refresh it and try again.");
-        SyncPaths.VerifyRoot(version.Root);
+        storage.VerifyRoot(version.Root);
         var saved = CheckedStored(version.Root, version.Relative, version.Stored);
         if (!SyncPaths.CheckParents(version.Root, saved)) throw new IOException("The saved folder is unavailable.");
         return Path.GetDirectoryName(saved)!;
     }
 
-    internal static string Restore(LocalDatabase db, SyncPair pair, long id, string? expectedStored)
+    internal static string Restore(LocalDatabase db, SyncStorage storage, long id, string? expectedStored)
     {
+        var pair = storage.Pair;
         using var find = db.Prepare("SELECT root,relative,stored,stamp,kind FROM versions WHERE id=? AND root IN (?,?)");
         if (!find.Bind(1, id).Bind(2, pair.Left).Bind(3, pair.Right).Read()) throw new IOException("This version no longer exists.");
         if (expectedStored is not null && find.Text(2) != expectedStored)
             throw new IOException("This version changed while the list was open. Refresh it and try again.");
         var root = find.Text(0);
         var relative = find.Text(1);
-        SyncPaths.VerifyRoot(root);
+        storage.VerifyRoot(root);
         var saved = CheckedStored(root, relative, find.Text(2));
         var kind = (SyncEntryKind)find.Int(4);
         if (!SyncPaths.CheckParents(root, saved)) throw new IOException("Could not reach the versions folder.");
@@ -337,7 +339,7 @@ public sealed partial class SyncPlan
     {
         using var plan = new SyncPlan(pair, profile);
         using var db = new LocalDatabase(plan._file, token);
-        return SyncVersions.SavedFolder(db, plan.Pair, version);
+        return SyncVersions.SavedFolder(db, plan._storage, version);
     }, token);
 
     public static Task<string> RestoreAsync(SyncPair pair, long versionId, string? profile = null, string? expectedStored = null) => Task.Run(() =>
@@ -345,6 +347,6 @@ public sealed partial class SyncPlan
         using var plan = new SyncPlan(pair, profile);
         using var db = new LocalDatabase(plan._file);
         SyncVersions.Prepare(db);
-        return SyncVersions.Restore(db, plan.Pair, versionId, expectedStored);
+        return SyncVersions.Restore(db, plan._storage, versionId, expectedStored);
     });
 }

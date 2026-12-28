@@ -5,13 +5,14 @@
 # -TestCommands uses Windows UI Automation with that copy and disposable folders.
 param([string]$SevenZip = '7z.exe', [switch]$WriteHashes, [switch]$TestLauncher,
     [switch]$TestCommands, [switch]$RequireUpdaterSignature, [string]$BackgroundResults,
-    [string]$PilotResults, [string]$CandidateReport)
+    [string]$PilotResults, [string]$CandidateReport, [ValidateNotNullOrEmpty()][string]$TransferResults)
 
 Set-StrictMode -Version 3.0
 $ErrorActionPreference = 'Stop'
 . "$PSScriptRoot\lib\payload-ownership.ps1"
 . "$PSScriptRoot\lib\transfer-runtime.ps1"
-$candidate = $PSBoundParameters.ContainsKey('PilotResults') -or $PSBoundParameters.ContainsKey('CandidateReport')
+$candidate = $PSBoundParameters.ContainsKey('PilotResults') -or $PSBoundParameters.ContainsKey('CandidateReport') -or
+    $PSBoundParameters.ContainsKey('TransferResults')
 if ($candidate) {
     if (!$PilotResults -or !$CandidateReport -or !$BackgroundResults -or !$RequireUpdaterSignature) {
         throw 'Use -CandidateReport with -PilotResults, -BackgroundResults and -RequireUpdaterSignature.'
@@ -100,14 +101,23 @@ function Test-LocalLauncher([string]$Project) {
             if (!$app) {
                 $app = Get-Process -Name SumaFile -ErrorAction SilentlyContinue |
                     Where-Object { $_.Path -eq $exe } | Select-Object -First 1
+                # Keep the exit code available if startup fails between polls.
+                if ($app) {
+                    try { [void]$app.Handle }
+                    catch { if (!$app.HasExited) { throw } }
+                }
             }
-            if ($app -and $app.HasExited) { throw 'The local copy exited before it was ready.' }
+            if ($app -and $app.HasExited) {
+                throw "The local copy exited before it was ready ($(Get-SumaFileLaunchStatus $app $profile))."
+            }
             if ($app -and $app.MainWindowHandle -ne [IntPtr]::Zero -and
                 (Test-Path -LiteralPath "$profile\metadata.db") -and
                 (Test-Path -LiteralPath "$data\plugins.log") -and
                 (Test-Path -LiteralPath "$profile\startup-timing.log") -and
                 (Select-String -LiteralPath "$profile\startup-timing.log" -SimpleMatch 'MainWindow.Connect.ready' -Quiet)) { break }
-            if ($timer.Elapsed.TotalSeconds -gt 25) { throw 'Local profile startup did not finish.' }
+            if ($timer.Elapsed.TotalSeconds -gt 25) {
+                throw "Local profile startup did not finish ($(Get-SumaFileLaunchStatus $app $profile))."
+            }
             if ($app) { $app.Refresh() }
             Start-Sleep -Milliseconds 100
         }
@@ -120,17 +130,20 @@ function Test-LocalLauncher([string]$Project) {
             Test-SumaFileCommands -Application $app -Project $Project
         }
     } finally {
-        if ($app -and -not $app.HasExited) {
-            $helpers = @(Get-SumaFileSmokeChildren -Parent $app -Root $folder)
-            try {
-                [void]$app.CloseMainWindow()
-                if (-not $app.WaitForExit(8000)) {
-                    $app.Kill()
-                    [void]$app.WaitForExit(5000)
-                    throw 'The local copy did not close cleanly.'
-                }
-            } finally { Stop-SumaFileSmokeChildren -Children $helpers }
-        }
+        try {
+            if ($app -and -not $app.HasExited) {
+                $helpers = @(Get-SumaFileSmokeChildren -Parent $app -Root $folder)
+                try {
+                    [void]$app.CloseMainWindow()
+                    if (-not $app.WaitForExit(8000)) {
+                        $app.Kill()
+                        [void]$app.WaitForExit(5000)
+                        throw 'The local copy did not close cleanly.'
+                    }
+                    if ($app.ExitCode -ne 0) { throw "The portable app returned $($app.ExitCode) on close." }
+                } finally { Stop-SumaFileSmokeChildren -Children $helpers }
+            }
+        } finally { if ($app) { $app.Dispose() } }
     }
     Assert-PayloadMatches 'Portable files after closing' $folder
     if ($TestCommands) { Test-MissingService $Project $folder }
@@ -163,7 +176,9 @@ function Test-MissingService([string]$Project, [string]$Source) {
     try {
         $timer = [Diagnostics.Stopwatch]::StartNew()
         while ($app.MainWindowHandle -eq [IntPtr]::Zero) {
-            if ($app.HasExited -or $timer.Elapsed.TotalSeconds -gt 20) { throw 'No startup error window.' }
+            if ($app.HasExited -or $timer.Elapsed.TotalSeconds -gt 20) {
+                throw "No startup error window ($(Get-SumaFileLaunchStatus $app $state))."
+            }
             Start-Sleep -Milliseconds 80
             $app.Refresh()
         }
@@ -190,6 +205,7 @@ if ($PSBoundParameters.ContainsKey('BackgroundResults')) {
     . "$PSScriptRoot\lib\background-evidence.ps1"
     if ($candidate) {
         $runs = Read-CandidateRuns $BackgroundResults $PilotResults $source $expected
+        if ($TransferResults) { $runs.transfer = Read-CandidateTransfer $TransferResults }
     } else {
         Assert-BackgroundPackageResults $BackgroundResults $expected
     }
@@ -251,6 +267,7 @@ try {
         $finalUpdater = & node @verifyArgs
         if ($LASTEXITCODE -or $finalUpdater -cne $verifiedUpdater) { throw 'The updater inputs changed during verification.' }
         Assert-QualificationSource $source (Get-QualificationSource)
+        if ($TransferResults) { Assert-CandidateTransferFiles $TransferResults $runs.transfer }
         $record = [ordered]@{
             schema=1; scope='Local candidate cross-check'; releaseQualified=$false
             utc=[DateTime]::UtcNow.ToString('o'); testSource=$source; runs=$runs; packages=$packages; updater=$updater

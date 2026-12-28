@@ -57,6 +57,7 @@ fn preserving_interrupted_history_checks_heads_and_never_restores_undo() {
     fixture(|profile, shared| {
         let mut job = attached(profile, &shared, FIRST);
         job.accept("1.a.3.4.5.6").unwrap();
+        job.record_test_stage();
         let receipt = job
             .finish("completed", "published", Some("1.b.3.4.5.6".into()))
             .unwrap();
@@ -77,6 +78,17 @@ fn preserving_interrupted_history_checks_heads_and_never_restores_undo() {
         )
         .unwrap();
         assert!(history::unsettled(&db).unwrap());
+        let verify_write = |pending: &str| {
+            let claimed = attached(profile, &shared, FIRST);
+            claimed.require_write(super::super::WriteIntent::History {
+                receipt: &receipt,
+                version: 1,
+                pending,
+            })
+        };
+        verify_write(&checksum).unwrap();
+        let other = history::pending_stamp(&receipt, DECISION, 1, None);
+        assert!(verify_write(&other).is_err());
         for version in [0, 2] {
             assert!(review::record(&shared, &receipt, DECISION, version).is_err());
         }
@@ -84,6 +96,7 @@ fn preserving_interrupted_history_checks_heads_and_never_restores_undo() {
         review::record(&shared, &receipt, DECISION, 1).unwrap();
         assert_eq!(retention::version(&db, "main").unwrap(), 6);
         assert!(!history::unsettled(&db).unwrap());
+        assert!(verify_write(&checksum).is_err());
         history::confirmed_interruption(&db, "main", &receipt, 1).unwrap();
         drop(db);
         drop(shared);

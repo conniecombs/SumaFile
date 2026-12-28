@@ -1,5 +1,6 @@
 // The driver is a libtest executable. No test protocol ships in the app.
 import { spawn, execFileSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { createInterface } from 'node:readline';
 import { existsSync, mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -9,7 +10,17 @@ import assert from 'node:assert/strict';
 export const root = resolve(import.meta.dirname, '../..');
 export const windows = process.platform === 'win32';
 
-export function buildEngine(cwd = root, release = false, target = undefined) {
+// Cargo can reuse a newer executable from another checkout with the same
+// package names. Keep incremental builds within a checkout, even when a
+// machine-wide target directory is configured.
+export function validationTarget(cwd, configured = process.env.CARGO_TARGET_DIR || process.env.CARGO_BUILD_TARGET_DIR) {
+  const target = resolve(cwd, configured || 'target');
+  if (target === resolve(cwd, 'target')) return target;
+  const key = createHash('sha256').update(resolve(cwd)).digest('hex').slice(0, 16);
+  return join(target, 'build-' + key);
+}
+
+export function buildEngine(cwd = root, release = false, target = validationTarget(cwd)) {
   const messages = execFileSync(
     'cargo',
     [
@@ -19,11 +30,14 @@ export function buildEngine(cwd = root, release = false, target = undefined) {
       'simplefile-service',
       '--lib',
       ...(release ? ['--release'] : []),
-      ...(target ? ['--target-dir', target] : []),
+      '--target-dir', target,
       '--no-run',
       '--message-format=json-render-diagnostics',
     ],
-    { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'inherit'], timeout: 50 * 60_000, maxBuffer: 64 << 20 },
+    {
+      cwd, env: { ...process.env, CARGO_BUILD_BUILD_DIR: undefined },
+      encoding: 'utf8', stdio: ['ignore', 'pipe', 'inherit'], timeout: 50 * 60_000, maxBuffer: 64 << 20,
+    },
   );
   const artifact = messages
     .trim()

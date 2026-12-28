@@ -41,9 +41,12 @@ internal sealed partial class UiSmokeDriver
             var original = Cells(item);
             var pending = FileRow.From(directory);
             var folderCells = Cells(directory);
+            SmokeAssert(before.CanReuseInFolder(PaneId.Primary) && before.StillRepresents(item)
+                && !before.CanReuseInFolder(PaneId.Secondary), "A plain row can only be reused in its own pane");
 
             // All four values change before the presenter reads any of the old cells.
             EntryPresentation.Configure("binary", "system");
+            SmokeAssert(!before.CanReuseInFolder(PaneId.Primary), "A row retained its old date and size formats");
             item.Facts = new Dictionary<string, EntryFact>
             {
                 [LazyColumns.Dimensions] = new() { State = EntryFact.Ready, Text = "2400 × 1600" },
@@ -63,7 +66,21 @@ internal sealed partial class UiSmokeDriver
                 && !before.SameLazyCells(after) && !pending.SameLazyCells(empty)
                 && !before.StillRepresents(item) && !pending.StillRepresents(directory)
                 && _panes.SameFileRow(after, FileRow.From(item)), "The virtual view missed a metadata update.");
-            results.Add(new { scenario = "row-snapshots", cells = 4 * columns.Count });
+            void CheckChangedRow(Action<FileRow> change)
+            {
+                var changed = FileRow.From(item);
+                change(changed);
+                SmokeAssert(!changed.CanReuseInFolder(PaneId.Primary), "A folder refresh kept stale row state");
+            }
+            CheckChangedRow(row => row.IsResult = true);
+            CheckChangedRow(row => row.Difference = PaneDifference.OnlyHere);
+            CheckChangedRow(row => row.DecorationText = "Modified");
+            CheckChangedRow(row => row.DecorationPlugins = new HashSet<string> { "test" });
+            item.Labels = [new Tag { Name = "Projects" }];
+            SmokeAssert(!FileRow.From(item).CanReuseInFolder(PaneId.Primary), "A label could survive removal");
+            item.Annotation = new FileAnnotation { Rating = 3 };
+            SmokeAssert(!after.StillRepresents(item), "A new rating could be hidden");
+            results.Add(new { scenario = "row-snapshots", cells = 4 * columns.Count, folderRefresh = true });
         }
         finally { EntryPresentation.Configure(oldSize, oldDate); }
     }

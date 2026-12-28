@@ -222,6 +222,7 @@ fn failed_acceptance_finish_and_ack_roll_back_both_databases_without_gaps() {
         });
         assert_committed(profile, &shared, 0);
         job.accept("source-revision").unwrap();
+        job.record_test_stage();
         let publish = |job: &mut Job| job.finish("completed", "published", Some("owned".into()));
         inject_failure(&mut job, "INSERT ON catalog.changes", publish);
         assert_committed(profile, &shared, 1);
@@ -339,6 +340,7 @@ fn shared_snapshots_refuse_rollback_and_a_different_valid_terminal_receipt() {
     fixture(|profile, shared| {
         let mut job = attached(profile, &shared, FIRST);
         job.accept("source-revision").unwrap();
+        job.record_test_stage();
         let receipt = job
             .finish("completed", "published", Some("original".into()))
             .unwrap();
@@ -380,6 +382,7 @@ fn concurrent_acks_wait_for_the_receipt_writer_and_append_once() {
     fixture(|profile, shared| {
         let mut writer = attached(profile, &shared, FIRST);
         writer.accept("source-revision").unwrap();
+        writer.record_test_stage();
         let receipt = writer
             .finish("completed", "published", Some("owned".into()))
             .unwrap();
@@ -664,6 +667,7 @@ fn migration_neither_accepts_a_proposal_nor_settles_an_abandoned_copy() {
                 assert_eq!(job.recover().unwrap().unwrap().status, "needsReview");
             } else {
                 job.accept("new").unwrap();
+                job.record_test_stage();
                 job.finish("completed", "published", Some("target".into()))
                     .unwrap();
             }

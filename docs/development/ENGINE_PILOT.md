@@ -38,7 +38,10 @@ pwsh -NoProfile -File .\scripts\test-engine-pilot.ps1 -WorkRoot (Join-Path $env:
 
 The script uses the current Cargo cache and the local NuGet package
 directory under the user's home. Supply `-OfflinePackages` for a different
-NuGet cache. It builds the service, engine, supervisor and submitter,
+NuGet cache. Each checkout path has its own `build-<key>` under the
+work directory for Cargo and .NET intermediates. A later run in the
+same checkout reuses those intermediates. The script builds the service,
+engine, supervisor and submitter,
 runs the Rust local copy tests, then runs the repository's local copy
 xUnit tests through a small project independent of the plugin artifacts.
 Expect refusal diagnostics from the negative tests. Check the test
@@ -62,6 +65,15 @@ the new owner. The supervisor must record the exit, keep admission frozen
 and recover the same receipt without injecting the fault a second time.
 These are process failures. Sudden loss of power needs separate hardware
 [qualification](TRANSFER_VALIDATION.md#power-loss-qualification).
+
+The **Publication** group requires 29 cases. Thirteen change a ticket,
+catalog row, verified stage or exchange journal while a transfer is waiting.
+Twelve change the receipt, catalog or history during Undo or Redo, including
+between the two renames of an exchange. Four more change evidence
+after both renames but before the history outcome is committed. The worker
+must refuse the next filesystem change or success record, preserve the files
+for inspection and reject replay of an interrupted command. Check this group
+separately from the 55 interruption cases.
 
 For a new filesystem operation, run
 `cargo test -p sumafile-transfer --test crash_point_coverage`. The check
@@ -383,9 +395,12 @@ compact layout and command availability. It checks the styled buttons
 for horizontal and vertical clipping and measures the gap before Commands
 over 16 layouts. At a fixed width of 680 effective pixels it tries 100%,
 125%, 150% and 200% font sizes, then restores them. It also sweeps across
-the caption threshold in both directions and checks that each native menu
-closes when its anchor disappears during a resize. This leaves Windows
-accessibility and display settings untouched.
+the caption threshold in both directions. The probe exercises the arrow
+handler on native controls, checks that disabled commands are skipped,
+and verifies focus returns to Edit after resizing with an open popup.
+It leaves Windows accessibility and display settings untouched. Real
+keyboard events, Alt key tips and screen reader output still need an
+interactive check.
 
 For a manifest-only run, add **-MenuLoad -MenuManifests** followed by
 the absolute path to a trusted, locally staged **plugins** directory
@@ -446,6 +461,27 @@ With copying active, the median paired changes were −6.93 and −1.11 ms
 for the smaller and larger folders. Palette opening medians increased
 slightly in all four cases. This comparison covers the cleanup on one
 machine. Both builds already used classic menus.
+
+#### Keyboard and focus changes on 28 December 2026 UTC
+
+Seven further pairs compared `e78195c` with working tree `1a4c0af98fa1`.
+Both x64 Release builds used the probe and listing service from the
+baseline, the same three inactive manifests and 100% scale. The timing
+probe therefore excludes the new keyboard exercises. Separate desktop
+tests exercise keyboard focus. The values are median p95 milliseconds.
+
+| Entries | Copy running | Menu open | Palette open | Dispatcher |
+| ---: | --- | ---: | ---: | ---: |
+| 10,000 | No | 18.14 → 17.87 | 14.01 → 14.12 | 10.98 → 10.65 |
+| 10,000 | Yes | 19.98 → 19.22 | 8.43 → 8.55 | 10.59 → 10.45 |
+| 100,000 | No | 16.76 → 16.93 | 7.67 → 7.56 | 9.15 → 9.91 |
+| 100,000 | Yes | 19.68 → 19.97 | 8.63 → 8.81 | 8.89 → 10.57 |
+
+All 56 menu opening p95 values stayed below 100 ms. The highest was
+22.48 ms. With copying active the median paired changes were −0.37 ms
+and +0.06 ms. Dispatcher p95 increased in six of seven 100,000-entry
+copy pairs, with a median paired increase of 1.10 ms. Check this again
+on other displays and with active plugins.
 
 ## Ownership and recovery
 

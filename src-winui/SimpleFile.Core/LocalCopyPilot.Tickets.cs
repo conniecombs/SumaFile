@@ -1,4 +1,5 @@
 using SimpleFile.Core.Storage;
+using SimpleFile.Ipc;
 
 namespace SimpleFile.Core;
 
@@ -14,6 +15,15 @@ internal sealed record TransferParents(string Source, string Destination)
     // destination parent is only a tree preview. Recheck after its creation.
     internal bool RequiresVerifiedMove(string sourcePath, string destinationPath) =>
         sourcePath[0] != destinationPath[0] || Destination.Length != 0 && CrossVolume;
+
+    // Unlike a file move, folder creation has no verified-copy fallback.
+    // Refuse ambiguous serials and recheck when creating the ticket.
+    internal void RequireFolderDrives(string source, string destination)
+    {
+        if (Source.Length == 0 || Destination.Length == 0 || source.Length == 0 || destination.Length == 0 ||
+            (source[0] != destination[0]) != CrossVolume)
+            throw new IOException("Cannot confirm the folder volumes. Check both drives before creating folders.");
+    }
 }
 
 // The compatibility boundary with store/proposal.rs. Decoding an existing
@@ -159,12 +169,17 @@ internal static partial class LocalCopyPilot
             Layout == (long)HandoffKind(move, source, destination, new(SourceParent, DestinationParent));
     }
 
-    internal static Intent ReadIntent(string profile, Guid id, CancellationToken ct)
+    internal static Intent ReadIntent(string profile, Guid id, CancellationToken ct) =>
+        ReadIntent(profile, id, ct, null, false);
+
+    private static Intent ReadIntent(string profile, Guid id, CancellationToken ct,
+        LocalCopyReceipt? receipt, bool requireAcknowledged)
     {
         RequireProfile(profile);
         var prefix = new TransferQueueStore(profile).TicketPrefix(id);
         SyncPaths.RequireDirectory(Path.GetDirectoryName(prefix)!);
         using var db = new LocalDatabase(prefix + ".queue", ct, readOnly: true);
+        using var snapshot = db.BeginRead();
         var version = db.Scalar("PRAGMA user_version");
         if (version is not (4 or 5 or 7 or 8 or 9 or 10 or 11 or 12))
             throw new InvalidDataException("This queue record is not a local copy proposal.");
@@ -206,7 +221,29 @@ internal static partial class LocalCopyPilot
             : Checksum(operation, source, destination);
         if (accepted is not (0 or 1) || query.Text(3) != digest || query.Read())
             throw new InvalidDataException("The local copy proposal is inconsistent.");
+        if (receipt is not null) RequireTerminal(db, receipt, requireAcknowledged);
+        snapshot.Commit();
         return new(source, destination, accepted == 1, digest, from, to, revision, version, version == 9 ? existing : null);
+    }
+
+    // The intent digest alone cannot establish the outcome. Bind the
+    // projection to the terminal row in the same snapshot as the proposal.
+    // An ACK may arrive after the page was frozen. It cannot disappear.
+    private static void RequireTerminal(LocalDatabase db, LocalCopyReceipt receipt, bool requireAcknowledged)
+    {
+        using var row = db.Prepare("""
+            SELECT source_revision=?1 COLLATE BINARY AND intent_digest=?2 COLLATE BINARY
+                AND status=?3 COLLATE BINARY AND reason=?4 COLLATE BINARY
+                AND revision IS ?5 COLLATE BINARY AND checksum=?6 COLLATE BINARY
+                AND sequence=2 AND acknowledged IN (0,1) AND acknowledged>=?7
+            FROM copy_attempt
+            """);
+        var checksum = Checksum(receipt.IntentDigest, receipt.Status, receipt.Reason, receipt.Revision ?? "");
+        row.Bind(1, receipt.SourceRevision).Bind(2, receipt.IntentDigest).Bind(3, receipt.Status)
+            .Bind(4, receipt.Reason).Bind(5, receipt.Revision).Bind(6, checksum)
+            .Bind(7, requireAcknowledged ? 1 : 0);
+        if (!row.Read() || row.Int(0) != 1 || row.Read())
+            throw new InvalidDataException("Transfer ticket and terminal receipt disagree.");
     }
 
     private static bool BoundRevision(string revision) => revision.Split('.') is { Length: 6 } fields &&

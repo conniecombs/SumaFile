@@ -2,8 +2,9 @@
 //! destination is published first. The only source mutation is a rename
 //! within its own volume, so an interruption never removes the last copy.
 use super::{
-    boundary, history, hold_for_test, membership, replacement, scope, store::Swap, Execution,
-    Fixture, LocalCopyReceipt, Submit,
+    boundary, history, hold_for_test, membership, replacement, scope,
+    store::{Swap, SwapPhase, WriteIntent},
+    Execution, Fixture, LocalCopyReceipt, Submit,
 };
 use std::fs::File;
 use std::path::{Path, PathBuf};
@@ -118,17 +119,18 @@ pub(super) fn finish(
             original: source_revision,
             replacement: revision,
         };
-        job.record_swap(0, "prepared", &pair)?;
+        job.record_swap(0, SwapPhase::Prepared, &pair)?;
         boundary(fixture, id, "after-retirement-prepared");
+        job.require_swap(WriteIntent::Transfer, SwapPhase::Prepared, &pair)?;
         history::verify_owned(&target, &pair.replacement)?;
         history::verify_owned(&original, &pair.original)?;
         pair.original = replacement::rename(&original, &pair.original, &paths.retained)?;
         boundary(fixture, id, "after-source-retirement");
-        job.record_swap(0, "parked", &pair)?;
+        job.record_swap(0, SwapPhase::Parked, &pair)?;
         boundary(fixture, id, "after-retirement-parked");
         history::verify_owned(&original, &pair.original)?;
         history::verify_owned(&target, &pair.replacement)?;
-        job.record_swap(0, "published", &pair)?;
+        job.record_swap(0, SwapPhase::Published, &pair)?;
         boundary(fixture, id, "after-retirement-published");
         Ok((original, target, pair.replacement))
     };

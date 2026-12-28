@@ -73,11 +73,14 @@ pub(crate) fn submit_move(request: SubmitMove) -> Result<LocalCopyReceipt, Strin
     if !worker.checkpoint(true)? {
         return job.finish("failed", "cancelledBeforeStart", None);
     }
-    boundary(fixture, id, "before-move-rename");
     hold_for_test(fixture, id, "hold-before-move-rename", "move.ready")?;
-    if job.revalidate_selection().is_err() || history::verify_owned(&file, stamp).is_err() {
+    if job.require_publication().is_err()
+        || job.revalidate_selection().is_err()
+        || history::verify_owned(&file, stamp).is_err()
+    {
         return job.finish("needsReview", "ownershipUncertain", None);
     }
+    boundary(fixture, id, "before-move-rename");
     let receipt = match staging::rename_handle_exclusive(&file, to) {
         Ok(()) => {
             boundary(fixture, id, "after-move-rename");

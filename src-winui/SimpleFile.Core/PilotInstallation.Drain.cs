@@ -48,8 +48,8 @@ internal sealed partial class PilotInstallation
 
     // Persist the owner and intended transition before sending a freeze. A
     // lost reply is resolved from the same process epoch and version only.
-    private async Task<PilotSelection> DrainAsync(PilotGeneration build, PilotSelection state,
-        Action<PilotPhase>? cut, CancellationToken ct)
+    private async Task<PilotSelection> DrainAsync(SelectionWriter writer, PilotGeneration build,
+        PilotSelection state, Action<PilotPhase>? cut, CancellationToken ct)
     {
         var evidence = state.Evidence;
         for (int i = 0; i < evidence.Length; i++)
@@ -60,17 +60,18 @@ internal sealed partial class PilotInstallation
             if (open.Epoch != entry.Epoch) throw new IOException("Stale admission state.");
             evidence[i] = entry with { AlreadyFrozen = open.Frozen,
                 AdmissionVersion = open.Frozen ? open.Version : checked(open.Version + 1) };
-            Save(state);
+            writer.Save(state);
             var frozen = open.Frozen ? open : await client.SetLocalCopyAdmissionAsync(open.Epoch,
                 Guid.NewGuid().ToString("N"), open.Version, true, ct);
             RequireFrozen(evidence[i], frozen);
             evidence[i] = await Capture(client, Profile(state.Members[i]), evidence[i], state.Version, ct, atFreeze: true);
-            Save(state);
+            writer.Save(state);
         }
 
         state = state with { Phase = PilotPhase.Draining };
-        Save(state);
+        writer.Save(state);
         cut?.Invoke(state.Phase);
+        writer.RequireCurrent();
         // Settle every owner before asking even one to exit. A paused or
         // unclassified operation defers the update and keeps its reservation.
         for (int i = 0; i < evidence.Length; i++)
@@ -87,17 +88,18 @@ internal sealed partial class PilotInstallation
                 RequireFrozen(evidence[i], frozen);
             }
             evidence[i] = await Capture(client, profile, evidence[i], state.Version, ct);
-            Save(state);
+            writer.Save(state);
         }
 
         using var controls = await CloseControlsAsync(ct);
         for (int i = 0; i < evidence.Length; i++)
         {
             var profile = Profile(state.Members[i]);
+            writer.RequireCurrent();
             using var stopped = await PilotMaintenance.TryAcquireAsync(build, profile, ct, evidence[i])
                 ?? throw new IOException("No positive shutdown evidence.");
             evidence[i] = evidence[i] with { Exited = true };
-            Save(state);
+            writer.Save(state);
         }
         return state;
     }
@@ -125,9 +127,9 @@ internal sealed partial class PilotInstallation
         long receipt = 0;
         while (true)
         {
+            LocalCopyPilot.ValidateTickets(profile, page.Entries, receipts.GetValueOrDefault, ct);
             foreach (var change in page.Entries)
             {
-                LocalCopyPilot.ValidateChange(profile, change, ct);
                 var previous = operations.GetValueOrDefault(change.OperationId);
                 switch (change.State)
                 {
@@ -256,7 +258,8 @@ internal sealed partial class PilotInstallation
         }
     }
 
-    private async Task<PilotSelection> DeferAsync(PilotGeneration build, PilotSelection state, PilotBridge? bridge)
+    private async Task<PilotSelection> DeferAsync(SelectionWriter writer, PilotGeneration build,
+        PilotSelection state, PilotBridge? bridge)
     {
         using var cleanup = new CancellationTokenSource(TimeSpan.FromSeconds(5));
         try
@@ -283,6 +286,7 @@ internal sealed partial class PilotInstallation
                 if (!current.Frozen && (current.Version == entry.AdmissionVersion - 1 ||
                     current.Version == entry.AdmissionVersion + 1)) continue;
                 RequireFrozen(entry, current);
+                writer.RequireCurrent();
                 var restored = await client.SetLocalCopyAdmissionAsync(current.Epoch,
                     Guid.NewGuid().ToString("N"), current.Version, false, cleanup.Token);
                 if (restored.Epoch != entry.Epoch || restored.Frozen || restored.Version != current.Version + 1)
@@ -291,11 +295,11 @@ internal sealed partial class PilotInstallation
             using var previous = state.Selected.Verify(_root, state.Publisher, state.Selected.Sequence - 1);
             previous.RequireReaders(state.Version);
             bridge?.Revalidate();
-            return Publish(state, PilotPhase.Deferred, "Update deferred. The previous generation remains selected.");
+            return writer.Publish(state, PilotPhase.Deferred, "Update deferred. The previous generation remains selected.");
         }
         catch (Exception error) when (ExpectedFailure(error))
         {
-            return Publish(state, PilotPhase.Rescue, "Participant state is unknown. Admission remains closed.");
+            return writer.Publish(state, PilotPhase.Rescue, "Participant state is unknown. Admission remains closed.");
         }
     }
 }

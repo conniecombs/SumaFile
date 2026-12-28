@@ -2,7 +2,7 @@
 //! the corresponding catalog events are checked and advanced together.
 
 use super::{checksum, storage_error, undo_eligible, Action, Job, Proposal};
-use crate::local_copy::{catalog, retention, Acknowledge, LocalCopyReceipt};
+use crate::local_copy::{catalog, retention, transaction, Acknowledge, LocalCopyReceipt};
 use rusqlite::{params, Connection, OptionalExtension, Transaction, TransactionBehavior};
 use std::path::Path;
 use std::time::Duration;
@@ -120,11 +120,8 @@ impl Job {
         Self::current_attempt(tx, profile, proposal, indexed)
     }
 
-    fn begin_attempt(&mut self, mode: TransactionBehavior) -> Result<Attempt<'_>, String> {
-        let tx = self
-            .db
-            .transaction_with_behavior(mode)
-            .map_err(storage_error)?;
+    fn begin_attempt(&self, mode: TransactionBehavior) -> Result<Attempt<'_>, String> {
+        let tx = transaction::ticket(&self.db, mode, self.changes.is_some())?;
         let (receipt, acknowledged) =
             Self::claimed_attempt(&tx, &self.profile, &self.proposal, self.changes.is_some())?
                 .ok_or("Missing local copy attempt")?;
@@ -298,12 +295,31 @@ impl Job {
         {
             return Err("Invalid local copy outcome".into());
         }
+        #[cfg(feature = "local-copy-pilot")]
+        if status == "completed" {
+            if let Some(fixture) = crate::local_copy::FIXTURE.get() {
+                crate::local_copy::hold_for_test(
+                    fixture,
+                    &self.proposal.id,
+                    "hold-before-receipt",
+                    "receipt.ready",
+                )?;
+            }
+        }
         let Attempt {
             tx,
             receipt,
             changes,
             ..
         } = self.begin_attempt(TransactionBehavior::Immediate)?;
+        // Only successful outcomes carry a revision. Keep the reservation
+        // and withhold Undo if the proof changed after the last rename.
+        let (status, reason, revision) = match revision {
+            Some(ref stamp) if self.confirm_publication(&tx, &receipt, stamp).is_err() => {
+                ("needsReview", "ownershipUncertain", None)
+            }
+            _ => (status, reason, revision),
+        };
         let receipt = Self::settle(&tx, receipt, status, reason, revision, changes.is_some())?;
         catalog::commit(tx, changes)?;
         Ok(receipt)

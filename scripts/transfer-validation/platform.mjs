@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import { cpSync, mkdirSync, readFileSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { checkoutPlugins } from '../lib/plugin-inputs.mjs';
@@ -85,7 +86,29 @@ function checkUiFolders(results, counts) {
   return sizes[0];
 }
 
+function checkClassicMenu(results) {
+  // Only the intermediate width can switch presentations with font metrics.
+  // Reject partial runs, including ones that never restored the full strip.
+  const sizes = [['wide', 1280], ['medium', 680], ['narrow', 520], ['restored', 1280]];
+  const menus = results.filter(row => row.scenario === 'classic-menu');
+  assert.equal(menus.length, sizes.length, 'expected four classic-menu rows');
+  for (const [i, [name, width]] of sizes.entries()) {
+    const row = menus[i];
+    const { collapsed, labeled, widths } = row;
+    const label = 'classic-menu ' + name;
+    assert(row.name === name && row.width === width, label + ' transition');
+    assert(typeof collapsed === 'boolean' && typeof labeled === 'boolean', label + ' visibility');
+    assert(!collapsed || !labeled, label + ' compact caption');
+    if (width === 1280) assert(!collapsed && labeled, label + ' full headings and Commands caption');
+    if (width === 520) assert(collapsed, label + ' compact heading');
+    assert(Array.isArray(widths) && widths.length === (collapsed ? 1 : 8), label + ' heading count');
+    assert(widths.every(w => Number.isFinite(w) && w > 0) && widths.reduce((a, b) => a + b, 0) < width,
+      label + ' visible heading widths');
+  }
+}
+
 function checkUiLayouts(results) {
+  checkClassicMenu(results);
   // -MaxWindowWidth can cap all three sizes at the same appliedWidth. The
   // driver keeps the requested width and repeats List after Details.
   const views = ['list', 'tiles', 'details', 'list'];
@@ -144,6 +167,7 @@ export function checkUi(report, mode, { counts = [10000], extended = true, basel
   } else {
     for (const key of pluginRows) expect(key, { mode, passed: true });
     if (mode === 'with') {
+      expect('plugins', { pluginPinMenus: ['wide', 'compact'] });
       for (const key of ['sevenzip-backend-loss', 'remote-backend-loss']) expect(key, { passed: true });
       if (!baseline) {
         expect('service-reconnect', { passed: true });
@@ -157,11 +181,13 @@ export function checkUi(report, mode, { counts = [10000], extended = true, basel
   checkUiLayouts(report.results);
   for (const key of [
     'interrupted-transfer', 'unpack-folders', 'transfer-preflight', 'comparison-report', 'compare-to-pane', 'links',
-    'typing-and-columns', 'quick-look', 'live-folder-changes', 'thumbnails', 'video-thumbnails',
+    'quick-look', 'live-folder-changes', 'thumbnails', 'video-thumbnails',
     'pane-filter-search-controls', 'preview-collapse-expand-pin',
     'rename-before-after-preview', 'transfer-guide', 'duplicate-checker', 'duplicate-streams', 'duplicate-stop',
     'cleanup-recheck',
   ]) expect(key, { passed: true });
+  expect('typing-and-columns', { renameCancellation: true, passed: true });
+  expect('row-snapshots', { folderRefresh: true });
   if (pointer)
     for (const key of ['marquee-scroll', 'pane-pointer-gestures']) expect(key, { passed: true });
   expect('preview-exact-name', { hiddenReads: 0, names: 2 });
@@ -286,9 +312,14 @@ export function checkIpcResults(trx) {
   return { passed: count('passed') };
 }
 
+export function ipcEvidence(bytes) {
+  return { ...checkIpcResults(bytes.toString('utf8')), trxSha256: createHash('sha256').update(bytes).digest('hex') };
+}
+
 export async function ipc(c) {
   await c.test('framing, named pipes, transfer events, disconnects, policy and retries', () => {
     const service = buildIpcService(c);
+    c.track('ipc', service);
     c.command('dotnet', [
       'test',
       'src-winui/SimpleFile.Tests/SimpleFile.Tests.csproj',
@@ -302,6 +333,6 @@ export async function ipc(c) {
       '--logger',
       'trx;LogFileName=transfers.trx',
     ], { SUMAFILE_COPY_TEST_SERVICE: service });
-    return checkIpcResults(readFileSync(join(c.out, 'transfers.trx'), 'utf8'));
+    return ipcEvidence(readFileSync(join(c.out, 'transfers.trx')));
   });
 }

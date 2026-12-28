@@ -1,16 +1,33 @@
 //! Ticket-local evidence for a reviewed replacement. Each pair of renames
 //! appends three committed rows. Only a complete pair can authorize history.
 //! Neither an interrupted acceptance nor a pending history command is retried.
-use super::{checksum, storage_error, Job, PinnedConflict, Reviewed};
-use crate::local_copy::{admission::Reservation, history, Submit};
-use rusqlite::{params, Connection};
+use super::{checksum, storage_error, Job, PinnedConflict, WriteIntent};
+use crate::local_copy::{admission::Reservation, history, transaction, Submit};
+use rusqlite::{params, Connection, TransactionBehavior};
 use std::fs::File;
 use std::path::Path;
 
-#[derive(Clone)]
+#[derive(Clone, PartialEq, Eq)]
 pub(in crate::local_copy) struct Swap {
     pub(in crate::local_copy) original: String,
     pub(in crate::local_copy) replacement: String,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(in crate::local_copy) enum SwapPhase {
+    Prepared,
+    Parked,
+    Published,
+}
+
+impl SwapPhase {
+    fn label(self) -> &'static str {
+        match self {
+            Self::Prepared => "prepared",
+            Self::Parked => "parked",
+            Self::Published => "published",
+        }
+    }
 }
 
 pub(super) fn create(db: &Connection) -> Result<(), String> {
@@ -25,11 +42,19 @@ pub(super) fn create(db: &Connection) -> Result<(), String> {
 }
 
 impl Job {
+    pub(in crate::local_copy) fn owns_ready(&self, source: &str, target: &Path) -> bool {
+        self.publication.is_some()
+            && self.replacing()
+            && source == self.proposal.source
+            && target
+                == crate::local_copy::replacement::ready_path(
+                    Path::new(&self.proposal.destination),
+                    self.operation_id(),
+                )
+    }
+
     pub(in crate::local_copy) fn replacement_revision(&self) -> Option<&str> {
-        match &self.proposal.reviewed {
-            Some(Reviewed::Replace(revision)) => Some(revision),
-            _ => None,
-        }
+        self.proposal.replacement_revision()
     }
 
     pub(in crate::local_copy) fn match_replace(
@@ -88,12 +113,17 @@ impl Job {
     pub(in crate::local_copy) fn record_swap(
         &self,
         version: i64,
-        phase: &str,
+        phase: SwapPhase,
         pair: &Swap,
     ) -> Result<(), String> {
+        let phase = phase.label();
         let digest = self.swap_stamp(version, phase, pair);
-        let written = self
-            .db
+        let tx = transaction::ticket(
+            &self.db,
+            TransactionBehavior::Immediate,
+            self.changes.is_some(),
+        )?;
+        let written = tx
             .execute(
                 "INSERT INTO replacement_steps(version,phase,original,replacement,checksum)
              VALUES(?1,?2,?3,?4,?5)",
@@ -103,16 +133,35 @@ impl Job {
         if written != 1 {
             return Err("Replacement evidence not committed".into());
         }
-        Ok(())
+        tx.commit().map_err(storage_error)
     }
 
-    // Each successful action preserves both objects. ChangeTime may advance
-    // only for the one handle renamed since the preceding row.
+    pub(in crate::local_copy) fn require_swap(
+        &self,
+        intent: WriteIntent<'_>,
+        phase: SwapPhase,
+        pair: &Swap,
+    ) -> Result<(), String> {
+        let tx = self.write_transaction(intent, TransactionBehavior::Deferred)?;
+        if self.read_swap(intent.version(), &pair.replacement, phase)? != *pair {
+            return Err("Replacement journal no longer matches the held files".into());
+        }
+        tx.commit().map_err(storage_error)
+    }
+
     pub(in crate::local_copy) fn completed_swap(
         &self,
         version: i64,
         revision: &str,
     ) -> Result<Swap, String> {
+        self.read_swap(version, revision, SwapPhase::Published)
+    }
+
+    // Each successful action preserves both objects. ChangeTime may advance
+    // only for the one handle renamed since the preceding row. The current
+    // worker checks a prefix, while history always requires a complete chain.
+    fn read_swap(&self, version: i64, revision: &str, through: SwapPhase) -> Result<Swap, String> {
+        use SwapPhase::{Parked, Prepared, Published};
         let original = if self.verified_move() {
             self.proposal
                 .selection
@@ -133,7 +182,8 @@ impl Job {
         let mut previous: Option<Swap> = None;
         let damaged = "Replacement history is incomplete or damaged";
         for index in 0..=version {
-            for phase in ["prepared", "parked", "published"] {
+            for step in [Prepared, Parked, Published] {
+                let phase = step.label();
                 let row = rows.next().map_err(storage_error)?.ok_or(damaged)?;
                 let pair = Swap {
                     original: row.get(2).map_err(storage_error)?,
@@ -150,12 +200,12 @@ impl Job {
                 }
                 if let Some(prior) = &previous {
                     let undo = index % 2 != 0;
-                    let unchanged = match phase {
-                        "prepared" => {
+                    let unchanged = match step {
+                        Prepared => {
                             prior.original == pair.original && prior.replacement == pair.replacement
                         }
-                        "parked" if undo => prior.original == pair.original,
-                        "published" if !undo => prior.original == pair.original,
+                        Parked if undo => prior.original == pair.original,
+                        Published if !undo => prior.original == pair.original,
                         _ => prior.replacement == pair.replacement,
                     };
                     if !unchanged {
@@ -165,6 +215,9 @@ impl Job {
                     return Err(damaged.into());
                 }
                 previous = Some(pair);
+                if index == version && step == through {
+                    break;
+                }
             }
         }
         if rows.next().map_err(storage_error)?.is_some() {

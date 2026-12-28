@@ -1,7 +1,7 @@
 //! A replacement is a verified copy followed by two non-replacing renames.
 //! The copy is complete before we touch the original. An interrupted exchange
 //! keeps both files for review and never infers consent to finish or roll back.
-use super::store::{Job, Swap};
+use super::store::{Job, Swap, SwapPhase, WriteIntent};
 use super::{
     boundary, claim, history, hold_for_test, run_copy, scope, shared_session, Execution, Fixture,
     LocalCopyReceipt, Submit,
@@ -44,12 +44,27 @@ pub(super) struct Paths {
     destination: PathBuf,
 }
 
+pub(super) fn ready_path(destination: &Path, id: &str) -> PathBuf {
+    destination.with_file_name(format!(".sumafile-{id}.ready"))
+}
+
+// The engine uses the exact-item planner for its private create-only copy.
+// A retry with the same destination or conflict policy has no such claim.
+pub(crate) fn owns_ready(pass: &str, source: &str, target: &Path) -> bool {
+    let Some(claim) = super::FIXTURE.get().and_then(|f| f.execution(pass).ok()) else {
+        return false;
+    };
+    claim.lock().is_ok_and(|copy| {
+        copy.conflict.is_some() && copy.staged.is_none() && copy.job.owns_ready(source, target)
+    })
+}
+
 impl Paths {
     pub(super) fn new(fixture: &Fixture, request: &Submit) -> Self {
         let destination = PathBuf::from(&request.destination);
         let id = &request.operation_id;
         Self {
-            ready: destination.with_file_name(format!(".sumafile-{id}.ready")),
+            ready: ready_path(&destination, id),
             original: scope::retained(
                 &fixture.profile,
                 id,
@@ -84,7 +99,7 @@ impl Paths {
             destination: &self.destination,
             park: &self.original,
         }
-        .run(fixture, &copy.job, 0, revisions)?;
+        .run(fixture, &copy.job, WriteIntent::Transfer, revisions)?;
         Ok((new_file, revision))
     }
 }
@@ -123,9 +138,10 @@ impl Exchange<'_> {
         &self,
         fixture: &Fixture,
         job: &Job,
-        version: i64,
+        intent: WriteIntent<'_>,
         mut pair: Swap,
     ) -> Result<String, String> {
+        let version = intent.version();
         let id = job.operation_id();
         let undo = version % 2 == 1;
         if job.verified_move() {
@@ -135,24 +151,26 @@ impl Exchange<'_> {
             scope::verify_exact_leaf(self.destination)?;
         }
         self.verify_pair(&pair)?;
-        job.record_swap(version, "prepared", &pair)?;
+        job.record_swap(version, SwapPhase::Prepared, &pair)?;
         if version == 0 {
             boundary(fixture, id, "before-replace-park");
         } else {
             boundary(fixture, id, "before-history-park");
         }
+        job.require_swap(intent, SwapPhase::Prepared, &pair)?;
         if undo {
             pair.replacement = rename(self.replacement, &pair.replacement, self.park)?;
         } else {
             pair.original = rename(self.original, &pair.original, self.park)?;
         }
         boundary(fixture, id, "after-exchange-park-rename");
-        job.record_swap(version, "parked", &pair)?;
+        job.record_swap(version, SwapPhase::Parked, &pair)?;
         if version == 0 {
             boundary(fixture, id, "after-replace-park");
             hold_for_test(fixture, id, "hold-after-replace-park", "replace.ready")?;
         } else {
             boundary(fixture, id, "after-history-park");
+            hold_for_test(fixture, id, "hold-after-history-park", "history.ready")?;
         }
         if job.verified_move() {
             job.revalidate_parents()?;
@@ -161,6 +179,7 @@ impl Exchange<'_> {
         }
         self.verify_pair(&pair)?;
         boundary(fixture, id, "before-exchange-publish");
+        job.require_swap(intent, SwapPhase::Parked, &pair)?;
         if undo {
             pair.original = rename(self.original, &pair.original, self.destination)?;
         } else {
@@ -176,7 +195,7 @@ impl Exchange<'_> {
             },
         );
         self.verify_pair(&pair)?;
-        job.record_swap(version, "published", &pair)?;
+        job.record_swap(version, SwapPhase::Published, &pair)?;
         Ok(pair.replacement)
     }
 }

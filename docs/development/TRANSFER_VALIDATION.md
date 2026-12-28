@@ -188,6 +188,53 @@ The CLI uses these names with `--`. Local-only options include `--plan`, `--grou
 
 ## Coverage and evidence
 
+Version 2 reports record the checkout commit, file count and SHA-256
+fingerprint of the source paths and bytes. The runner includes untracked
+inputs, excludes ignored files and skips its newly created output directory.
+It also records the hashes of the service test drivers used for the run
+and identifies any supplied with `--driver`. Changed inputs at the end
+of a run fail validation. The checks cover both endpoints of the run and
+cannot detect an edit reverted between them.
+
+The default Cargo target stays in the checkout. If a shared target
+directory is configured, the runner uses a separate `build-<key>`
+subdirectory for each checkout path. This keeps a newer executable from
+another checkout out of the measurement. The baseline and IPC builds
+still use private targets in the temporary test folder.
+
+Use the same checkout contents and line endings for all groups. The
+collector rejects mixed fingerprints and incomplete group reports. A
+benchmark comparison checks its calibration and paired sessions separately.
+Older benchmark reports remain readable with a null source fingerprint.
+Keep those historical measurements separate from current build evidence.
+
+### Match a local package candidate
+
+Use a fresh folder outside the checkout for a single run of all nine core
+modules plus IPC. This selection runs the transfer driver and the isolated
+IPC service built by Cargo. It requests no external volumes or network shares.
+
+~~~powershell
+node scripts/transfer-validation/run.mjs --profile release --modules candidate --seed 4031 --out $transferResults
+node scripts/transfer-validation/candidate.mjs $transferResults
+~~~
+
+Keep `Report.json` and `transfers.trx` together. The second command checks
+the current checkout, enumerates every expected test in order, verifies
+the Rust filters and policy settings, checks the generated batches and
+recomputes resource growth. The crash suite requires all five source
+coverage checks and a passing test from each recovery parser group.
+The command rereads the IPC results and checks their
+digest against the report. A supplied driver, reduced workload, changed
+source tree or missing case invalidates the comparison. The release
+profile sets the workload size. Separate runs still cover filesystem,
+network, UI, endurance and throughput.
+
+In a full UI run, check the wide, medium, narrow and restored menu rows.
+The plugin fixture must toggle a panel on and off through the attached
+wide and compact menus after a reload. These checks use native automation
+peers. A physical keyboard and screen reader still need a separate pass.
+
 | # | Module ID | What a passing check establishes |
 | ---: | --- | --- |
 | 1 | `integrity` | An independent Node reader enumerates the complete tree, hashes every regular file with SHA-256 and compares copy bytes in chunks. Moves must empty the source and match the original manifest. Windows adds creation and write times, attributes and two named streams. |

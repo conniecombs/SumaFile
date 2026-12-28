@@ -27,7 +27,7 @@ internal sealed class LocalCopyScope : IDisposable
     }
 
     internal static bool ValidPart(string name) => name.Length <= 255 && SyncPaths.ValidPart(name)
-        && !name.Any(char.IsControl) && !SyncPaths.Leftover(name);
+        && !name.Any(char.IsControl) && !TransferArtifacts.IsStagingName(name);
 
     // A pending engine claim follows its leaf even if a parent was renamed
     // (admission::pending_overlap). Wait for that row before starting a
@@ -46,20 +46,7 @@ internal sealed class LocalCopyScope : IDisposable
             ContainsLeaf(right, Path.GetFileName(left.AsSpan()));
     }
 
-    // Match the service's private_leaf, including NTFS case aliases. Apply
-    // this to new selections only, so older tickets can still be inspected.
-    internal static bool IsPrivateFile(string path)
-    {
-        const string prefix = ".sumafile-";
-        var name = Path.GetFileName(path);
-        if (!name.StartsWith(prefix, StringComparison.OrdinalIgnoreCase)) return false;
-        var suffix = Path.GetExtension(name);
-        return (suffix.Equals(".undo", StringComparison.OrdinalIgnoreCase) ||
-            suffix.Equals(".original", StringComparison.OrdinalIgnoreCase) ||
-            suffix.Equals(".ready", StringComparison.OrdinalIgnoreCase)) &&
-            name.Length == prefix.Length + 32 + suffix.Length &&
-            name.Substring(prefix.Length, 32).All(char.IsAsciiHexDigit);
-    }
+    internal static bool IsPrivateFile(string path) => TransferArtifacts.IsRecoveryName(Path.GetFileName(path.AsSpan()));
 
     // Companion to scope::retained. Each rename must stay on its volume.
     internal enum Retained { Copy, Replaced, Moved }

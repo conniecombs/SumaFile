@@ -45,6 +45,7 @@ fn a_full_catalog_keeps_the_accepted_claim_until_explicit_review() {
     fixture(|profile, shared| {
         let mut job = attached(profile, &shared, FIRST);
         job.accept("source").unwrap();
+        job.record_test_stage();
         limit_catalog(&job);
         let result = job.finish("completed", "published", Some("owned".into()));
         expect_full(&job, result);
@@ -70,6 +71,7 @@ fn a_full_catalog_cannot_acknowledge_a_receipt_in_one_database_only() {
     fixture(|profile, shared| {
         let mut job = attached(profile, &shared, FIRST);
         job.accept("source").unwrap();
+        job.record_test_stage();
         let receipt = job
             .finish("completed", "published", Some("owned".into()))
             .unwrap();

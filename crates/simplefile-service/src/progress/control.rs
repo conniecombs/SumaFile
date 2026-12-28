@@ -428,6 +428,7 @@ fn a_retry_never_creates_a_folder_on_replacement_media() {
     let items = [item("0000.bin", &missing), item("0001.bin", &local)];
     let plans = super::plans_for_items(
         &items,
+        "retry_replaced",
         &stick.root.to_string_lossy(),
         &mut super::VolumeKindCache::default(),
         &Arc::default(),

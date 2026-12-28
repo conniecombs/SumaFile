@@ -2,6 +2,15 @@
 . (Join-Path $PSScriptRoot 'pilot-scenarios.ps1')
 . (Join-Path $PSScriptRoot 'qualification-source.ps1')
 
+# Cargo and MSBuild both use modification times. A shared work root must
+# not supply a newer build from a different checkout to this test host.
+function Get-PilotBuildRoot([string] $WorkRoot, [string] $Checkout) {
+    $path = [IO.Path]::TrimEndingDirectorySeparator([IO.Path]::GetFullPath($Checkout))
+    $bytes = [Text.Encoding]::UTF8.GetBytes($path)
+    $key = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($bytes)).Substring(0,16).ToLowerInvariant()
+    Join-Path $WorkRoot "build-$key"
+}
+
 function Get-PilotInputs {
     $tree = Get-QualificationSource
     $paths = @(git -c core.quotepath=false diff --name-only --no-ext-diff HEAD --)

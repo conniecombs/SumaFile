@@ -86,6 +86,7 @@ public sealed partial class LocalCopyPilotTests
         while (!updating.IsCompleted && reopened.Read().Phase != PilotPhase.Draining)
             await Task.Delay(20, setup.Ct);
         var current = reopened.Read();
+        Assert.Equal(PilotPhase.Draining, current.Phase);
         var transaction = review.Consent.Transaction;
         Assert.False(current.CanRecover);
         Assert.Throws<InvalidOperationException>(() => reopened.ReviewRecovery(transaction));

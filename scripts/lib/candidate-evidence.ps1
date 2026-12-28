@@ -1,7 +1,22 @@
-# Reconcile the two local suites. Test fixtures and package binaries have
+# Reconcile the local suites. Test fixtures and package binaries have
 # different purposes. Only the production runtime must match the payload.
 . (Join-Path $PSScriptRoot 'pilot-evidence.ps1')
 . (Join-Path $PSScriptRoot 'plugin-staging.ps1')
+
+function Assert-CandidateTransferFiles([string] $Results, $Proof) {
+    if ((Get-QualificationHash (Join-Path $Results 'Report.json')) -cne $Proof.sha256.ToUpperInvariant() -or
+        (Get-QualificationHash (Join-Path $Results 'transfers.trx')) -cne $Proof.ipc.trxSha256.ToUpperInvariant()) {
+        throw 'The transfer validation files changed during verification.'
+    }
+}
+
+function Read-CandidateTransfer([string] $Results) {
+    $data = & node "$PSScriptRoot/../transfer-validation/candidate.mjs" $Results
+    if ($LASTEXITCODE) { throw 'Expected core and IPC evidence from the current checkout.' }
+    $proof = $data | ConvertFrom-Json
+    Assert-CandidateTransferFiles $Results $proof
+    $proof
+}
 
 # The pilot can run with manifests alone. If it did, match all four input
 # files to the production payload, including the host's bundled approval list.

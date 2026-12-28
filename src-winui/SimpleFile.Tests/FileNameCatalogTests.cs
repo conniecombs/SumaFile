@@ -64,6 +64,18 @@ public sealed class FileNameCatalogTests : IDisposable
     }
 
     [Fact]
+    public void RecoverySiblingsStayOutOfTheCatalogAlongsideSimilarUserFiles()
+    {
+        var prefix = $".sumafile-{Guid.NewGuid():N}";
+        foreach (var suffix in new[] { ".ready", ".original", ".UNDO", ".undo.txt" })
+            File.WriteAllText(Path.Combine(Tree, prefix + suffix), "data");
+        var catalog = new FileNameCatalog(Database);
+        Assert.Equal(1, catalog.Refresh(Tree).Entries);
+        var match = Assert.Single(catalog.Find(prefix, filters: new(IncludeHidden: true)).Items);
+        Assert.Equal(Path.Combine(Tree, prefix + ".undo.txt"), match.Path);
+    }
+
+    [Fact]
     public void FiltersBeforeTheLimitAndExcludesMatchingTreesWithoutHidingSiblings()
     {
         var catalog = new FileNameCatalog(Database);

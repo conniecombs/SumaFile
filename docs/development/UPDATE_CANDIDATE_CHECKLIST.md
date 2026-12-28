@@ -60,14 +60,19 @@ outside it. Use the production process suite on the packaged payload with
 all three options above. Run the expanded managed pilot with its own
 fixture binaries. Keep each results directory intact. From PowerShell 7
 with the expected updater public key configured, choose a new report path
-and run the following command.
+and run the following commands. Use a separate new directory for the
+[transfer results](TRANSFER_VALIDATION.md#match-a-local-package-candidate).
 
 ~~~powershell
-./scripts/verify-winui-packages.ps1 -RequireUpdaterSignature -BackgroundResults $backgroundResults -PilotResults $pilotResults -CandidateReport $reportPath
+node scripts/transfer-validation/run.mjs --profile release --modules candidate --seed 4031 --out $transferResults
+./scripts/verify-winui-packages.ps1 -RequireUpdaterSignature -BackgroundResults $backgroundResults -PilotResults $pilotResults -TransferResults $transferResults -CandidateReport $reportPath
 ~~~
 
 The verifier compares the Git revision, number of source files and digest
-of their relative paths and actual bytes before accepting the two runs.
+of their relative paths and actual bytes before accepting the runs.
+With **-TransferResults**, the verifier also checks the core and IPC cases
+and records both driver hashes, the report and TRX hashes, coverage and
+seed under `runs.transfer`. Omitting that option leaves this comparison open.
 It includes nonignored untracked files and local edits. Even a line ending
 change can require a rerun. Earlier results without these fingerprints
 remain useful separately. The pilot runner records the test assembly hash

@@ -4,7 +4,7 @@
 //! record after the owner dies is ambiguous, even when the target is absent.
 
 use super::{catalog, LocalCopyReceipt, LocalCopySnapshot};
-use rusqlite::{params, Connection, OpenFlags, TransactionBehavior};
+use rusqlite::{Connection, OpenFlags, TransactionBehavior};
 use simplefile_core::checksum::sha256_bytes;
 use std::fs::{self, File, OpenOptions};
 use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
@@ -15,15 +15,18 @@ use windows_sys::Win32::Storage::FileSystem::{
     FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_OPEN_REPARSE_POINT,
 };
 
+mod acceptance;
 mod move_claims;
 mod proposal;
+mod publication;
 mod receipts;
 use proposal::{Action, Proposal, Reviewed};
 mod swap;
 pub(super) use move_claims::PendingCopies;
-pub(super) use swap::Swap;
+pub(super) use publication::WriteIntent;
+pub(super) use swap::{Swap, SwapPhase};
 
-fn storage_error(error: rusqlite::Error) -> String {
+pub(super) fn storage_error(error: rusqlite::Error) -> String {
     format!("Local copy queue: {error}")
 }
 
@@ -77,6 +80,7 @@ pub(super) struct Job {
     proposal: Proposal,
     profile: String,
     changes: Option<catalog::Watermark>,
+    publication: Option<publication::Publication>,
     // Drop last, after the database connection and its file handles.
     _lease: File,
 }
@@ -273,6 +277,7 @@ impl Job {
             proposal,
             profile: profile.to_str().ok_or("Invalid profile path")?.into(),
             changes: None,
+            publication: None,
             _lease: lease,
         })
     }
@@ -352,10 +357,7 @@ impl Job {
             .db
             .query_one("PRAGMA catalog.page_count", [], |r| r.get(0))
             .map_err(storage_error)?;
-        let tx = self
-            .db
-            .transaction_with_behavior(TransactionBehavior::Immediate)
-            .map_err(storage_error)?;
+        let tx = super::transaction::ticket(&self.db, TransactionBehavior::Immediate, true)?;
         let proposal = Proposal::read(&tx, &self.proposal.id)?;
         if proposal != self.proposal {
             return Err("Copy proposal changed during migration".into());
@@ -452,11 +454,18 @@ impl Job {
     }
 
     pub(super) fn accept_folder(&mut self, stamp: &str) -> Result<Option<File>, String> {
-        if self.proposal.folder().is_none()
-            || self.changes.is_none()
-            || !super::folder::valid_revision(stamp)
-        {
+        let kind = self.proposal.folder().ok_or("Not a folder ticket")?;
+        if self.changes.is_none() || !super::folder::valid_revision(stamp) {
             return Err("Expected a bound folder creation ticket".into());
+        }
+        // Equal serials on separate letters cannot establish a local
+        // creation. A cross-volume ticket must also change drives.
+        if super::scope::changes_drive(
+            Path::new(&self.proposal.source),
+            Path::new(&self.proposal.destination),
+        )? != (kind == super::folder::Creation::CrossVolume)
+        {
+            return Err("Folder drive letters disagree with the selected volumes".into());
         }
         let membership =
             super::membership::pin(Path::new(&self.profile), super::membership::Reader::Folder)?;
@@ -512,23 +521,6 @@ impl Job {
             super::scope::verify_parent(&self.proposal.destination, &selected.to)?;
         }
         Ok(())
-    }
-
-    fn intent(profile: &str, proposal: &Proposal, source_revision: &str) -> String {
-        checksum(&[
-            match proposal.action {
-                Action::CreateFolder(kind) => kind.intent_tag(),
-                Action::VerifiedMove => "local-move-v2:create-only:staged:retain",
-                Action::Rename => "local-move-v1:create-only:rename",
-                Action::Copy if matches!(proposal.reviewed, Some(Reviewed::Replace(_))) => {
-                    "local-replace-v1:retain:staged:flush"
-                }
-                Action::Copy => "local-copy-v1:create-only:staged:flush",
-            },
-            profile,
-            &proposal.checksum,
-            source_revision,
-        ])
     }
 
     pub(super) fn proposed(&self) -> Result<super::Submit, String> {
@@ -647,145 +639,11 @@ impl Job {
             .ok_or_else(|| "Missing skip receipt".into())
     }
 
-    fn accept_intent(
-        &mut self,
-        source_revision: &str,
-        skip: Option<(&str, &str)>,
-    ) -> Result<Option<LocalCopyReceipt>, String> {
-        if super::scope::private_leaf(&self.proposal.source)
-            || super::scope::private_leaf(&self.proposal.destination)
-        {
-            return Err("Reserved pilot transfer name".into());
-        }
-        if self.proposal.accepted != 0
-            || source_revision.is_empty()
-            || self
-                .proposal
-                .selection
-                .as_ref()
-                .is_some_and(|s| s.revision != source_revision)
-        {
-            return Err("Cannot accept this local copy".into());
-        }
-        let digest = Self::intent(&self.profile, &self.proposal, source_revision);
-        let replaced = self.replacement_revision().map(str::to_owned);
-        let mutated = if matches!(self.proposal.action, Action::Rename | Action::VerifiedMove) {
-            Some(source_revision)
-        } else {
-            replaced.as_deref()
-        };
-        let pending = mutated
-            .map(|revision| {
-                PendingCopies::capture(&self.db, "catalog", Path::new(&self.profile), revision)
-            })
-            .transpose()?;
-        let tx = self
-            .db
-            .transaction_with_behavior(TransactionBehavior::Immediate)
-            .map_err(storage_error)?;
-        // Re-read the guard as well as the paths and digest under the write
-        // lock. A valid ordinary and guarded ticket share the same intent.
-        if Proposal::read(&tx, &self.proposal.id)? != self.proposal {
-            return Err("Local copy proposal changed before acceptance".into());
-        }
-        if let Some(pending) = pending {
-            pending.verify(&tx, "catalog")?;
-        }
-        if let Some(revision) = replaced.as_deref() {
-            catalog::check_move_source(&tx, "catalog", &self.proposal.destination, revision)?;
-            swap::create(&tx)?;
-        } else if self.proposal.action == Action::VerifiedMove {
-            // This is a staged publication. Keep the copy-style pending claim
-            // so PendingCopies protects both file IDs even after a restart.
-            catalog::check_move_source(&tx, "catalog", &self.proposal.source, source_revision)?;
-            swap::create(&tx)?;
-        }
-        if self.changes.is_some() {
-            catalog::accept_transfer(
-                &tx,
-                &self.proposal.id,
-                &digest,
-                &self.proposal.destination,
-                (self.proposal.action == Action::Rename)
-                    .then_some((&self.proposal.source, source_revision)),
-            )?;
-        }
-        // Deliberately no IF NOT EXISTS. A leftover attempt cannot be
-        // silently re-admitted, even if the proposal flag was damaged.
-        tx.execute_batch(
-            "CREATE TABLE copy_attempt (
-                source_revision TEXT NOT NULL, intent_digest TEXT PRIMARY KEY,
-                status TEXT NOT NULL, reason TEXT NOT NULL, revision TEXT, checksum TEXT NOT NULL,
-                sequence INTEGER NOT NULL, acknowledged INTEGER NOT NULL DEFAULT 0
-            );
-            CREATE TABLE copy_stage (
-                intent_digest TEXT PRIMARY KEY, path TEXT NOT NULL, file_id TEXT NOT NULL
-            );",
-        )
-        .map_err(storage_error)?;
-        self.proposal.mark_accepted(&tx)?;
-        let inserted = tx
-            .execute(
-                "INSERT INTO copy_attempt VALUES (?1, ?2, 'accepted', '', NULL, ?3, 1, 0)",
-                params![
-                    source_revision,
-                    digest,
-                    checksum(&[&digest, "accepted", "", ""])
-                ],
-            )
-            .map_err(storage_error)?;
-        if inserted != 1 {
-            return Err("Could not persist local copy acceptance".into());
-        }
-        // An explicit skip performs no file I/O. Record its decision, accepted
-        // intent and terminal outcome in one transaction with both events.
-        let outcome = if let Some((command, version)) = skip {
-            let inserted = tx
-                .execute(
-                    "INSERT INTO catalog.skips SELECT ?1,?2,?3 WHERE NOT EXISTS(
-                     SELECT 1 FROM catalog.used_commands WHERE id=?1)",
-                    params![command, self.proposal.id, version],
-                )
-                .map_err(storage_error)?;
-            if inserted != 1 {
-                return Err("Conflicting command ID".into());
-            }
-            let (receipt, _) = Self::read_attempt(&tx, &self.profile, &self.proposal)?;
-            Some(Self::settle(
-                &tx,
-                receipt,
-                "failed",
-                "destinationExists",
-                None,
-                true,
-            )?)
-        } else {
-            None
-        };
-        catalog::commit(tx, self.changes.as_ref())?;
-        self.proposal.accepted = 1;
-        self.proposal.skip_only = None;
-        Ok(outcome)
-    }
-
-    // Retain the staging identity even if the worker later retires its own
-    // journal. This is evidence for review, never permission to remove a file.
-    pub(super) fn record_stage(&self, path: &Path, identity: &str) -> Result<(), String> {
-        if !self.verified_move() {
-            self.proposal.require_copy(None)?;
-        }
-        let changed = self
-            .db
-            .execute(
-                "INSERT INTO copy_stage
-             SELECT intent_digest, ?1, ?2 FROM copy_attempt WHERE status='accepted' AND sequence=1",
-                params![path.to_str().ok_or("Invalid staging path")?, identity],
-            )
-            .map_err(storage_error)?;
-        if changed != 1 {
-            return Err("Cannot bind the stage to a live copy".into());
-        }
-        Ok(())
+    // Store-only tests stand in for the copier that records a verified stage.
+    #[cfg(test)]
+    fn record_test_stage(&mut self) {
+        let path = Path::new(&self.proposal.destination).with_extension("sumafile-partial");
+        self.record_stage(&path, "test-stage").unwrap();
     }
 }
 
@@ -800,6 +658,7 @@ pub(super) fn undo_eligible(status: &str, reason: &str) -> bool {
 mod tests {
     use super::*;
     use crate::local_copy::Acknowledge;
+    use rusqlite::params;
 
     const ID: &str = "1234567890abcdef1234567890abcdef";
 
@@ -855,6 +714,7 @@ mod tests {
             job.accept("before").unwrap();
             assert_eq!(snapshot().high_water, 1);
             assert_eq!(snapshot().receipt, None);
+            job.record_test_stage();
             assert!(job.finish("completed", "published", None).is_err());
             let receipt = job
                 .finish("completed", "published", Some("after".into()))

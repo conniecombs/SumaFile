@@ -15,6 +15,7 @@ internal static partial class LocalCopyPilot
         if (!FolderRevision(sourceRevision) || sourceRevision != FileRevision.Read(source) || !LocalCopyScope.Vacant(destination))
             throw new IOException("The selected folder changed or the destination is occupied.");
         var parents = TransferParents.Read(source, destination);
+        parents.RequireFolderDrives(source, destination);
         if (parents.CrossVolume && (!BackgroundTransfers.IsProfile(profile) ||
             !CrossFolderParents(parents.Source, parents.Destination, sourceRevision)))
             throw new InvalidDataException("Creating a folder across volumes requires a background workspace and two verified parents.");

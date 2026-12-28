@@ -95,6 +95,21 @@ public sealed partial class WorkflowTests
     }
 
     [Fact]
+    public void ArrivalRulesIgnoreTransferRecoveryFilesEvenWithAnUnrestrictedPattern()
+    {
+        var trigger = new WorkflowBinding(Make(new WorkflowStep(WorkflowAction.Clipboard, "{path}")) with
+        {
+            Trigger = WorkflowTrigger.NewFile, TriggerFolder = _root, Pattern = "*",
+        });
+        bool Arrives(string name) => trigger.IsArrival(_root, new() { Path = Path.Combine(_root, name), Kind = "rename" });
+        var prefix = $".sumafile-{Guid.NewGuid():N}";
+        Assert.False(Arrives(prefix + ".READY"));
+        Assert.False(Arrives(prefix + ".original"));
+        Assert.False(Arrives(prefix + ".undo"));
+        Assert.True(Arrives(prefix + ".undo.txt"));
+    }
+
+    [Fact]
     public void SelectionButtonsRespectIncludesAndExclusions()
     {
         var trigger = new WorkflowBinding(Make(new WorkflowStep(WorkflowAction.Clipboard, "{path}")) with

@@ -37,6 +37,67 @@ fn move_ticket(profile: &Path, id: &str, nested: bool) -> (String, String, Strin
     (source.into(), target.into(), digest)
 }
 
+// Measure the acceptance transaction, including the move's pending-copy
+// preflight. No copy or rename I/O is timed. Alternate routes against a
+// single, growing catalog and keep raw microseconds for paired comparisons.
+#[test]
+#[ignore = "writes and reopens 3,328 tickets on a disposable NTFS volume"]
+fn measure_mixed_local_intents() {
+    mixed_local_intents(3072, 128);
+}
+
+#[test]
+fn mixed_admission_settles_every_intent() {
+    mixed_local_intents(2, 2);
+}
+
+fn mixed_local_intents(history: usize, pairs: usize) {
+    fixture(|profile, shared| {
+        let mut moves = Vec::with_capacity(pairs);
+        let mut copies = Vec::with_capacity(pairs);
+        let total = history + 2 * pairs;
+        for n in 0..total {
+            let id = if n == 0 {
+                FIRST.to_owned()
+            } else {
+                let id = format!("{n:032x}");
+                proposal(profile, &id, "photo.jpg");
+                id
+            };
+            let moving = n >= history && n % 2 == 1;
+            if moving {
+                move_ticket(profile, &id, false);
+            }
+            let mut job = attached(profile, &shared, &id);
+            let start = std::time::Instant::now();
+            let reason = if moving {
+                job.accept_move(SOURCE).unwrap();
+                moves.push(start.elapsed().as_micros());
+                "moved"
+            } else {
+                job.accept(SOURCE).unwrap();
+                if n >= history {
+                    copies.push(start.elapsed().as_micros());
+                }
+                job.record_test_stage();
+                "published"
+            };
+            let receipt = job.finish("completed", reason, Some(MOVED.into())).unwrap();
+            assert_eq!(receipt.status, "completed");
+            job.acknowledge(&ack(&receipt)).unwrap();
+        }
+        drop(shared);
+        let reopened = Shared::open(profile).unwrap();
+        let page = reopened.page("session", request(0, 0, 1)).unwrap();
+        assert_eq!(page.high_water, (3 * total) as i64);
+        for (action, mut samples) in [("move", moves), ("copy", copies)] {
+            assert_eq!(samples.len(), pairs);
+            samples.sort_unstable();
+            println!("{action} us {samples:?}");
+        }
+    });
+}
+
 #[test]
 fn move_acceptance_binds_kind_selection_and_original_identity_through_restart() {
     for nested in [false, true] {
@@ -110,8 +171,8 @@ fn interrupted_move_keeps_both_names_reserved_after_ack_and_restart() {
         let renamed = profile.parent().unwrap().join(r"input\renamed.jpg");
         let check_alias = |db: &Connection| {
             let path = renamed.to_str().unwrap();
-            assert!(catalog::check_move_source(db, "main", path, MOVED).is_err());
-            catalog::check_move_source(db, "main", path, "1.3.3.4.5.7").unwrap();
+            assert!(catalog::check_move_sources(db, "main", (path, MOVED), None).is_err());
+            catalog::check_move_sources(db, "main", (path, "1.3.3.4.5.7"), None).unwrap();
         };
         // Even before the original accepted ticket is recovered, the index
         // alone must protect the same object under an unrelated file name.
@@ -162,8 +223,43 @@ fn move_guard_rejects_a_downgraded_claim_and_an_unresolved_copy_source() {
         copy.finish("needsReview", "interrupted", None).unwrap();
         let db = shared.history_connection().unwrap();
         let renamed = profile.parent().unwrap().join(r"input\renamed.jpg");
-        assert!(catalog::check_move_source(&db, "main", renamed.to_str().unwrap(), MOVED).is_err());
+        assert!(
+            catalog::check_move_sources(&db, "main", (renamed.to_str().unwrap(), MOVED), None)
+                .is_err()
+        );
     });
+}
+
+#[test]
+fn exchange_checks_both_names_and_both_identities_against_unsettled_transfers() {
+    for rename in [true, false] {
+        fixture(|profile, shared| {
+            if rename {
+                move_ticket(profile, FIRST, false);
+                attached(profile, &shared, FIRST)
+                    .accept_move(SOURCE)
+                    .unwrap();
+            } else {
+                let mut copy = attached(profile, &shared, FIRST);
+                copy.accept(SOURCE).unwrap();
+                copy.finish("needsReview", "interrupted", None).unwrap();
+            }
+            let db = shared.history_connection().unwrap();
+            let free = (r"D:\fixture\image.jpg", "1.a.3.4.5.7");
+            let other = (r"D:\fixture\renamed.jpg", "1.b.3.4.5.7");
+            let check =
+                |first, second| catalog::check_move_sources(&db, "main", first, Some(second));
+            check(free, other).unwrap();
+            for conflict in [
+                (r"D:\fixture\PHOTO.jpg", other.1),
+                (other.0, MOVED),
+                (other.0, "broken"),
+            ] {
+                assert!(check(free, conflict).is_err());
+                assert!(check(conflict, free).is_err());
+            }
+        });
+    }
 }
 
 #[test]

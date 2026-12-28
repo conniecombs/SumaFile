@@ -3,10 +3,10 @@
 // files or edits hidden by the index. Generated and ignored files stay out.
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { closeSync, fstatSync, lstatSync, openSync, readSync } from 'node:fs';
-import { join, resolve } from 'node:path';
+import { closeSync, fstatSync, lstatSync, mkdirSync, openSync, readSync } from 'node:fs';
+import { dirname, join, relative, resolve, sep } from 'node:path';
 
-function hashFile(path, buffer) {
+export function hashFile(path, buffer = Buffer.allocUnsafe(64 * 1024)) {
   const fd = openSync(path, 'r');
   try {
     const before = fstatSync(fd, { bigint: true });
@@ -29,12 +29,26 @@ function hashFile(path, buffer) {
 }
 
 export function qualificationSource(root) {
+  return measureSource(root);
+}
+
+// Partial reports and captures can be untracked files when --out is inside
+// the checkout. Only a newly created directory may be omitted from the scan.
+export function createReportDirectory(root, directory) {
+  mkdirSync(dirname(directory), { recursive: true });
+  mkdirSync(directory);
+  const prefix = relative(root, directory).split(sep).join('/') + '/';
+  return () => measureSource(root, prefix);
+}
+
+function measureSource(root, outputPrefix) {
   const git = (...args) => new TextDecoder('utf-8', { fatal: true }).decode(
     execFileSync('git', args, { cwd: root, windowsHide: true, maxBuffer: 16 * 1024 * 1024 }));
   if (git('rev-parse', '--show-prefix').trim()) throw new Error('Expected the checkout root.');
   const head = git('rev-parse', '--verify', 'HEAD').trim();
   const paths = git('ls-files', '-z', '--cached', '--others', '--exclude-standard').split('\0').filter(Boolean);
-  return { head, ...hashCheckout(root, paths) };
+  const inputs = outputPrefix ? paths.filter(name => !name.startsWith(outputPrefix)) : paths;
+  return { head, ...hashCheckout(root, inputs) };
 }
 
 export function hashCheckout(root, paths) {

@@ -107,6 +107,30 @@ impl SkipChoice {
 }
 
 impl Proposal {
+    pub(super) fn replacement_revision(&self) -> Option<&str> {
+        match &self.reviewed {
+            Some(Reviewed::Replace(revision)) => Some(revision),
+            _ => None,
+        }
+    }
+
+    // Capture the affected file before the catalog write lock and check
+    // the same name and identity again inside the acceptance transaction.
+    pub(super) fn mutation<'a>(
+        &'a self,
+        source_revision: &'a str,
+    ) -> Option<catalog::Mutation<'a>> {
+        use catalog::Mutation;
+        match self.action {
+            Action::Rename => Some(Mutation::Rename(&self.source, source_revision)),
+            Action::VerifiedMove => Some(Mutation::Staged(&self.source, source_revision)),
+            Action::Copy => self
+                .replacement_revision()
+                .map(|revision| Mutation::Staged(&self.destination, revision)),
+            Action::CreateFolder(_) => None,
+        }
+    }
+
     pub(super) fn read(db: &Connection, operation_id: &str) -> Result<Self, String> {
         let proposal = Self::identity(db, operation_id)?;
         // The acceptance flag and attempt table must agree after recovery.

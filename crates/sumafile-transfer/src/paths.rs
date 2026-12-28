@@ -2,7 +2,25 @@
 
 use crate::path_conflict::{path_collision_key, path_exists_no_follow};
 use std::collections::HashSet;
+use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
+
+/// Reserved siblings of staged or retired transfers, including Windows case
+/// aliases. Match TransferArtifacts.IsRecoveryName without decoding an entire
+/// listing or assuming that every OS name is valid UTF-8.
+pub fn is_recovery_name(name: &OsStr) -> bool {
+    const PREFIX: &[u8] = b".sumafile-";
+    const END: usize = PREFIX.len() + 32;
+    let name = name.as_encoded_bytes();
+    if name.len() <= END || !name[..PREFIX.len()].eq_ignore_ascii_case(PREFIX) {
+        return false;
+    }
+    let suffix = &name[END..];
+    (suffix.eq_ignore_ascii_case(b".ready")
+        || suffix.eq_ignore_ascii_case(b".undo")
+        || suffix.eq_ignore_ascii_case(b".original"))
+        && name[PREFIX.len()..END].iter().all(u8::is_ascii_hexdigit)
+}
 
 /// The first `name (n).ext` beside `file_name` in `dest_dir` that neither
 /// exists nor is already planned (`planned_destinations` holds collision keys).

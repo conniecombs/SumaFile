@@ -61,8 +61,15 @@ internal static class MenuLayoutProbe
                 results.Add(new(target, scale, collapsed, labeled, gap));
             }
             await CheckViewOptionsAsync(buttons.Single(button => (string)button.Content == "View"), viewOptions);
+            await MenuKeyboardProbe.CheckHeadingsAsync(view, buttons);
             await CheckResizeAsync(buttons[0], 520, compact);
+            await MenuKeyboardProbe.CheckCompactAsync(view, compact, buttons[0]);
             await CheckResizeAsync(compact, 1280, buttons[0]);
+            // File is the fallback heading. Resize with focus inside the
+            // Edit popup to catch a lost return target.
+            var edit = buttons.Single(button => (string)button.Content == "Edit");
+            await CheckResizeAsync(edit, 520, compact, focusItem: true);
+            await CheckResizeAsync(compact, 1280, edit, focusItem: true);
             var transfer = buttons.Single(button => (string)button.Content == "Transfer");
             await CheckFocusAsync(transfer, 520, compact);
             await CheckFocusAsync(compact, 1280, transfer);
@@ -95,7 +102,7 @@ internal static class MenuLayoutProbe
                     $"at {target}, found {(focused is DependencyObject d ? AutomationProperties.GetAutomationId(d) : "none")}.");
         }
 
-        async Task CheckResizeAsync(Button owner, int target, Button replacement)
+        async Task CheckResizeAsync(Button owner, int target, Button replacement, bool focusItem = false)
         {
             var menu = (MenuFlyout)owner.Flyout;
             if (!owner.Focus(FocusState.Keyboard))
@@ -103,6 +110,12 @@ internal static class MenuLayoutProbe
             menu.ShowAt(owner);
             await Task.Delay(180);
             if (!menu.IsOpen) throw new InvalidOperationException("Could not open resize probe menu.");
+            if (focusItem)
+            {
+                var item = menu.Items.First(item => item is (MenuFlyoutItem or MenuFlyoutSubItem) && item.IsEnabled);
+                if (!item.Focus(FocusState.Keyboard) || !ReferenceEquals(FocusManager.GetFocusedElement(view.XamlRoot), item))
+                    throw new InvalidOperationException($"Cannot focus a command in {owner.Content}.");
+            }
             host.Width = target;
             host.UpdateLayout();
             for (var i = 0; i < 100 && menu.IsOpen; ++i) await Task.Delay(10);

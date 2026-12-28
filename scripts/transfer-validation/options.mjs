@@ -21,6 +21,7 @@ export const groups = {
   endurance: ['endurance'],
 };
 export const modules = Object.values(groups).flat();
+export const candidateModules = [...groups.core, 'ipc'];
 export const virtualFilesystems = ['fat32', 'exfat', 'refs'];
 
 const presets = {
@@ -59,7 +60,8 @@ export function settings(raw = {}, defaultSeed = 42) {
         : profile === 'standard'
           ? modules.filter(x => x !== 'endurance')
           : modules;
-  } else if (selection === 'all') selection = modules;
+  } else if (selection === 'candidate') selection = candidateModules;
+  else if (selection === 'all') selection = modules;
   else if (typeof selection === 'string') selection = selection.split(',').map(x => x.trim());
   assert(
     Array.isArray(selection) && selection.length > 0 && selection.every(s => modules.includes(s)),

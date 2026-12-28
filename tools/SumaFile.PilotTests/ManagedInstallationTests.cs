@@ -340,8 +340,10 @@ public sealed partial class LocalCopyPilotTests
         Assert.Equal(live.Epoch, (await live.Client.GetLocalCopyAdmissionAsync(setup.Ct)).Epoch);
     }
 
-    [Fact]
-    public async Task ManagedTransactionReadsAcrossPublicationButRefusesAHeldJournal()
+    [Theory]
+    [InlineData(1)]
+    [InlineData(4)]
+    public async Task ManagedTransactionReadsAcrossPublicationButRefusesAHeldJournal(int readers)
     {
         using var setup = new ManagedSetup();
         await setup.StartAsync();
@@ -351,21 +353,26 @@ public sealed partial class LocalCopyPilotTests
         using (File.Open(journal, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
             Assert.Throws<IOException>(() => setup.Install.Read());
 
-        // Publish the same protected bytes while a Settings reader reconnects.
-        // Each observation must still authenticate the complete record.
-        var writing = Task.Run(() =>
+        // Give each observer its own installation, as reopening Settings
+        // does. Start publication only after all first reads succeeded.
+        var start = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var writing = Task.Run(async () =>
         {
+            await start.Task.WaitAsync(setup.Ct);
             for (var i = 0; i < 40; i++) FileRevision.PublishPilotRecord(journal, bytes);
         }, setup.Ct);
-        try
+        async Task Observe()
         {
+            var observer = setup.Install;
             do
             {
-                Assert.Equal(original.Revision, setup.Install.Read().Revision);
+                Assert.Equal(original.Revision, observer.Read().Revision);
                 await Task.Yield();
             } while (!writing.IsCompleted);
         }
-        finally { await writing; }
+        var watching = Enumerable.Range(0, readers).Select(_ => Observe()).ToArray();
+        start.SetResult();
+        await Task.WhenAll(watching.Append(writing));
         Assert.Equal(bytes, await File.ReadAllBytesAsync(journal, setup.Ct));
     }
 

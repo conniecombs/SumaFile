@@ -113,8 +113,8 @@ public sealed partial class SyncPlan
 
         private void CheckRoots()
         {
-            if (!string.Equals(SyncPaths.VerifyRoot(Pair.Left), plan._resolvedLeft, StringComparison.OrdinalIgnoreCase)
-                || !string.Equals(SyncPaths.VerifyRoot(Pair.Right), plan._resolvedRight, StringComparison.OrdinalIgnoreCase)
+            if (!string.Equals(plan._storage.VerifyRoot(Pair.Left), plan._resolvedLeft, StringComparison.OrdinalIgnoreCase)
+                || !string.Equals(plan._storage.VerifyRoot(Pair.Right), plan._resolvedRight, StringComparison.OrdinalIgnoreCase)
                 || plan._leftIdentity.Length > 0 && plan._leftIdentity != SyncPaths.RootIdentity(Pair.Left)
                 || plan._rightIdentity.Length > 0 && plan._rightIdentity != SyncPaths.RootIdentity(Pair.Right))
                 throw new IOException("A sync root changed after the preview. Check both drives.");

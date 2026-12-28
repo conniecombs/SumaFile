@@ -105,6 +105,33 @@ impl Case {
 }
 
 #[test]
+fn only_the_accepted_replacement_can_plan_its_exact_ready_copy() {
+    fixture(|profile, shared| {
+        let pair = Case::reviewed(profile, true, true);
+        let source = pair.input.to_str().unwrap();
+        let ready = pair
+            .existing
+            .with_file_name(format!(".sumafile-{FIRST}.ready"));
+        let mut job = attached(profile, &shared, FIRST);
+        assert!(!job.owns_ready(source, &ready));
+        job.accept_intent(&pair.source_revision, None).unwrap();
+        assert!(job.owns_ready(source, &ready));
+        assert!(!job.owns_ready(pair.existing.to_str().unwrap(), &ready));
+        for other in [
+            pair.input.with_file_name(ready.file_name().unwrap()),
+            ready.with_file_name(format!(".sumafile-{SECOND}.ready")),
+            ready.with_extension("undo"),
+            ready.with_extension("original"),
+        ] {
+            assert!(!job.owns_ready(source, &other));
+        }
+        drop(job);
+        let reopened = attached(profile, &shared, FIRST);
+        assert!(!reopened.owns_ready(source, &ready));
+    });
+}
+
+#[test]
 fn interrupted_replacement_recovers_the_journal_without_repeating_a_rename() {
     fixture(|profile, shared| {
         let pair = Case::reviewed(profile, false, true);
@@ -182,6 +209,7 @@ fn keep_both_binds_the_review_and_preserves_the_exact_name_after_restart() {
                     .count(),
                 2
             );
+            job.record_test_stage();
             let receipt = job
                 .finish("completed", "published", Some(revision(&case.alternate)))
                 .unwrap();

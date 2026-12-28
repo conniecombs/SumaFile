@@ -1900,10 +1900,15 @@ public class WinUiSourceShapeTests
         var closed = heading.IndexOf("flyout.Closed +=", StringComparison.Ordinal);
         Assert.True(closed > capture, "Closing must retire the snapshot even if the flyout is never reopened.");
         Assert.Contains("ReleaseItems(flyout.Items);", heading[closed..]);
+        var populate = MethodBody(view, "private void Populate(");
+        Assert.Contains("sub.PreviewKeyDown += OnArrow;", populate);
+        Assert.Contains("item.PreviewKeyDown += OnArrow;", populate);
         var release = MethodBody(view, "private void ReleaseItems(");
+        var detach = release.IndexOf("entry.PreviewKeyDown -= OnArrow;", StringComparison.Ordinal);
+        Assert.True(detach >= 0 && detach < release.IndexOf("if (entry is", StringComparison.Ordinal),
+            "Detach keyboard navigation from both commands and submenus before releasing their snapshots.");
         Assert.Contains("ReleaseItems(sub.Items);", release);
         Assert.Contains("item.Click -= OnItemClick;", release);
-        Assert.Contains("item.PreviewKeyDown -= OnArrow;", release);
         Assert.Contains("item.Tag = null;", release);
         Assert.Contains("items.Clear();", release);
     }

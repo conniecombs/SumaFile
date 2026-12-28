@@ -733,9 +733,9 @@ public sealed partial class MainWindow
 
     private FileRowView? _inlineRenameView;
 
-    private bool _inlineRenamePending;
+    private object? _inlineRenamePending;
 
-    private bool IsInlineRenameActive => _inlineRenamePending || _inlineRenameView?.IsRenaming == true;
+    private bool IsInlineRenameActive => _inlineRenamePending is not null || _inlineRenameView?.IsRenaming == true;
 
     /// <summary>
     /// F2 with exactly one item selected renames it in place, in every view. Returns false (so the
@@ -776,35 +776,49 @@ public sealed partial class MainWindow
         // Start on a later, low-priority tick: a context menu or the command palette that
         // invoked Rename restores focus to its previous owner as it closes, and that focus
         // change would otherwise land on the new box and cancel the rename at once.
-        _inlineRenamePending = true;
-        var queued = DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, () =>
-        {
-            if (!_inlineRenamePending)
-            {
-                // Cancelled (Escape) before the box appeared.
-                return;
-            }
+        // Escape and a subsequent F2 can arrive before the first layout finishes.
+        var request = new object();
+        _inlineRenamePending = request;
+        if (DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low,
+            () => _ = RunUiActionAsync("Rename", OpenAsync))) return true;
+        _inlineRenamePending = null;
+        return false;
 
-            _inlineRenamePending = false;
-            var stillSelected = SelectedRowsForPane(pane) is { Count: 1 } rows && ReferenceEquals(rows[0], target);
-            if (stillSelected && RowViewForRename(pane, target) is { } view && view.BeginRename(CommitInlineRenameAsync))
-            {
-                _inlineRenameView = view;
-                return;
-            }
+        bool StillSelected() => ReferenceEquals(_inlineRenamePending, request)
+            && ReferenceEquals(_workspace, workspace) && ActiveUiPane == pane
+            && SelectedRowsForPane(pane) is { Count: 1 } rows && ReferenceEquals(rows[0], target);
 
-            if (stillSelected)
-            {
-                // The row could not be edited in place after all; fall back to the dialog.
-                _ = RunUiActionAsync("Rename", () => _fileOperationDialogs.PromptAndRenameAsync());
-            }
-        });
-        if (!queued)
+        async Task OpenAsync()
         {
-            _inlineRenamePending = false;
+            try
+            {
+                if (!StillSelected()) return;
+                if (RowViewForRename(pane, target) is { } view)
+                {
+                    var root = RootGrid.XamlRoot;
+                    if (root is null) return;
+                    var focus = FocusManager.GetFocusedElement(root);
+                    await view.WaitForRenameLayoutAsync(target);
+                    if (!StillSelected() || !ReferenceEquals(RootGrid.XamlRoot, root)
+                        || !ReferenceEquals(FocusManager.GetFocusedElement(root), focus)
+                        || !ReferenceEquals(view.Row, target)) return;
+                    if (view.BeginRename(CommitInlineRenameAsync))
+                    {
+                        _inlineRenameView = view;
+                        return;
+                    }
+                }
+
+                // A row which still cannot be edited in place uses the dialog.
+                if (!StillSelected()) return;
+                _inlineRenamePending = null;
+                await _fileOperationDialogs.PromptAndRenameAsync();
+            }
+            finally
+            {
+                if (ReferenceEquals(_inlineRenamePending, request)) _inlineRenamePending = null;
+            }
         }
-
-        return queued;
     }
 
     /// <summary>
@@ -831,7 +845,7 @@ public sealed partial class MainWindow
 
     private void CancelInlineRename()
     {
-        _inlineRenamePending = false;
+        _inlineRenamePending = null;
         var view = _inlineRenameView;
         _inlineRenameView = null;
         view?.CancelRename();

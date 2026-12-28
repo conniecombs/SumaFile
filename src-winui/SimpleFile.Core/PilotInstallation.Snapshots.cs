@@ -233,19 +233,8 @@ internal sealed partial class PilotInstallation
     {
         if (db.Scalar("SELECT count(*) FROM copy_history") != receipts.Count)
             throw new InvalidDataException("The projection contains an unexpected or missing receipt.");
-        using var row = db.Prepare("""
-            SELECT 1 FROM copy_history WHERE receipt_id=? AND operation_id=? AND attempt_id=? AND intent_digest=?
-              AND status=? AND source=? AND destination=? AND revision IS ? AND source_revision=?
-              AND sequence=? AND reason=? AND undo_eligible=?
-            """);
-        foreach (var r in receipts.Values)
-        {
-            row.Bind(1, r.ReceiptId).Bind(2, r.OperationId).Bind(3, r.AttemptId).Bind(4, r.IntentDigest)
-                .Bind(5, r.Status).Bind(6, r.Source).Bind(7, r.Destination).Bind(8, r.Revision)
-                .Bind(9, r.SourceRevision).Bind(10, r.Sequence).Bind(11, r.Reason).Bind(12, r.UndoEligible ? 1 : 0);
-            if (!row.Read() || row.Read()) throw new InvalidDataException("Missing or conflicting projected receipt.");
-            row.Reset();
-        }
+        using var projection = new LocalCopyProjection(db);
+        foreach (var receipt in receipts.Values) projection.RequireExisting(receipt);
     }
 
     private static void CheckLedger(LocalDatabase db, int version, Dictionary<string, List<string>> history,

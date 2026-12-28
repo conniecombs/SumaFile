@@ -40,6 +40,7 @@ internal static class LocalCopyReplay
                 id INTEGER PRIMARY KEY CHECK(id=1), epoch TEXT NOT NULL, through_sequence INTEGER NOT NULL);
             """);
         LocalCopyPilot.EnsureHistory(db);
+        using var projection = new LocalCopyProjection(db);
         long after = 0;
         using (var cursor = db.Prepare("""
             SELECT through_sequence FROM copy_replay_cursor WHERE id=1 AND epoch=?
@@ -61,17 +62,18 @@ internal static class LocalCopyReplay
         {
             var page = await scan.ReadAsync(after, ct).ConfigureAwait(false);
 
-            foreach (var change in page.Entries)
-                LocalCopyPilot.ValidateChange(profile, change, ct);
+            var earlier = LocalCopyPilot.ValidateTickets(profile, page.Entries, projection.Find, ct);
 
             using (var transaction = db.Begin())
             {
+                projection.RequireWritable();
+                foreach (var saved in earlier) projection.RequireExisting(saved);
                 foreach (var change in page.Entries)
                 {
                     RecordChange(db, change);
                     if (change.Receipt is { } receipt)
                     {
-                        LocalCopyPilot.Project(db, receipt);
+                        projection.Write(receipt);
                         outstanding.Add(change.OperationId, new(receipt));
                     }
                     else if (change.State == "acknowledged")
@@ -90,7 +92,10 @@ internal static class LocalCopyReplay
         {
             foreach (var ack in outstanding.Values)
                 await ack.SendAsync(scan.Client, ct).ConfigureAwait(false);
+            using var transaction = db.Begin();
+            projection.RequireWritable();
             SaveCursor(db, first.Epoch, first.HighWater);
+            transaction.Commit();
         }
         return first.HighWater;
     }
@@ -98,7 +103,7 @@ internal static class LocalCopyReplay
     private static void SaveCursor(LocalDatabase db, string epoch, long through)
     {
         using var save = db.Prepare("""
-            INSERT INTO copy_replay_cursor VALUES(1,?,?)
+            INSERT INTO copy_replay_cursor(id,epoch,through_sequence) VALUES(1,?,?)
             ON CONFLICT(id) DO UPDATE SET epoch=excluded.epoch, through_sequence=excluded.through_sequence
             WHERE epoch<>excluded.epoch OR through_sequence<excluded.through_sequence
             """);
@@ -167,7 +172,8 @@ internal static class LocalCopyReplay
                 throw new InvalidDataException("Missing prior local copy change.");
         }
         using var insert = db.Prepare("""
-            INSERT INTO copy_replay_events VALUES(?,?,?,?) ON CONFLICT DO NOTHING
+            INSERT INTO copy_replay_events(sequence,operation_id,phase,state)
+            VALUES(?,?,?,?) ON CONFLICT DO NOTHING
             """);
         insert.Bind(1, change.Sequence).Bind(2, change.OperationId).Bind(3, phase).Bind(4, change.State).Run();
         if (db.Changes != 0) return;

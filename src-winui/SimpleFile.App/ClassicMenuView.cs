@@ -4,7 +4,6 @@ using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Input;
 using SimpleFile.Core;
 using Windows.Foundation;
-using Windows.System;
 
 namespace SimpleFile.App;
 
@@ -21,7 +20,7 @@ internal sealed record ClassicMenuSnapshot(IReadOnlyList<ClassicMenu> Menus, Cla
 
 // A native MenuFlyout per heading lets keyboard, pointer and automation
 // all take the same fresh snapshot in Opening, including at compact widths.
-internal sealed class ClassicMenuView : Grid
+internal sealed partial class ClassicMenuView : Grid
 {
     private readonly Func<ClassicMenuSnapshot?> _capture;
     private readonly Func<MenuFlyoutItem, Task> _invoke;
@@ -99,7 +98,10 @@ internal sealed class ClassicMenuView : Grid
         if (compact == (_compact.Visibility == Visibility.Visible)) return;
         // Expose the replacement before hiding a focused button. Otherwise
         // XAML can move keyboard focus into an unrelated toolbar or pane.
-        var focused = XamlRoot is null ? null : FocusManager.GetFocusedElement(XamlRoot) as Button;
+        var focus = XamlRoot is null ? null : FocusManager.GetFocusedElement(XamlRoot);
+        // Once a command has keyboard focus the heading no longer does.
+        // Remember its owner while switching presentations in either direction.
+        var focused = focus is MenuFlyoutItemBase or MenuFlyoutPresenter ? _open : focus as Button;
         UIElement next = compact ? _compact : _headings;
         UIElement previous = compact ? _headings : _compact;
         next.Visibility = Visibility.Visible;
@@ -156,10 +158,12 @@ internal sealed class ClassicMenuView : Grid
             }
             ApplyItemKeys(flyout.Items, title == "Menu");
         };
+        flyout.Opened += (_, _) => FocusEntry(button, flyout);
         flyout.Closed += (_, _) =>
         {
             if (flyout.IsOpen) return;
             if (_open == button) _open = null;
+            if (_entry?.Owner == button) _entry = null;
             ReleaseItems(flyout.Items);
         };
         button.PointerEntered += (_, _) =>
@@ -184,26 +188,6 @@ internal sealed class ClassicMenuView : Grid
         }
     }
 
-    private void SwitchTo(Button next)
-    {
-        var wasOpen = _open is not null;
-        _open?.Flyout?.Hide();
-        next.Focus(FocusState.Keyboard);
-        if (wasOpen) next.Flyout.ShowAt(next);
-    }
-
-    private void OnArrow(object sender, KeyRoutedEventArgs e)
-    {
-        if (e.Key is not (VirtualKey.Left or VirtualKey.Right) || _headings.Visibility != Visibility.Visible
-            || MainWindow.IsKeyDown(VirtualKey.Control) || MainWindow.IsKeyDown(VirtualKey.Shift)
-            || MainWindow.IsKeyDown(VirtualKey.Menu) || MainWindow.IsKeyDown(VirtualKey.LeftWindows)
-            || MainWindow.IsKeyDown(VirtualKey.RightWindows)) return;
-        var index = _buttons.IndexOf(_open ?? sender as Button ?? _compact);
-        if (index < 0) return;
-        e.Handled = true;
-        SwitchTo(_buttons[(index + (e.Key == VirtualKey.Left ? -1 : 1) + _buttons.Count) % _buttons.Count]);
-    }
-
     private void Populate(IList<MenuFlyoutItemBase> items, ClassicMenu menu, ClassicMenuSnapshot snapshot)
     {
         foreach (var group in menu.Groups)
@@ -214,6 +198,7 @@ internal sealed class ClassicMenuView : Grid
             {
                 var sub = new MenuFlyoutSubItem { Text = group.Title };
                 Identify(sub, "Group." + group.Title, group.Title);
+                if (_open != _compact) sub.PreviewKeyDown += OnArrow;
                 foreach (var entry in group.Items) sub.Items.Add(Create(snapshot.Capture(entry)));
                 items.Add(sub);
                 continue;
@@ -254,11 +239,11 @@ internal sealed class ClassicMenuView : Grid
     {
         foreach (var entry in items)
         {
+            entry.PreviewKeyDown -= OnArrow;
             if (entry is MenuFlyoutSubItem sub) ReleaseItems(sub.Items);
             else if (entry is MenuFlyoutItem item)
             {
                 item.Click -= OnItemClick;
-                item.PreviewKeyDown -= OnArrow;
                 item.Tag = null;
             }
         }

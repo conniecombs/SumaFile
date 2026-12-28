@@ -38,21 +38,32 @@ export const filesystemCases = {
   exfat: fatCases,
   refs: volumeCases,
 };
-const exactCases = new Set(Object.values(filesystemCases).flat());
+export const crashCoverageCases = [
+  'operation_helpers_need_an_actual_boundary_in_the_mutating_function',
+  'every_change_to_the_file_system_has_a_crash_point_before_it',
+  'discovery_catches_a_new_nested_write_without_a_marker',
+  'the_check_sees_a_call_without_a_crash_point_and_one_with',
+  'every_file_that_has_crash_points_is_scanned',
+];
+const exactCases = new Set([...Object.values(filesystemCases).flat(), ...crashCoverageCases]);
 
 export function rustResults(text, filters = []) {
   const runs = [...text.matchAll(/test result: ok\. (\d+) passed; (\d+) failed; (\d+) ignored/g)];
   const sum = i => runs.reduce((total, r) => total + Number(r[i]), 0);
   assert(sum(1) > 0 && sum(2) === 0 && !/test result: FAILED/.test(text), 'missing or failed Rust tests');
   const names = [...text.matchAll(/^test (.+) \.\.\. ok\s*$/gm)].map(m => m[1]);
+  checkRustFilters(names, filters);
+  if (filters.some(filter => exactCases.has(filter)))
+    assert.equal(names.length, sum(1), 'filesystem test names and Rust pass counts disagree');
+  return { passed: sum(1), ignored: sum(3), ...(filters.length ? { names } : {}) };
+}
+
+export function checkRustFilters(names, filters) {
   for (const filter of filters)
     assert(
       exactCases.has(filter) ? names.includes(filter) : names.some(n => n.includes(filter)),
       'no passing Rust test matched ' + filter,
     );
-  if (filters.some(filter => exactCases.has(filter)))
-    assert.equal(names.length, sum(1), 'filesystem test names and Rust pass counts disagree');
-  return { passed: sum(1), ignored: sum(3), ...(filters.length ? { names } : {}) };
 }
 
 export function share(c) {

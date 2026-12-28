@@ -106,7 +106,15 @@ internal static partial class FileRevision
 {
     // Publish the same handle we wrote, even during a concurrent reattachment.
     // On failure, discard only that handle and preserve the last good record.
-    internal static void PublishPilotRecord(string path, byte[] data, bool overwrite = true)
+    internal static void PublishPilotRecord(string path, byte[] data, bool overwrite = true) =>
+        WritePilotRecord(path, data, overwrite, requirePrior: null, identify: false);
+
+    // Enrollment may only create. Subsequent updates must replace precisely
+    // the record observed under the selection lock and confirm the new file.
+    internal static string PublishSelectionRecord(string path, byte[] data, Action? requirePrior) =>
+        WritePilotRecord(path, data, overwrite: requirePrior is not null, requirePrior, identify: true);
+
+    private static string WritePilotRecord(string path, byte[] data, bool overwrite, Action? requirePrior, bool identify)
     {
         var pending = path + "." + Guid.NewGuid().ToString("N");
         using var file = CreateReport(pending);
@@ -114,13 +122,20 @@ internal static partial class FileRevision
         {
             file.Write(data);
             file.Flush(flushToDisk: true);
+            var identity = identify ? ReadIdentity(file) : "";
+            if (identify && identity.Length == 0) throw new IOException("Cannot identify the staged selection.");
             for (var attempt = 0; ; attempt++)
             {
-                try { RenameHeld(file.SafeFileHandle, pending, path, overwrite); return; }
+                // A conflicting reader may keep us here for several attempts.
+                // A changed or missing selection is never a retryable error.
+                requirePrior?.Invoke();
+                try { RenameHeld(file.SafeFileHandle, pending, path, overwrite); return identity; }
                 catch (IOException e) when (attempt < 25 &&
                     e.InnerException is System.ComponentModel.Win32Exception { NativeErrorCode: 5 or 32 })
                 {
-                    Thread.Sleep(20);
+                    // Avoid repeatedly colliding with a periodic Settings read.
+                    // The 25 delays from 8 through 32 ms still total 500 ms.
+                    Thread.Sleep(8 + attempt);
                 }
             }
         }

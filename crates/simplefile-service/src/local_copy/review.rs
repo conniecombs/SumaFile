@@ -5,7 +5,7 @@ use super::{
     catalog::{self, error},
     history, retention, shared_session, LocalCopyReceipt,
 };
-use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
+use rusqlite::{params, Connection, OptionalExtension};
 use serde::Deserialize;
 use simplefile_core::checksum::sha256_bytes;
 
@@ -237,9 +237,7 @@ pub(super) fn record(
     let id = &receipt.operation_id;
     let digest = stamp(receipt, command, version);
     let mut db = shared.history_connection()?;
-    let tx = db
-        .transaction_with_behavior(TransactionBehavior::Immediate)
-        .map_err(error)?;
+    let tx = super::transaction::catalog(&mut db)?;
     let (frozen, _) = catalog::validate_index(&tx, "main")?;
     verify(&tx, "main", receipt, version)?;
     enable(&tx)?;

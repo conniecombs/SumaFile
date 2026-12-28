@@ -17,6 +17,7 @@ mod retention;
 mod review;
 mod scope;
 mod store;
+mod transaction;
 mod verified_move;
 pub(crate) use catalog::Waiter;
 pub(crate) use conflict::{inspect_conflict, resolve_conflict, ConflictRequest, ResolveConflict};
@@ -26,7 +27,7 @@ pub(crate) use live::{
     cancel, pause_state, progress, set_pause, CancelRequest, ProgressRequest, SetPause,
 };
 pub(crate) use move_file::{submit_move, SubmitMove};
-pub(crate) use replacement::{submit_replace, SubmitReplace};
+pub(crate) use replacement::{owns_ready, submit_replace, SubmitReplace};
 pub(crate) use review::{preserve, reviews, ReviewCommand, ReviewRequest};
 use scope::validate_scope;
 
@@ -407,6 +408,7 @@ pub(crate) fn before_promotion(
     // selected identities again after any pause, immediately before rename.
     let claim = fixture.execution(pass)?;
     let copy = claim.lock().map_err(|_| "Copy worker failed")?;
+    copy.job.require_publication()?;
     copy.job.revalidate_selection()?;
     if let Some(conflict) = &copy.conflict {
         copy.job

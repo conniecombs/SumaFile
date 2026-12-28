@@ -6,7 +6,7 @@ namespace SimpleFile.Core;
 
 internal static class SyncPaths
 {
-    internal const string Versions = ".sumafile-versions";
+    internal const string Versions = TransferArtifacts.SyncVersions;
     private static readonly char[] Invalid = Path.GetInvalidFileNameChars();
 
     internal static bool Under(string path, string root) => path.Equals(root, StringComparison.OrdinalIgnoreCase)
@@ -31,8 +31,8 @@ internal static class SyncPaths
             throw new InvalidDataException("Device paths cannot be synced.");
         var suffix = full[Path.GetPathRoot(full)!.Length..];
         if (suffix.Split(Path.DirectorySeparatorChar, StringSplitOptions.RemoveEmptyEntries).Any(part => !ValidPart(part)
-            || part.Equals(Versions, StringComparison.OrdinalIgnoreCase)))
-            throw new InvalidDataException("Choose an ordinary folder outside the sync versions folder.");
+            || part.Equals(Versions, StringComparison.OrdinalIgnoreCase) || TransferArtifacts.IsRecoveryName(part)))
+            throw new InvalidDataException("Choose an ordinary folder outside sync versions and transfer recovery paths.");
         return full;
     }
 
@@ -70,7 +70,7 @@ internal static class SyncPaths
 
     internal static string Resolve(string root, string relative, bool versions = false)
     {
-        if (Path.IsPathRooted(relative) || relative.Split('\\').Any(p => !ValidPart(p)
+        if (Path.IsPathRooted(relative) || relative.Split('\\').Any(p => !ValidPart(p) || TransferArtifacts.IsRecoveryName(p)
             || !versions && p.Equals(Versions, StringComparison.OrdinalIgnoreCase)))
             throw new InvalidDataException($"Unsafe relative path {relative}");
         var full = Path.GetFullPath(Path.Combine(root, relative));
@@ -79,12 +79,8 @@ internal static class SyncPaths
         return full;
     }
 
-    internal static bool Leftover(string name) => name.Equals(Versions, StringComparison.OrdinalIgnoreCase)
-        || name.StartsWith('.') && (name.EndsWith(".sumafile-partial", StringComparison.OrdinalIgnoreCase)
-            || name.EndsWith(".sumafile-partial.state", StringComparison.OrdinalIgnoreCase)
-            || name.EndsWith(".sumafile-replace-backup", StringComparison.OrdinalIgnoreCase)
-            || name.StartsWith(".sumafile-recycle-check-", StringComparison.OrdinalIgnoreCase)
-            || name.StartsWith(".sumafile-sync-", StringComparison.OrdinalIgnoreCase));
+    internal static bool Leftover(string name) =>
+        TransferArtifacts.IsStagingName(name) || TransferArtifacts.IsRecoveryName(name);
 
     internal static bool Ignored(string[] patterns, string relative, string name, bool directory)
     {

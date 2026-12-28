@@ -34,15 +34,15 @@ internal sealed partial class PilotInstallation
         bool includeData, CancellationToken ct)
     {
         var offer = await PilotInventory.ReadOfferAsync(expected, feed, includeData, ct);
-        using var writer = FileRevision.AcquirePilotTransitionLock(_root, "selection.lock");
+        using var writer = new SelectionWriter(this);
         // Concurrent readers can finish out of order. Preserve the newest
         // decision even if a slower response carries the first signed hold.
         // A change to the installation itself invalidates the entire fetch.
-        var current = Read();
+        var current = writer.Read();
         RequireUnchanged(expected with { Feed = current.Feed }, current);
         ct.ThrowIfCancellationRequested();
         current.Feed?.RequireSuccessor(offer.Head);
-        if (current.Feed != offer.Head) Save(current with { Feed = offer.Head });
+        if (current.Feed != offer.Head) writer.Save(current with { Feed = offer.Head });
         offer.Head.Require(offer.Release);
         return offer;
     }

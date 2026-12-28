@@ -26,6 +26,14 @@ public sealed class FileRow : IInspectionEntryPresentation
     internal bool StillRepresents(FileEntry entry) => ReferenceEquals(Source, entry) && Annotation == entry.Annotation
         && ReferenceEquals(SourceFacts, entry.Facts) && SourceItems == entry.ItemCount && Size == entry.Size;
 
+    // A normal folder can keep the current row on a workspace notification.
+    // ToFileRow still checks the entry, cut state, annotation, labels and facts.
+    internal bool CanReuseInFolder(PaneId pane) =>
+        Pane == pane && !IsResult && !IsPending && Difference == PaneDifference.None
+        && SourceLabels is null && TagName.Length == 0 && DecorationPlugins.Count == 0
+        && DecorationText.Length == 0 && DecorationBrushKey.Length == 0 && DecorationTooltip.Length == 0
+        && _dateFormat == EntryPresentation.DateFormat && _sizeFormat == EntryPresentation.SizeFormat;
+
     public string Name { get; set; } = "";
     public string Path { get; set; } = "";
     public bool IsDir { get; set; }
