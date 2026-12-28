@@ -82,7 +82,7 @@ public sealed partial class MainWindow
             AppWindow.Resize(new SizeInt32(1440, 900));
             await Task.Delay(300);
             Require(headings.Visibility == Visibility.Visible, "Expanded strip");
-            layouts = await MenuLayoutProbe.RunAsync(view);
+            layouts = await MenuLayoutProbe.RunAsync(view, PrimaryViewButton);
             if (Environment.GetEnvironmentVariable("SUMAFILE_MENU_LOAD") == "1")
             {
                 PrimaryDetailsFileList.Visibility = Visibility.Collapsed;

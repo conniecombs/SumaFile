@@ -49,21 +49,13 @@ internal sealed partial class PilotInstallation
     {
         var queue = Path.Combine(profile, "transfer-queue");
         using var pin = FileRevision.HoldCopyFolder(queue);
-        var files = Directory.EnumerateFileSystemEntries(queue).Take(8194).Order(StringComparer.Ordinal).ToArray();
-        if (files.Length > 8193) throw new InvalidDataException("Unbounded queue.");
-        // Opening a WAL database can create shared memory even with a read-only
-        // connection. Require a clean checkpoint before opening any database.
-        if (files.Any(path => path.EndsWith("-wal", StringComparison.OrdinalIgnoreCase) ||
-                path.EndsWith("-shm", StringComparison.OrdinalIgnoreCase) ||
-                path.EndsWith("-journal", StringComparison.OrdinalIgnoreCase)) ||
-            Directory.EnumerateFileSystemEntries(profile, "copy-history.db-*").Any() ||
-            Directory.EnumerateFileSystemEntries(profile, "metadata.db-*").Any())
-            throw new InvalidDataException("A database checkpoint is incomplete.");
+        var files = CheckpointedQueue(profile, queue);
         var tickets = files.ToHashSet(StringComparer.Ordinal);
         var identities = new List<string>();
         var stamps = new List<string> { "explorer." + owner.ExplorerFence };
         long remaining = SnapshotBudget;
         var history = new Dictionary<string, List<string>>(StringComparer.Ordinal);
+        Dictionary<string, PilotPreservedCopy>? reviews = null;
         var locations = new PilotMoveLocations(profile);
         var kept = new Dictionary<string, string>(StringComparer.Ordinal);
         int catalog = 0, minTicket = 0, maxTicket = 0;
@@ -83,13 +75,15 @@ internal sealed partial class PilotInstallation
                 using var db = OpenSnapshot(path, file, ct);
                 var version = db.Scalar("PRAGMA user_version");
                 jobs = db.Scalar("SELECT jobs FROM profile WHERE id=1");
-                if (version is < 1 or > 4 || jobs is < 0 or > 4096 ||
+                if (version is < 1 or > 8 || jobs is < 0 or > 4096 ||
                     db.Scalar("SELECT high_water FROM profile WHERE id=1") != owner.CatalogWatermark ||
                     db.Scalar("SELECT version FROM profile WHERE id=1") != owner.AdmissionVersion ||
-                    db.Scalar("SELECT frozen FROM profile WHERE id=1") != 1 || db.Scalar("SELECT count(*) FROM pending") != 0)
+                    db.Scalar("SELECT frozen FROM profile WHERE id=1") != 1)
                     throw new InvalidDataException("Catalog and engine watermarks differ.");
                 catalog = (int)version;
-                CheckLedger(db, catalog, history, receipts, locations);
+                reviews = PilotPreservedCopy.Read(db, catalog, selectionVersion, receipts);
+                // Preservation adds four to the existing history/retention format.
+                CheckLedger(db, catalog > 4 ? catalog - 4 : catalog, history, receipts, locations);
             }
             // Rust leaves the zero-byte lease name behind. A live exclusive
             // lease would have refused the read handle above.
@@ -116,6 +110,12 @@ internal sealed partial class PilotInstallation
                 else if (!LocalCopyPilot.ReadProposal(profile, id, ct).Accepted)
                     throw new InvalidDataException("Unknown or pending ticket.");
                 history.Remove(operation, out var actions);
+                if (reviews is not null && reviews.Remove(operation, out var review))
+                {
+                    if (actions is not null) throw new InvalidDataException("Unexpected history for an interrupted copy.");
+                    var publication = review.CheckTicket(db, version, profile, operation, receipt);
+                    if (publication is not null) stamps.Add(publication.Seal(profile, id, ref remaining, ct));
+                }
                 PilotExchangeSnapshot.State? pair = null;
                 if (version is 9 or 10)
                 {
@@ -142,9 +142,44 @@ internal sealed partial class PilotInstallation
             queueStamps[index] = name + "." + digest;
         }
         stamps.AddRange(queueStamps);
-        if (history.Count != 0 || jobs != identities.Count || Fingerprint(identities) != owner.AcceptedSet)
+        if (reviews is not { Count: 0 } || history.Count != 0 || jobs != identities.Count ||
+            Fingerprint(identities) != owner.AcceptedSet)
             throw new InvalidDataException("Captured work does not match the queue.");
         locations.Seal(stamps, ref remaining, ct);
+        SealRetainedFiles(profile, kept, stamps, ref remaining, ct);
+        SealPassiveState(profile, catalog > 1 || maxTicket >= 5, receipts, stamps, ref remaining, ct);
+        var work = Fingerprint(stamps);
+        if (receipts is not null)
+            return owner with { WorkDigest = work, CatalogVersion = catalog, MinTicketVersion = minTicket,
+                MaxTicketVersion = maxTicket };
+        if (work != owner.WorkDigest || catalog != owner.CatalogVersion ||
+            minTicket != owner.MinTicketVersion || maxTicket != owner.MaxTicketVersion)
+            throw new InvalidDataException("Profile changed after drain.");
+        using var marker = FileRevision.OpenOrdinaryFile(Path.Combine(profile, "local-copy.owner"));
+        if (!FileRevision.IsPlainInventoryFile(marker.SafeFileHandle) || marker.Length > remaining)
+            throw new InvalidDataException("Unsupported owner file.");
+        stamps.Add("local-copy.owner." + Convert.ToHexString(SHA256.HashData(marker)));
+        return owner with { StateDigest = Fingerprint(stamps) };
+    }
+
+    private static string[] CheckpointedQueue(string profile, string queue)
+    {
+        var files = Directory.EnumerateFileSystemEntries(queue).Take(8194).Order(StringComparer.Ordinal).ToArray();
+        if (files.Length > 8193) throw new InvalidDataException("Unbounded queue.");
+        // Opening a WAL database can create shared memory even with a read-only
+        // connection. Require a clean checkpoint before opening any database.
+        if (files.Any(path => path.EndsWith("-wal", StringComparison.OrdinalIgnoreCase) ||
+                path.EndsWith("-shm", StringComparison.OrdinalIgnoreCase) ||
+                path.EndsWith("-journal", StringComparison.OrdinalIgnoreCase)) ||
+            Directory.EnumerateFileSystemEntries(profile, "copy-history.db-*").Any() ||
+            Directory.EnumerateFileSystemEntries(profile, "metadata.db-*").Any())
+            throw new InvalidDataException("A database checkpoint is incomplete.");
+        return files;
+    }
+
+    private static void SealRetainedFiles(string profile, Dictionary<string, string> kept,
+        List<string> stamps, ref long remaining, CancellationToken ct)
+    {
         var held = Directory.EnumerateFileSystemEntries(profile, "*.kept").Take(kept.Count + 1)
             .Order(StringComparer.Ordinal).ToArray();
         if (held.Length != kept.Count) throw new InvalidDataException("Missing or orphaned history files.");
@@ -158,11 +193,17 @@ internal sealed partial class PilotInstallation
                 throw new InvalidDataException("Unverified retained history file.");
             stamps.Add(name + "." + revision + "." + Convert.ToHexString(SHA256.HashData(file)));
         }
+    }
+
+    private static void SealPassiveState(string profile, bool requireProjection,
+        Dictionary<string, LocalCopyReceipt>? receipts, List<string> stamps, ref long remaining, CancellationToken ct)
+    {
         // Preserve passive user state. No recovery, projection, schema writes
         // or backup restoration are permitted while testing a generation.
-        var requireProjection = catalog > 1 || maxTicket >= 5;
+        var hasWorkspace = false;
+        var readableWorkspace = false;
         foreach (var name in new[] { "copy-history.db", PilotWorkspaceCheckpoint.FileName,
-            PilotWorkspaceCheckpoint.FileName + ".bak", "metadata.db" })
+            PilotWorkspaceCheckpoint.BackupFileName, "metadata.db" })
         {
             var path = Path.Combine(profile, name);
             try { _ = File.GetAttributes(path); }
@@ -176,20 +217,16 @@ internal sealed partial class PilotInstallation
                 CheckProjection(db, receipts);
             }
             if (name == "metadata.db") PilotSettingsCheckpoint.Verify(path, ct);
+            if (name is PilotWorkspaceCheckpoint.FileName or PilotWorkspaceCheckpoint.BackupFileName)
+            {
+                hasWorkspace = true;
+                readableWorkspace |= PilotWorkspaceCheckpoint.CanReadForTrial(profile, file,
+                    name == PilotWorkspaceCheckpoint.BackupFileName);
+            }
             stamps.Add(name + "." + Convert.ToHexString(SHA256.HashData(file)));
         }
-        var work = Fingerprint(stamps);
-        if (receipts is not null)
-            return owner with { WorkDigest = work, CatalogVersion = catalog, MinTicketVersion = minTicket,
-                MaxTicketVersion = maxTicket };
-        if (work != owner.WorkDigest || catalog != owner.CatalogVersion ||
-            minTicket != owner.MinTicketVersion || maxTicket != owner.MaxTicketVersion)
-            throw new InvalidDataException("Profile changed after drain.");
-        using var marker = FileRevision.OpenOrdinaryFile(Path.Combine(profile, "local-copy.owner"));
-        if (!FileRevision.IsPlainInventoryFile(marker.SafeFileHandle) || marker.Length > remaining)
-            throw new InvalidDataException("Unsupported owner file.");
-        stamps.Add("local-copy.owner." + Convert.ToHexString(SHA256.HashData(marker)));
-        return owner with { StateDigest = Fingerprint(stamps) };
+        if (hasWorkspace && !readableWorkspace)
+            throw new InvalidDataException("Cannot read either saved workspace.");
     }
 
     private static void CheckProjection(LocalDatabase db, Dictionary<string, LocalCopyReceipt> receipts)

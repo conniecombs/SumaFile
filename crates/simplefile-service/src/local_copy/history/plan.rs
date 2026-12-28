@@ -282,6 +282,7 @@ impl Plan {
                     job.revalidate_at(from)?;
                 }
                 verify_owned(&self.file, &self.expected)?;
+                boundary(fixture, job.operation_id(), "before-history-rename");
                 staging::rename_handle_exclusive(&self.file, to)
                     .map_err(|e| format!("History rename needs review: {e}"))?;
                 boundary(fixture, job.operation_id(), "after-history-rename");

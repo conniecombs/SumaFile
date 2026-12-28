@@ -12,5 +12,6 @@
     <AssemblyMetadata Include="SumaFile.PilotTrial.ReplaceTicket" Value="9" />
     <AssemblyMetadata Include="SumaFile.PilotTrial.VerifiedMoveTicket" Value="10" />
     <AssemblyMetadata Include="SumaFile.PilotTrial.FolderTicket" Value="11" />
+    <AssemblyMetadata Include="SumaFile.PilotTrial.ReviewLedger" Value="5-8" />
   </ItemGroup>
 </Project>

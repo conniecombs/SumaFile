@@ -51,6 +51,25 @@ the isolated NSIS adapter using a local NSIS installation. Add `-Delta` for
 the bounded worker, direct update tests and local comparison report. The
 separate desktop switches require the full suite.
 
+### Process interruption coverage
+
+The full pilot with `-Delta` records a **CrashRecovery** group in
+`pilot-evidence.json`. Its 55 required cases cover catalog creation,
+single-ticket migration, frozen handoff, copy history, replacement and
+verified move history. The fixture interrupts the first handoff before
+extending the owner marker, before changing its role and after binding
+the new owner. The supervisor must record the exit, keep admission frozen
+and recover the same receipt without injecting the fault a second time.
+These are process failures. Sudden loss of power needs separate hardware
+[qualification](TRANSFER_VALIDATION.md#power-loss-qualification).
+
+For a new filesystem operation, run
+`cargo test -p sumafile-transfer --test crash_point_coverage`. The check
+scans the transfer library, shared helpers, service copy code and
+`local_copy` modules. Add a tested interruption point before a new
+mutation. Keep each example specific to the action and the expected file
+identities after recovery. The product engine has no active test stops.
+
 ### Try the desktop
 
 Add `-Desktop` to the command above to stage the x64 WinUI window. Use
@@ -294,6 +313,9 @@ Undo parks the new file in `profile\undo-<operationId>.kept` and restores
 the original. Redo parks the original again and restores the new file.
 Each action checks both identities, their revisions and the completed
 record chain. A pending action protects both objects even after a rename.
+The pilot also stops just after the first rename, before recording
+`parked`. It places an unrelated file at the vacant path and checks the
+surviving files and the pending decision after two restarts.
 
 ### Reviewed skips from Explorer
 
@@ -384,8 +406,46 @@ menu, palette and dispatcher timing with process resource measurements
 in the menuLoad section of pilot-evidence.json. Run
 `node scripts/summarize-menu-load.mjs <menu-report.json>` to check
 the samples again. The 100 ms menu opening p95 is a local target.
-A run at one display scale cannot establish a regression against a
-previous build or qualify the accessibility and plugin combinations.
+
+### Compare two Release builds
+
+Use the same probe, listing service, plugin manifests and display scale
+for seven pairs of runs on the same machine. Change which build goes
+first on each round. Keep the raw menu reports and the build identities.
+Pass the reports to `node scripts/compare-menu-load.mjs` in pair order,
+baseline first and candidate second within each pair, regardless of launch
+order. The command requires 14 reports. It rejects repeated timings,
+different scales and mismatched plugin inputs.
+
+For each folder size and copy state, the report lists the median of the
+seven measurements for each build. The paired change is the median of
+candidate minus baseline within each round. A positive value means an
+increase. Handle and working set changes measure growth within the
+sample. The report also counts rounds above the menu latency target.
+The runner cannot verify identical machines or build options from timings
+alone. Check these separately and repeat for each display scale. Live plugin
+activation, keyboard navigation and accessibility need their own checks.
+
+#### Local comparison on 28 December 2026 UTC
+
+Seven pairs compared `a7b1756` with the menu cleanup in working tree
+`6adea0df42a7` (checkout SHA-256 prefix). Both x64 Release builds used
+the baseline probe, the same listing service and three inactive plugin
+manifests at 100% scale. Each cell shows the baseline and candidate
+medians of per-run p95 times in milliseconds.
+
+| Entries | Copy running | Menu open | Palette open | Dispatcher |
+| ---: | --- | ---: | ---: | ---: |
+| 10,000 | No | 17.34 → 17.45 | 14.02 → 14.34 | 9.87 → 9.30 |
+| 10,000 | Yes | 26.43 → 19.72 | 8.39 → 8.58 | 11.16 → 10.13 |
+| 100,000 | No | 17.96 → 17.49 | 6.99 → 7.35 | 9.53 → 9.48 |
+| 100,000 | Yes | 21.08 → 19.59 | 8.56 → 9.09 | 10.07 → 9.32 |
+
+The highest menu opening p95 across all 56 samples was 30.27 ms.
+With copying active, the median paired changes were −6.93 and −1.11 ms
+for the smaller and larger folders. Palette opening medians increased
+slightly in all four cases. This comparison covers the cleanup on one
+machine. Both builds already used classic menus.
 
 ## Ownership and recovery
 

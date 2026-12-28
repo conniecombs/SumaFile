@@ -147,6 +147,7 @@ internal sealed class MenuProbe(ListView list, ExplorerPane pane, Button[] headi
             var hiding = Stopwatch.GetTimestamp();
             menu.Hide();
             var done = await closed.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            MenuLayoutProbe.CheckClosed(menu);
             return new((string)button.Content, Stopwatch.GetElapsedTime(start, ready).TotalMilliseconds,
                 Stopwatch.GetElapsedTime(hiding, done).TotalMilliseconds, false);
         }

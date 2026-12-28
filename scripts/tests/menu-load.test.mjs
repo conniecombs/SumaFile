@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { summarizeMenu } from '../summarize-menu-load.mjs';
+import { compareMenuLoads } from '../compare-menu-load.mjs';
 import { menuLayouts } from './menu-layout-fixture.mjs';
 
 function fixture() {
@@ -33,15 +34,19 @@ test('menu percentiles separate native flyouts, overlay and UI queue delay', () 
   assert.equal(summarizeMenu(input).samples[1].withinMenuTarget, false);
 });
 
-test('manifest load covers both native menus and the palette on every round', () => {
-  const data = fixture();
-  assert.equal(summarizeMenu(data).manifests, null);
-  data.manifests = {
+function pluginSet() {
+  return {
     Manifests: ['git', 'remote', 'sevenzip'].map((name, index) => ({
       Id: 'com.sumafile.' + name, Version: '1.0.1', Sha256: 'abc'[index].repeat(64), Commands: 2 - index,
     })),
     MenuVisits: 28, PaletteVisits: 28, RetiredCommand: 'plugin:com.sumafile.git:git-panel',
   };
+}
+
+test('manifest load covers both native menus and the palette on every round', () => {
+  const data = fixture();
+  assert.equal(summarizeMenu(data).manifests, null);
+  data.manifests = pluginSet();
   assert.equal(summarizeMenu(data).manifests.MenuVisits, 28);
   for (const corrupt of [
     m => { m.MenuVisits--; }, m => { m.PaletteVisits--; }, m => { m.RetiredCommand = 'copy'; },
@@ -52,6 +57,38 @@ test('manifest load covers both native menus and the palette on every round', ()
     corrupt(input.manifests);
     assert.throws(() => summarizeMenu(input));
   }
+});
+
+test('menu comparison reports paired changes and rejects mismatched or repeated visits', () => {
+  const reports = Array.from({ length: 14 }, (_, i) => {
+    const run = fixture();
+    run.manifests = pluginSet();
+    for (const row of run.load) {
+      row.ListingMs = i % 2 ? 100 - i : i;
+      for (const visit of row.Visits) visit.OpenMs += i + (i === 13 ? 100 : 0);
+    }
+    return run;
+  });
+  const result = compareMenuLoads(reports);
+  assert.equal(result.releaseQualified, false);
+  assert.equal(result.samples.length, 4);
+  for (const sample of result.samples) {
+    assert.equal(sample.baselineOverTarget, 0);
+    assert.equal(sample.candidateOverTarget, 1);
+    assert.equal(sample.metrics.menuOpenP95Ms.pairedDelta, 1);
+    assert.equal(sample.metrics.dispatcherP99Ms.increasedPairs, 0);
+    assert.equal(sample.metrics.workingSetChangeBytes.baseline, -1);
+  }
+  assert.throws(() => compareMenuLoads(reports.slice(2)), /seven/);
+  const repeated = structuredClone(reports);
+  repeated[0].load = repeated[1].load;
+  repeated[0].load[0].ListingMs++;
+  assert.throws(() => compareMenuLoads(repeated), /Repeated/);
+  const scaled = structuredClone(reports);
+  for (const row of scaled[12].load) row.Scale = 2;
+  assert.throws(() => compareMenuLoads(scaled), /display scales/);
+  reports[13].manifests.Manifests[2].Sha256 = 'd'.repeat(64);
+  assert.throws(() => compareMenuLoads(reports), /plugin inputs/);
 });
 
 test('menu load summaries require distinct complete runs with real transfer evidence', () => {

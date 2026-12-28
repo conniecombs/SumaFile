@@ -19,6 +19,9 @@ if ($ExpectedVolumeSerial -and !$SecondDrive) { throw 'Specify the drive for thi
 $solution = Join-Path (Split-Path -Parent $PSScriptRoot) 'src-winui'
 . "$PSScriptRoot\lib\transfer-runtime.ps1"
 . "$PSScriptRoot\lib\background-evidence.ps1"
+$source = if ($TransferLoad -and (Test-Path -LiteralPath "$PSScriptRoot\..\.git")) {
+    Get-QualificationSource
+}
 $defaultBuild = !$Desktop -and !$Tests
 if (!$Desktop) { $Desktop = Get-DebugDesktopDirectory -SolutionDirectory $solution }
 if (!$Tests) { $Tests = "$solution\SimpleFile.Tests\bin\Debug\net10.0-windows" }
@@ -112,16 +115,17 @@ $after = Get-BackgroundBinaries $stage $sources
 foreach ($name in $inputs.Keys) {
     if ($inputs[$name] -cne $after[$name]) { throw "Runtime changed while testing $name." }
 }
-$reports = [ordered]@{ 'background.trx' = Get-BackgroundHash "$base\results\background.trx" }
+$reports = [ordered]@{ 'background.trx' = Get-QualificationHash "$base\results\background.trx" }
 if ($TransferLoad) {
     foreach ($name in 'transfer-load.json','transfer-summary.json') {
-        $reports[$name] = Get-BackgroundHash "$base\results\$name"
+        $reports[$name] = Get-QualificationHash "$base\results\$name"
     }
 }
+if ($source) { Assert-QualificationSource $source (Get-QualificationSource) }
 $record = [ordered]@{
     schema=1; scope='Local production process tests'; releaseQualified=$false
     utc=[DateTime]::UtcNow.ToString('o'); windows=[Environment]::OSVersion.VersionString
-    modes=$modes; tests=$proof; binaries=$inputs; reports=$reports
+    modes=$modes; tests=$proof; binaries=$inputs; reports=$reports; source=$source
 }
 $record | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath "$base\results\background-evidence.json" -Encoding UTF8
 Write-Host "Production transfer evidence saved in $base\results\background-evidence.json"

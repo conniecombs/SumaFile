@@ -9,8 +9,13 @@ internal sealed class BackgroundMonitor(bool safeMode, JobObject? containment = 
     private readonly BackgroundSupervisorWatch _supervisor = new();
     private PilotDesktopController? _controller;
 
+    internal Task<BackgroundClosePlan> InspectCloseAsync(CancellationToken ct) =>
+        _controller is { Connected: true } && _supervisor.Ready
+            ? _controller.InspectCloseAsync(ct)
+            : throw new IOException("Cannot check transfers on the original connection.");
+
     internal async Task<PilotDesktopState> UpdateAsync(bool manual,
-        Func<PilotDesktopController, CancellationToken, Task>? action, CancellationToken ct)
+        Func<PilotDesktopController, CancellationToken, Task>? action, CancellationToken ct, Guid? selected = null)
     {
         ct.ThrowIfCancellationRequested();
         if (action is not null)
@@ -22,7 +27,7 @@ internal sealed class BackgroundMonitor(bool safeMode, JobObject? containment = 
         }
         if (_controller is { Connected: true } && _supervisor.Ready)
         {
-            try { return await _controller.RefreshAsync(manual, ct).ConfigureAwait(false); }
+            try { return await _controller.RefreshAsync(manual || action is not null, ct, selected).ConfigureAwait(false); }
             catch (Exception error) when (action is null && !ct.IsCancellationRequested &&
                 (error is IpcException { Kind: IpcErrorKind.Transport } ||
                     error is OperationCanceledException or TimeoutException && !_supervisor.Ready))

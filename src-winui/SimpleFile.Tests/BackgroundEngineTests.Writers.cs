@@ -72,10 +72,20 @@ public sealed partial class BackgroundEngineTests
         using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(35));
         var ct = deadline.Token;
         using var job = JobObject.CreateKillOnCloseOnly();
-        using var owner = Process.Start(WriterStart(token, "owner"))!;
+        var launch = WriterStart(token, "owner");
+        launch.RedirectStandardError = true;
+        using var owner = Process.Start(launch)!;
         job.Assign(owner);
+        var errors = owner.StandardError.ReadToEndAsync(ct);
         start.Set();
-        Assert.True(attached.WaitOne(15000));
+        using var startup = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        startup.CancelAfter(TimeSpan.FromSeconds(15));
+        while (!attached.WaitOne(0))
+        {
+            if (owner.HasExited)
+                Assert.Fail($"Writer owner exited before its child attached ({owner.ExitCode}). {await errors}");
+            await Task.Delay(10, startup.Token);
+        }
         using var child = Process.GetProcessById(int.Parse(File.ReadAllText(Path.Combine(root, "writer.pid"))));
         Assert.False(child.HasExited);
         owner.Kill(entireProcessTree: false);
@@ -98,6 +108,7 @@ public sealed partial class BackgroundEngineTests
         finish.Set();
         await child.WaitForExitAsync(ct);
         Assert.Equal(0, child.ExitCode);
+        Assert.Empty(await errors);
         await ProbeInstallationAsync(0);
         using var newOwner = WriterModeGate.EnterBackground();
 

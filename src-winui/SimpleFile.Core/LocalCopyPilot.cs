@@ -429,6 +429,8 @@ internal static partial class LocalCopyPilot
             throw new InvalidDataException("A profile change refers to an unaccepted local copy.");
     }
 
+    internal const string CopyIntentTag = "local-copy-v1:create-only:staged:flush";
+
     internal static void ValidateReceipt(string profile, Guid id, LocalCopyReceipt receipt, CancellationToken ct)
     {
         ValidateReceiptShape(id, receipt);
@@ -440,7 +442,7 @@ internal static partial class LocalCopyPilot
             10 => ("local-move-v2:create-only:staged:retain", "verifiedMove"),
             11 => ("local-folder-v1:create-only", "folderCreated"),
             12 => ("cross-folder-v1:create-only", "folderCreated"),
-            _ => ("local-copy-v1:create-only:staged:flush", "published"),
+            _ => (CopyIntentTag, "published"),
         };
         var digest = Checksum(tag, profile, proposal.Digest, receipt.SourceRevision);
         if (!proposal.Accepted || receipt.Source != proposal.Source || receipt.Destination != proposal.Destination

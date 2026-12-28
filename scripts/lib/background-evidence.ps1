@@ -1,17 +1,27 @@
+. (Join-Path $PSScriptRoot 'qualification-source.ps1')
+
 # Evidence from the production processes is separate from the engine pilot.
 # The default run exercises the headless routes. Optional branches must leave
 # a distinct observation in the correct passing test, even on a custom build.
 function Get-BackgroundScenarioNames {
     @(
         'AStalledProductionReaderDoesNotBlockIndependentPublication'
+        'ClosingTheMonitorDoesNotResumeOrCancelAPausedJobWithoutConsent'
+        'DesktopCloseLeavesWorkRunningOrWaitsForTheConfirmedPause'
+        'UnpausedCopyKeepsWritingAfterTheSubmittingDesktopDies'
         'DriveChangesRequireVerifiedMoveEvenForMatchingSerials'
         'HistoryPagesKeepTheOriginalReceiptsWhileNewCopiesFinish'
+        'PollingChecksSelectedHistoryWithoutReopeningEveryFinishedCopy'
+        'InterruptedReceiptCanBeCheckedWithoutRestartingOrRepeatingPublication'
         'WriterPopulationsCannotOverlap'
         'WriterLeaseSurvivesOwnerDeathAndExcludesMaintenanceUntilChildExit'
         'ProductSelectionsBindBothParentsWithoutProbingVolumes'
         'ReturningUnacceptedTransfersSurvivesBothRenamesWithOfflineFolders'
         'QueuedMoveNeedsFreshConsentAndSurvivesRestartWithOneUndoableReceipt'
         'SavedTransfersRejectNewStreamsAndHardLinksBeforeArchiving'
+        'SparseCopyKeepsBytesAttributesAndInheritedAccessAcrossRestarts'
+        'ExplorerKeepsMaximumUnicodeNamesThroughCopyMoveAndHistory'
+        'NewStreamsAndHardLinksBlockBothHistoryControlsAndEngineCommands'
         'NewLoginRecoversOnlyAfterBothProtectedIdentitiesAreGone'
         'InstallationExcludesMaintenanceAndWaitsForVoluntaryExit'
         'InterruptedHandoffPreservesOriginalIdsAndCannotRunBothQueues'
@@ -33,11 +43,16 @@ function Get-BackgroundScenarioNames {
 
 function Get-BackgroundObservations($Modes) {
     if ($Modes.desktopSmoke) {
+        'ClosingTheMonitorDoesNotResumeOrCancelAPausedJobWithoutConsent/desktop close choices'
+        'DesktopCloseLeavesWorkRunningOrWaitsForTheConfirmedPause/desktop active close'
+        'UnpausedCopyKeepsWritingAfterTheSubmittingDesktopDies/desktop live copy'
+        'ProductionEngineAdoptsReconcilesAndDrainsWithoutResubmitting/desktop live browser'
         'ProductionEngineAdoptsReconcilesAndDrainsWithoutResubmitting/desktop recovery'
         'MonitorAdoptsTheFrozenEngineWithoutReopeningAdmission/desktop adoption'
         'InterruptedConflictRequiresFreshConsentAndLeavesIndependentCopiesRunning/desktop conflict'
         'QueuedMoveNeedsFreshConsentAndSurvivesRestartWithOneUndoableReceipt/desktop saved move'
         'HistoryPagesKeepTheOriginalReceiptsWhileNewCopiesFinish/desktop history'
+        'InterruptedReceiptCanBeCheckedWithoutRestartingOrRepeatingPublication/desktop receipt'
     }
     if ($Modes.installationGate) {
         'InstallationExcludesMaintenanceAndWaitsForVoluntaryExit/installation gate'
@@ -53,7 +68,14 @@ function Read-BackgroundResults([xml] $Trx, $Modes) {
     $summary = $Trx.TestRun.ResultSummary
     $counts = $summary.Counters
     $required = @(Get-BackgroundScenarioNames)
-    $skips = [int](!$Modes.installationGate)
+    $optional = @(
+        if (!$Modes.installationGate) { 'InstallationExcludesMaintenanceAndWaitsForVoluntaryExit' }
+        if (!$Modes.desktopSmoke) {
+            'UnpausedCopyKeepsWritingAfterTheSubmittingDesktopDies'
+            'DesktopCloseLeavesWorkRunningOrWaitsForTheConfirmedPause'
+        }
+    )
+    $skips = $optional.Count
     $passes = $required.Count - $skips
     # Some VSTest versions report zero notExecuted for an optional xUnit skip.
     # Require the individual skip below and check the actual execution totals.
@@ -65,7 +87,7 @@ function Read-BackgroundResults([xml] $Trx, $Modes) {
     }
     $observed = @(foreach ($name in $required) {
         $rows = @($cases | Where-Object testName -ceq "SimpleFile.Tests.BackgroundEngineTests.$name")
-        $skip = !$Modes.installationGate -and $name -ceq 'InstallationExcludesMaintenanceAndWaitsForVoluntaryExit'
+        $skip = $name -cin $optional
         $expected = if ($skip) { 'NotExecuted' } else { 'Passed' }
         if ($rows.Count -ne 1 -or $rows[0].outcome -cne $expected) {
             throw "Expected one $expected result for $name."
@@ -85,19 +107,11 @@ function Read-BackgroundResults([xml] $Trx, $Modes) {
     [ordered]@{ total=$cases.Count; passed=$passes; skipped=$skips; observations=$observed }
 }
 
-function Get-BackgroundHash([string] $Path) {
-    $file = Get-Item -LiteralPath $Path -Force -ErrorAction Stop
-    if ($file.PSIsContainer -or $file.Attributes -band [IO.FileAttributes]::ReparsePoint) {
-        throw "Expected an ordinary file at $Path."
-    }
-    (Get-FileHash -LiteralPath $Path -Algorithm SHA256 -ErrorAction Stop).Hash
-}
-
 function Get-BackgroundBinaries([string] $Stage, $Sources) {
     $hashes = [ordered]@{}
     foreach ($name in $Sources.Keys) {
-        $hashes[$name] = Get-BackgroundHash (Join-Path $Stage $name)
-        if ($Sources[$name] -and $hashes[$name] -cne (Get-BackgroundHash $Sources[$name])) {
+        $hashes[$name] = Get-QualificationHash (Join-Path $Stage $name)
+        if ($Sources[$name] -and $hashes[$name] -cne (Get-QualificationHash $Sources[$name])) {
             throw "Staged runtime mismatch for $name."
         }
     }
@@ -119,7 +133,7 @@ function Read-BackgroundLoad([string] $Results, $Binaries) {
 # Recheck the results directory against the package inventory, even after
 # the original disposable desktop has been retired. Hashes bind observations
 # to local files. They do not authenticate the author of a test report.
-function Assert-BackgroundPackageResults([string] $Results, $Payload) {
+function Assert-BackgroundPackageResults([string] $Results, $Payload, [switch] $PassThru) {
     $path = Join-Path $Results 'background-evidence.json'
     $proof = Get-Content -LiteralPath $path -Encoding UTF8 -Raw | ConvertFrom-Json
     if ($proof -isnot [pscustomobject] -or ($proof.schema -isnot [long] -and $proof.schema -isnot [int]) -or
@@ -144,7 +158,7 @@ function Assert-BackgroundPackageResults([string] $Results, $Payload) {
     }
     foreach ($name in 'background.trx','transfer-load.json','transfer-summary.json') {
         if ($proof.reports.$name -isnot [string] -or
-            $proof.reports.$name -cne (Get-BackgroundHash (Join-Path $Results $name))) {
+            $proof.reports.$name -cne (Get-QualificationHash (Join-Path $Results $name))) {
             throw "Changed transfer evidence: $name"
         }
     }
@@ -158,4 +172,5 @@ function Assert-BackgroundPackageResults([string] $Results, $Payload) {
     if (($computed | ConvertTo-Json -Depth 10 -Compress) -cne ($saved | ConvertTo-Json -Depth 10 -Compress)) {
         throw 'The saved transfer measurements disagree with the samples.'
     }
+    if ($PassThru) { $proof }
 }

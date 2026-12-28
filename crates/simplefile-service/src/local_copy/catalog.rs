@@ -238,7 +238,9 @@ impl Shared {
         if initialize {
             ordinary(&fresh)?;
             if !path.try_exists().map_err(|e| e.to_string())? {
+                super::startup_boundary("catalog-before-create");
                 File::create_new(&path).map_err(|e| e.to_string())?;
+                super::startup_boundary("catalog-created");
             }
         }
         // A missing or truncated index after first use must never clear a
@@ -291,7 +293,9 @@ impl Shared {
             retention::on_open(&mut db, profile, jobs)?;
         }
         if initialize {
+            super::startup_boundary("catalog-before-publish");
             fs::remove_file(fresh).map_err(|e| e.to_string())?;
+            super::startup_boundary("catalog-published");
         }
         Ok(shared)
     }

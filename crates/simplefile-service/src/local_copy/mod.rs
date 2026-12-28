@@ -328,6 +328,18 @@ fn boundary(fixture: &Fixture, id: &str, point: &str) {
     }
 }
 
+// Startup precedes registration, so there is no operation fixture yet.
+// Like the operation boundaries this is inert in a production engine.
+fn startup_boundary(point: &str) {
+    if cfg!(feature = "local-copy-pilot")
+        && std::env::var("SUMAFILE_COPY_PILOT_CUT").as_deref() == Ok(point)
+        && std::env::var_os("SUMAFILE_COPY_PILOT_CUT_ID").is_none()
+    {
+        eprintln!("Stopped at pilot startup boundary: {point}");
+        std::process::exit(86);
+    }
+}
+
 impl Fixture {
     fn execution(&self, pass: &str) -> Result<Arc<Mutex<Execution>>, String> {
         self.executing
@@ -422,6 +434,7 @@ fn hold_for_test(
             .is_none_or(|want| want == operation_id)
     {
         let marker = fixture.profile.join(name);
+        // crash-point: This is the test barrier itself, never a transfer file.
         drop(File::create_new(&marker).map_err(|e| e.to_string())?);
         let start = std::time::Instant::now();
         while marker.try_exists().map_err(|e| e.to_string())? {

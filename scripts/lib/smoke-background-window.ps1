@@ -2,7 +2,8 @@
 # Operate only on windows of the precise disposable test process.
 param([Parameter(Mandatory)][int]$OwnerId, [switch]$Open, [switch]$Restored, [switch]$Safe, [switch]$Conflict,
     [switch]$ExplorerReady, [switch]$Reconnected, [switch]$Frozen, [switch]$ResumeFrozen, [switch]$SavedMove,
-    [switch]$HistoryPages)
+    [switch]$HistoryPages, [switch]$CheckReceipt, [switch]$SavedCopy, [switch]$CopyFinished,
+    [switch]$LeavePaused, [switch]$CancelPaused, [switch]$ContinueOnClose, [switch]$PauseOnClose)
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
 $process = Get-Process -Id $OwnerId
@@ -26,7 +27,7 @@ function Invoke-WindowButton([string]$Caption) {
     } while (!$process.HasExited -and $watch.Elapsed.TotalSeconds -lt 25)
     throw "The window did not offer $Caption."
 }
-function Invoke-SavedMove {
+function Invoke-SavedTransfer([string]$StartButton) {
     $import = Find-BackgroundControl 'BackgroundImport'
     if (!$import -or !$import.Current.IsEnabled -or $import.Current.ProcessId -ne $OwnerId) {
         throw 'Saved transfers is unavailable in the staged monitor.'
@@ -42,13 +43,57 @@ function Invoke-SavedMove {
             if ($rows.Count -eq 1 -and $rows[0].Current.IsEnabled) {
                 $rows[0].GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern).Select()
                 Invoke-WindowButton 'Review'
-                Invoke-WindowButton 'Start move'
+                Invoke-WindowButton $StartButton
                 return
             }
         }
         Start-Sleep -Milliseconds 100
     } while (!$process.HasExited -and $watch.Elapsed.TotalSeconds -lt 25)
-    throw 'The unaccepted move was missing from the saved transfer list.'
+    throw 'The unaccepted job was missing from the saved transfer list.'
+}
+function Invoke-MonitorClose {
+    $running = $ContinueOnClose -or $PauseOnClose
+    if ($running) { Invoke-SavedTransfer 'Start copy' }
+    $expected = if ($running) { 'Pause' } else { 'Resume' }
+    $ready = $false
+    do {
+        $button = Find-BackgroundControl 'BackgroundPause'
+        if ($button -and $button.Current.IsEnabled -and $button.Current.ProcessId -eq $OwnerId -and
+            $button.Current.Name -eq $expected) { $ready = $true; break }
+        Start-Sleep -Milliseconds 20
+    } while (!$process.HasExited -and $watch.Elapsed.TotalSeconds -lt 20)
+    if (!$ready -or !$process.CloseMainWindow()) { throw "Unable to request a monitor close while $expected was available." }
+    $caption = if ($running) { 'Continue in background' } else { 'Leave paused' }
+    do {
+        $leave = Find-BackgroundControl 'BackgroundCloseContinue'
+        $cancel = Find-BackgroundControl 'BackgroundCloseCancel'
+        if ($leave -and $cancel -and $leave.Current.ProcessId -eq $OwnerId -and
+            $cancel.Current.ProcessId -eq $OwnerId -and $cancel.Current.IsEnabled) {
+            $selection = [System.Windows.Automation.SelectionItemPattern]::Pattern
+            $pause = Find-BackgroundControl 'BackgroundClosePause'
+            if ($leave.Current.Name -ne $caption -or !$leave.GetCurrentPattern($selection).Current.IsSelected -or
+                [bool]$pause -ne $running) { throw "Unexpected close options for $expected." }
+            if ($PauseOnClose) {
+                if ($pause.Current.ProcessId -ne $OwnerId) { throw 'Pause option changed owner.' }
+                $pause.GetCurrentPattern($selection).Select()
+                Invoke-WindowButton 'Pause and close'
+            } elseif ($CancelPaused) {
+                $cancel.GetCurrentPattern($selection).Select()
+                Invoke-WindowButton 'Request cancellation'
+                # The ACK arrives before the command finishes rendering.
+                # A second close during that dialog is intentionally ignored.
+                do {
+                    Start-Sleep -Milliseconds 100
+                    $review = Find-BackgroundControl 'BackgroundReview'
+                    if ($review -and $review.Current.IsEnabled -and $review.Current.ProcessId -eq $OwnerId) { return }
+                } while (!$process.HasExited -and $watch.Elapsed.TotalSeconds -lt 25)
+                throw 'The monitor did not stay open for review after late cancellation.'
+            } else { Invoke-WindowButton 'Close monitor' }
+            return
+        }
+        Start-Sleep -Milliseconds 20
+    } while (!$process.HasExited -and $watch.Elapsed.TotalSeconds -lt 25)
+    throw 'No close prompt appeared for the active copy.'
 }
 function Wait-HistoryPage([string]$Caption, [string]$Enabled) {
     do {
@@ -109,7 +154,33 @@ do {
         }
         if ($control -and $control.Current.IsEnabled -and $control.Current.ProcessId -eq $OwnerId) {
             if ($Safe) { throw 'Safe mode unexpectedly enabled the transfer controls.' }
-            if ($SavedMove) { Invoke-SavedMove; return }
+            if ($LeavePaused -or $CancelPaused -or $ContinueOnClose -or $PauseOnClose) { Invoke-MonitorClose; return }
+            if ($SavedMove) { Invoke-SavedTransfer 'Start move'; return }
+            if ($SavedCopy) { Invoke-SavedTransfer 'Start copy'; return }
+            if ($CopyFinished) {
+                $undo = Find-BackgroundControl 'BackgroundHistory'
+                if ($undo -and $undo.Current.ProcessId -eq $OwnerId -and
+                    $undo.Current.IsEnabled -and $undo.Current.Name -eq 'Undo') { return }
+                Start-Sleep -Milliseconds 100
+                continue
+            }
+            if ($CheckReceipt) {
+                $check = Find-BackgroundControl 'BackgroundCheckReceipt'
+                if ($check -and $check.Current.IsEnabled -and $check.Current.ProcessId -eq $OwnerId) {
+                    $check.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
+                    Invoke-WindowButton 'Check receipt'
+                    do {
+                        Start-Sleep -Milliseconds 100
+                        $review = Find-BackgroundControl 'BackgroundReview'
+                        $undo = Find-BackgroundControl 'BackgroundHistory'
+                        if ($review -and $review.Current.IsEnabled -and $review.Current.ProcessId -eq $OwnerId -and
+                            $undo -and !$undo.Current.IsEnabled) { return }
+                    } while (!$process.HasExited -and $watch.Elapsed.TotalSeconds -lt 25)
+                    throw 'An interrupted publication was not offered for review.'
+                }
+                Start-Sleep -Milliseconds 100
+                continue
+            }
             if ($HistoryPages) {
                 Invoke-WindowButton 'Show older transfers'
                 Wait-HistoryPage '*Page 2' 'BackgroundNewer'

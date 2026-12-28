@@ -70,6 +70,19 @@ internal sealed partial class PilotDesktopController
         return reviews;
     }
 
+    // A poll is observation only. Explicit receipt lookup has authority
+    // to settle an abandoned acceptance under its original exclusive lease.
+    internal async Task CheckReceiptAsync(PilotCopy copy, CancellationToken ct)
+    {
+        if (!_background || safeMode || _session is null || _session.Epoch != copy.Epoch
+            || _state is not { Frozen: false } || !copy.AwaitingReceipt || !copy.Active
+            || _state.Copies.FirstOrDefault(c => c.Id == copy.Id) != copy
+            || !_monitors.TryGetValue(copy.Id, out var monitor) || monitor.Progress is not null
+            || monitor.Snapshot is not { State: "accepted", Receipt: null })
+            throw new InvalidOperationException("Refresh before checking this receipt.");
+        await LocalCopyPilot.GetReceiptAsync(_session.Client, profile, copy.Id, ct).ConfigureAwait(false);
+    }
+
     internal async Task PreserveAsync(PilotCopy copy, CancellationToken ct)
     {
         if (!_background || safeMode || _session is null || _session.Epoch != copy.Epoch ||

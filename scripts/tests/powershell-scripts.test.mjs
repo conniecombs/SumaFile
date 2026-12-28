@@ -142,7 +142,9 @@ const pilotTrx = `
 `;
 
 // Pin the expected counts once for both the TRX reader and the saved report.
-const expectedPilotScenarios = { DesktopSmoke: 21, Journey: 21, Settings: 17, Replay: 4 };
+const expectedPilotScenarios = {
+  DesktopSmoke: 21, Journey: 42, Settings: 17, Replay: 4, Preservation: 24, CrashRecovery: 55,
+};
 
 test('pilot evidence requires distinct passing rows for every requested suite', { skip: missing }, () => {
   const result = pwsh(['-Command', `
@@ -151,7 +153,7 @@ test('pilot evidence requires distinct passing rows for every requested suite', 
     ${pilotTrx}
     $minimal = @{delta=$true; maintenanceOnly=$true}
     $proof = Get-PilotTestSummary (New-TestTrx $minimal) $minimal
-    if (($proof.scenarios.Keys -join ',') -cne 'Publisher,Journey,Settings,Feed,Delta,Portable,Retention' -or
+    if (($proof.scenarios.Keys -join ',') -cne 'Publisher,Journey,Settings,Feed,Delta,Portable,Retention,Preservation' -or
         $proof.counts.skipped -ne 1) { throw 'Unexpected core suites' }
     $all = @{delta=$true; bridge=$true; desktopSmoke=$true; soak=$true; msi=$true}
     $proof = Get-PilotTestSummary (New-TestTrx $all) $all
@@ -161,10 +163,24 @@ test('pilot evidence requires distinct passing rows for every requested suite', 
     }
     foreach ($method in @(
       'ManagedTransactionJourneySignedPreparationSurvivesLostCopyAndConflictClient'
+      'ManagedTransactionJourneyRequiresAReadableWorkspaceBeforeTrial'
+      'ManagedTransactionJourneyProtectsReadableWorkspaceCopies'
+      'ManagedTransactionJourneyReturnsToOldCodeWithNewData'
       'ManagedTransactionJourneyFencesSettingsAndWorkspaceBackup'
+      'ManagedTransactionJourneyLeavesLegacyCommandsUnchanged'
       'ManagedTransactionJourneyKeepsPausedCopyBeyondRecentHistory'
       'ManagedTransactionFolderRequiresTheCandidateReaderBeforeTrial'
+      'ManagedTransactionFolderPreservesIdentitiesAcrossHandoff'
       'ManagedTransactionFolderRejectsUnsettledOrProductionOnlyLayouts'
+      'ManagedTransactionMoveDefersAfterSupervisedLossWithoutRetryingAcceptance'
+      'ManagedTransactionPreservationRequiresCandidateAndRollbackReaders'
+      'ManagedTransactionPreservationDefersWithUnclassifiedStage'
+      'ManagedTransactionStagedInterruptionRefusesChangedEvidence'
+      'CatalogInitializationRestartsWithoutLosingTheProposal'
+      'EngineHandoffRecoversAFrozenQueueAfterTheFirstOwnerExits'
+      'MigrationPreservesOperationReceiptAndUndoAcrossRestarts'
+      'LocalReplaceInterruptedHistoryProtectsEachFileAndBlocksReexecution'
+      'LocalVerifiedMoveInterruptedHistoryNeverReplaysEitherRename'
       'SharedRefreshProjectsOnlyTheReceiptsAtItsOriginalWatermark'
       'SharedReplaySurvivesLostAckReplyWithoutDuplicatingHistory'
       'ManagedTransactionDeltaChecksSegmentBoundariesAndFallback'
@@ -251,6 +267,49 @@ function combinedFixture(target, rounds = 20) {
   return { target, copyBytes: 8 * 1024 ** 2, rounds, summary, samples };
 }
 
+test('candidate evidence compares the menu probe, staged manifests and packaged plugins', { skip: missing }, () => {
+  const run = pwsh(['-Command', String.raw`
+    $ErrorActionPreference = 'Stop'
+    Set-StrictMode -Version 3.0
+    . ./scripts/lib/candidate-evidence.ps1
+    function New-Inputs {
+        $manifestSet = @()
+        $staged = @()
+        $hashes = @{}
+        foreach ($id in @('') + $script:BundledPluginIds) {
+            $name = if ($id) { "$id\plugin.json" } else { 'bundled.json' }
+            $hash = 'abcd'.Substring($hashes.Count,1) * 64
+            $hashes["plugins\$name"] = $hash
+            $staged += [pscustomobject]@{ path="menu-manifests\$name"; sha256=$hash.ToUpperInvariant() }
+            if ($id) { $manifestSet += [pscustomobject]@{ Id=$id; Sha256=$hash } }
+        }
+        @{ Files=$staged; Report=[pscustomobject]@{ Manifests=$manifestSet }; Payload=$hashes }
+    }
+    $sample = New-Inputs
+    $result = Get-CandidateMenuInputs @sample
+    if ($result.Count -ne 4 -or $result['plugins\bundled.json'] -cne ('a' * 64)) { throw 'Missing digests.' }
+    foreach ($case in 'manifest','bundle','count','payload','missing','retired','mode','duplicate','ignored') {
+        $sample = New-Inputs
+        switch ($case) {
+            'manifest' { $sample.Report.Manifests[0].Sha256='e'*64 }
+            'bundle' { $sample.Files[0].sha256='E'*64 }
+            'count' { $sample.Files += $sample.Files[2] }
+            'payload' { $sample.Payload['plugins\com.sumafile.git\plugin.json']='e'*64 }
+            'missing' { $sample.Payload.Remove('plugins\bundled.json') }
+            'retired' { $sample.Report.Manifests[1].Id='com.sumafile.git' }
+            'mode' { $sample.Report=$null }
+            'duplicate' { $sample.Files[1]=$sample.Files[2] }
+            'ignored' { $sample.Files[1].path='menu-manifests\..\other.json' }
+        }
+        try { $null = Get-CandidateMenuInputs @sample } catch { continue }
+        throw "Accepted inconsistent menu $case"
+    }
+    Write-Output 'matched'
+  `]);
+  assert.equal(run.status, 0, run.stderr);
+  assert.equal(run.stdout.trim(), 'matched');
+});
+
 test('pilot evidence separates reports and detects a same-size build change', { skip: missing }, t => {
   const dir = mkdtempSync(path.join(tmpdir(), 'pilot-evidence-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
@@ -280,15 +339,35 @@ test('pilot evidence separates reports and detects a same-size build change', { 
     $ErrorActionPreference = 'Stop'
     . ./scripts/lib/pilot-evidence.ps1
     ${pilotTrx}
-    function Get-PilotInputs { @{head='fixture'} }
+    . ./scripts/lib/candidate-evidence.ps1
+    function Get-PilotInputs { [pscustomobject]@{head='a'*40; files=2; sha256='b'*64} }
     function dotnet { 'fixture' }
     function rustc { 'fixture' }
     $stage = Join-Path $env:TEST_ROOT stage
     New-Item -ItemType Directory -Path $stage | Out-Null
     $binary = Join-Path $stage test.exe
     Set-Content $binary old
+    $hostFolder = Join-Path $env:TEST_ROOT test-host
+    New-Item -ItemType Directory -Path $hostFolder | Out-Null
+    Set-Content (Join-Path $hostFolder 'SimpleFile.Tests.dll') tests
+    foreach ($name in 'SimpleFile.Core.dll','SimpleFile.Ipc.dll') {
+        Set-Content (Join-Path $stage $name) old
+        Set-Content (Join-Path $hostFolder $name) old
+    }
+    $runner = Get-PilotTestHost $stage $hostFolder
+    foreach ($name in 'SimpleFile.Core.dll','SimpleFile.Ipc.dll') {
+        Set-Content (Join-Path $hostFolder $name) new
+        try {
+            $null = Get-PilotTestHost $stage $hostFolder
+            throw 'Accepted a different launcher.'
+        } catch {
+            if ($_.Exception.Message -notlike 'Pilot launcher and test host differ*') { throw }
+        }
+        Set-Content (Join-Path $hostFolder $name) old
+    }
     $before = @(Get-PilotBinaries $stage)
-    $modes = @{delta=$true; desktopSmoke=$true; soak=$true}
+    $modes = @{delta=$true; desktopSmoke=$true; soak=$true; soakRounds=20; bridge=$true; msi=$true;
+        maintenanceOnly=$false; menuLoad=$false; menuManifests=$false; bridgePackages=$false}
     foreach ($change in $true,$false) {
         $results = Join-Path $env:TEST_ROOT $(if ($change) { 'refused' } else { 'results' })
         New-Item -ItemType Directory -Path $results | Out-Null
@@ -296,16 +375,51 @@ test('pilot evidence separates reports and detects a same-size build change', { 
         Set-Content $binary $(if ($change) { 'new' } else { 'old' })
         Get-ChildItem -LiteralPath $env:TEST_ROOT -Filter '*.json' | Copy-Item -Destination $stage
         try {
-            Write-PilotEvidence $stage $results (Get-PilotInputs) $before $modes
+            Write-PilotEvidence $stage $results (Get-PilotInputs) $before $modes $runner
             if ($change) { throw 'Accepted changed build' }
         } catch {
             if (!$change -or $_.Exception.Message -notlike 'The tested build changed*') { throw }
         }
     }
+    $source = Get-PilotInputs
+    $candidate = Read-CandidatePilot $results $source
+    if ($candidate.tests.skipped -ne 1 -or !$candidate.scenarios.Preservation) { throw 'Missing pilot observations' }
+    $path = Join-Path $results 'pilot-evidence.json'
+    $original = Get-Content -LiteralPath $path -Raw
+    foreach ($case in 'revision','count','bytes','missing','partial','short','altered','scope','stale','summary',
+        'launcher','host','test assembly','duplicate library') {
+        $record = $original | ConvertFrom-Json
+        switch ($case) {
+            'revision' { $record.source.head = 'f'*40 }
+            'count' { $record.source.files++ }
+            'bytes' { $record.source.sha256 = 'f'*64 }
+            'missing' { $record.reports.PSObject.Properties.Remove('pilot.trx') }
+            'partial' { $record.modes.msi = $false }
+            'short' { $record.modes.soakRounds = 4 }
+            'altered' { $record.reports.'pilot.trx' = '0'*64 }
+            'scope' { $record.releaseQualified = $true }
+            'stale' { $record.scenarios.Preservation-- }
+            'launcher' { ($record.files | Where-Object path -eq 'SimpleFile.Core.dll').sha256 = '0'*64 }
+            'host' { $record.testHost.'SimpleFile.Ipc.dll' = '0'*64 }
+            'test assembly' { $record.testHost.PSObject.Properties.Remove('SimpleFile.Tests.dll') }
+            'duplicate library' { $record.files += @($record.files | Where-Object path -eq 'SimpleFile.Core.dll') }
+            'summary' { $record.combinedLoad.samples[0].Round++ }
+        }
+        $record | ConvertTo-Json -Depth 12 | Set-Content -LiteralPath $path
+        try { $null = Read-CandidatePilot $results $source } catch { continue }
+        throw "Accepted mismatched candidate input $case."
+    }
+    [IO.File]::WriteAllText($path, $original)
     $file = Join-Path $results 'bundle-feed-3.json'
     $row = Get-Content -LiteralPath $file -Raw | ConvertFrom-Json
     $row.total++
     $row | ConvertTo-Json | Set-Content -LiteralPath $file
+    try {
+        $null = Read-CandidatePilot $results $source
+        throw 'Accepted changed bundle report'
+    } catch {
+        if ($_.Exception.Message -notlike 'Changed pilot evidence*') { throw }
+    }
     try {
         Read-PilotBundleFeed $results
         throw 'Accepted mismatched bundle totals'
@@ -317,7 +431,11 @@ test('pilot evidence separates reports and detects a same-size build change', { 
   assert.equal(result.status, 0, result.stderr);
   const record = JSON.parse(readFileSync(path.join(dir, 'results', 'pilot-evidence.json'), 'utf8'));
   assert.equal(record.releaseQualified, false);
-  assert.deepEqual(record.files.map(f => f.path), ['test.exe']);
+  assert.deepEqual(record.files.map(f => f.path), ['SimpleFile.Core.dll', 'SimpleFile.Ipc.dll', 'test.exe']);
+  assert.match(record.testHost['SimpleFile.Tests.dll'], /^[0-9A-F]{64}$/);
+  for (const entry of record.files.filter(f => f.path.endsWith('.dll'))) {
+    assert.equal(record.testHost[entry.path], entry.sha256);
+  }
   assert.equal(record.comparisons.length, 2);
   assert.deepEqual(record.bundleFeed.map(row => row.kind), ['full', 'delta', 'delta', 'delta']);
   assert.equal(record.combinedLoad.samples.length, 80);

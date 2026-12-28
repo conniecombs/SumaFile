@@ -253,6 +253,14 @@ function buildIpcService(c) {
   return binary.executable;
 }
 
+// Staged production tests have their own app, supervisor and complete
+// evidence roster. Method names such as SavedTransfers... also match the
+// IPC filter but cannot run against this private pilot service.
+const productionSuite = 'SimpleFile.Tests.BackgroundEngineTests.';
+const ipcNames = ['Transfer', 'NamedPipeJsonClientTests', 'FrameCodecTests', 'IpcTests', 'IpcExceptionTests'];
+export const ipcTestFilter = '(' + ipcNames.map(s => 'FullyQualifiedName~' + s).join('|')
+  + ')&FullyQualifiedName!~' + productionSuite;
+
 export function checkIpcResults(trx) {
   const counts = trx.match(/<Counters [^>]+/)?.[0] ?? '';
   const count = key => Number(counts.match(new RegExp(' ' + key + '="(\\d+)"'))?.[1]);
@@ -260,6 +268,7 @@ export function checkIpcResults(trx) {
   const rows = trx.match(/<UnitTestResult\b[^>]+>/g) ?? [];
   assert(rows.length === count('passed') && rows.every(row => row.includes('outcome="Passed"')),
     'incomplete or failed .NET result rows');
+  assert(!rows.some(row => row.includes(productionSuite)), 'staged production result in IPC evidence');
   for (const name of [
     'InterleavedTransfersDoNotConsumeEachOthersReplies',
     'LateDuplicateAndOutOfOrderUpdatesCannotInflateRetryTotals',
@@ -280,9 +289,6 @@ export function checkIpcResults(trx) {
 export async function ipc(c) {
   await c.test('framing, named pipes, transfer events, disconnects, policy and retries', () => {
     const service = buildIpcService(c);
-    const filter = ['Transfer', 'NamedPipeJsonClientTests', 'FrameCodecTests', 'IpcTests', 'IpcExceptionTests']
-      .map(s => 'FullyQualifiedName~' + s)
-      .join('|');
     c.command('dotnet', [
       'test',
       'src-winui/SimpleFile.Tests/SimpleFile.Tests.csproj',
@@ -290,7 +296,7 @@ export async function ipc(c) {
       'Debug',
       '--nologo',
       '--filter',
-      filter,
+      ipcTestFilter,
       '--results-directory',
       c.out,
       '--logger',

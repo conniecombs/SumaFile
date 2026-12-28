@@ -398,11 +398,9 @@ public sealed partial class LocalCopyPilotTests
     }
 
     [LocalCopyServiceTheory]
-    [InlineData(false, "after-history-park")]
-    [InlineData(false, "after-history-rename")]
-    [InlineData(true, "after-history-park")]
-    [InlineData(true, "after-history-rename")]
-    public async Task LocalVerifiedMoveInterruptedHistoryNeverReplaysEitherRename(bool redo, string cut)
+    [MemberData(nameof(InterruptedExchangeStates))]
+    public async Task LocalVerifiedMoveInterruptedHistoryNeverReplaysEitherRename(
+        bool redo, string cut, bool originalVisible, bool copyParked)
     {
         using var f = new VerifiedMoveFixture(nested: true);
         var receipt = await f.PublishAsync(undo: redo);
@@ -415,17 +413,19 @@ public sealed partial class LocalCopyPilotTests
             Assert.Equal(IpcErrorKind.Transport, lost.Kind);
         }, cut: cut);
 
-        var parked = cut == "after-history-park";
-        f.CheckFiles(!parked && !redo, parked || !redo, receipt.Revision);
-        if (parked) File.WriteAllText(redo ? f.Target : f.Source, "new occupant");
+        f.CheckFiles(originalVisible, copyParked, receipt.Revision);
+        if (!originalVisible && copyParked) File.WriteAllText(redo ? f.Target : f.Source, "new occupant");
         var before = f.Snapshot();
-        await f.RunAsync(async (client, epoch, ct) =>
+        for (int restart = 0; restart < 2; restart++)
         {
-            Assert.Equal("needsReview", (await client.GetLocalCopyHistoryAsync(epoch, f.Operation, ct)).State);
-            await RefuseVerifiedMoveAsync(() => Execute(client, epoch, ct));
-            Assert.Equal(receipt, await f.Move(client, epoch, ct));
-        });
-        Assert.Equal(before, f.Snapshot());
+            await f.RunAsync(async (client, epoch, ct) =>
+            {
+                Assert.Equal("needsReview", (await client.GetLocalCopyHistoryAsync(epoch, f.Operation, ct)).State);
+                await RefuseVerifiedMoveAsync(() => Execute(client, epoch, ct));
+                Assert.Equal(receipt, await f.Move(client, epoch, ct));
+            });
+            Assert.Equal(before, f.Snapshot());
+        }
     }
 
     [LocalCopyServiceTheory]

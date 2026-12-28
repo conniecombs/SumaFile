@@ -9,6 +9,25 @@ public sealed partial class BackgroundTransferWindow
     private BackgroundWindowSession? _windowSession;
     private bool _safeMode;
 
+    private void CheckReceiptClick(object sender, RoutedEventArgs args) => Run("Check receipt", async () =>
+    {
+        if (Selected is not { AwaitingReceipt: true } copy) return;
+        var dialog = new ContentDialog
+        {
+            XamlRoot = Content.XamlRoot,
+            Title = "Check the saved outcome?",
+            Content = EngineConflictDialog.ReviewContent(
+                "If the worker stopped without saving a receipt, SumaFile will flag the transfer for review. " +
+                "Checking leaves both locations unchanged and never starts the transfer again.", [copy.Name]),
+            PrimaryButtonText = "Check receipt",
+            CloseButtonText = "Cancel",
+            DefaultButton = ContentDialogButton.Close,
+        };
+        if (await DialogHost.ShowAsync(dialog) != ContentDialogResult.Primary || _closed) return;
+        await _poll;
+        if (!_closed) await UpdateAsync(action: (owner, ct) => owner.CheckReceiptAsync(copy, ct));
+    });
+
     private async Task RegisterWindowAsync(CancellationToken ct)
     {
         if (_windowSession is not null) return;

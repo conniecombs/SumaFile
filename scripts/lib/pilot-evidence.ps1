@@ -1,9 +1,9 @@
 # Used only by the offline test runner. These records cannot authorize a release.
 . (Join-Path $PSScriptRoot 'pilot-scenarios.ps1')
+. (Join-Path $PSScriptRoot 'qualification-source.ps1')
 
 function Get-PilotInputs {
-    $head = git rev-parse --verify HEAD
-    if ($LASTEXITCODE -ne 0) { throw 'Cannot identify the local source revision.' }
+    $tree = Get-QualificationSource
     $paths = @(git -c core.quotepath=false diff --name-only --no-ext-diff HEAD --)
     if ($LASTEXITCODE -ne 0) { throw 'Cannot identify changed sources.' }
     $paths += @(git -c core.quotepath=false ls-files --others --exclude-standard)
@@ -17,7 +17,7 @@ function Get-PilotInputs {
         if ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) { throw 'Linked source input.' }
         [ordered]@{ path=$path; sha256=(Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash }
     })
-    [ordered]@{ head=$head; changes=$changes }
+    [ordered]@{ head=$tree.head; files=$tree.files; sha256=$tree.sha256; changes=$changes }
 }
 
 function Get-PilotBinaries([string] $Stage) {
@@ -28,6 +28,21 @@ function Get-PilotBinaries([string] $Stage) {
         if ($file.Attributes -band [IO.FileAttributes]::ReparsePoint) { throw "Linked build input $name" }
         [ordered]@{ path=$name; bytes=$file.Length; sha256=(Get-FileHash -LiteralPath $file.FullName -Algorithm SHA256).Hash }
     }
+}
+
+# The test host loads its own copies of these two libraries. In particular,
+# recovery after a coordinator crash runs in a different process from the
+# tests. Compare that launcher with the test host before opening any profile.
+function Get-PilotTestHost([string] $Stage, [string] $TestDirectory) {
+    $hashes = [ordered]@{}
+    foreach ($name in 'SimpleFile.Tests.dll','SimpleFile.Core.dll','SimpleFile.Ipc.dll') {
+        $hashes[$name] = Get-QualificationHash (Join-Path $TestDirectory $name)
+        if ($name -ne 'SimpleFile.Tests.dll' -and
+            (Get-QualificationHash (Join-Path $Stage $name)) -cne $hashes[$name]) {
+            throw "Pilot launcher and test host differ for $name. Rebuild both from the same checkout."
+        }
+    }
+    return $hashes
 }
 
 function Test-PilotDigest($Value) {
@@ -191,38 +206,29 @@ function Read-PilotCombinedLoad([string] $Results, $Apphost, [int] $ExpectedRoun
     return $load
 }
 
-function Write-PilotEvidence([string] $Stage, [string] $Results, $Inputs, $Binaries, $Modes) {
-    $current = Get-PilotInputs
-    if (($current | ConvertTo-Json -Depth 6 -Compress) -cne ($Inputs | ConvertTo-Json -Depth 6 -Compress)) {
-        throw 'Source inputs changed during qualification. Keep the logs and rebuild before comparing results.'
-    }
+function Get-PilotReportNames([string] $Directory, $Modes) {
     # Keep reports with the test log and compare every other staged file.
     $names = @('delta-measurements.json','delta-apphost.json','feed-measurements.json')
     $names += 1..4 | ForEach-Object { "bundle-feed-$_.json" }
     if ($Modes.bridgePackages) { $names += 'bridge-0.8.0.json','bridge-0.8.2.json','bridge-0.8.5.json' }
     if ($Modes.soak) { $names += 'combined-load.json' }
     if ($Modes.desktopSmoke) {
-        $menu = @(Get-ChildItem -LiteralPath $Stage -File | Where-Object Name -Match '^menu-[0-9a-f]{32}\.json$')
+        $menu = @(Get-ChildItem -LiteralPath $Directory -File | Where-Object Name -CMatch '^menu-[0-9a-f]{32}\.json$')
         if ($menu.Count -ne 1) { throw 'Expected one classic menu report.' }
         $names += $menu[0].Name
     }
-    foreach ($name in $names) {
-        $item = Get-Item -LiteralPath (Join-Path $Stage $name)
-        if ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) { throw "Linked test output $name" }
-        [IO.File]::Move($item.FullName, (Join-Path $Results $name))
+    $names
+}
+
+function Get-PilotReportHashes([string] $Results, $Names) {
+    $hashes = [ordered]@{}
+    foreach ($name in @('pilot.trx') + $Names) {
+        $hashes[$name] = Get-QualificationHash (Join-Path $Results $name)
     }
-    $after = @(Get-PilotBinaries $Stage)
-    if (($after | ConvertTo-Json -Compress) -cne ($Binaries | ConvertTo-Json -Compress)) {
-        throw 'The tested build changed during qualification.'
-    }
-    [xml]$trx = Get-Content -LiteralPath (Join-Path $Results 'pilot.trx') -Raw
-    $tests = Get-PilotTestSummary $trx $Modes
-    $bridge = if ($Modes.bridgePackages) {
-        if (!$Modes.bridge) { throw 'Bridge packages require the NSIS pilot.' }
-        $verified = node "$PSScriptRoot/../inspect-bridge-package.mjs" --verify "$Stage\bridge-sources" $Results
-        if ($LASTEXITCODE) { throw 'Invalid installer selection evidence.' }
-        $verified | ConvertFrom-Json
-    }
+    $hashes
+}
+
+function Read-PilotMeasurements([string] $Results, $Modes, $Names) {
     $edited = Read-PilotDeltaComparison $Results 'delta-measurements.json' 'compiled-probes-and-edited-data'
     $apphost = Read-PilotDeltaComparison $Results 'delta-apphost.json' 'recompiled-apphost'
     if ($edited.target -ceq $apphost.target) { throw 'Expected two distinct test targets.' }
@@ -234,34 +240,65 @@ function Write-PilotEvidence([string] $Stage, [string] $Results, $Inputs, $Binar
         throw 'Menu manifest checks require desktop load evidence.'
     }
     if ($Modes.desktopSmoke) {
-        $classic = Get-Content -LiteralPath (Join-Path $Results $menu[0].Name) -Raw | ConvertFrom-Json
+        $menu = $Names | Where-Object { $_ -clike 'menu-*.json' }
+        $classic = Get-Content -LiteralPath (Join-Path $Results $menu) -Raw | ConvertFrom-Json
         if ($classic.passed -isnot [bool] -or !$classic.passed -or $classic.openMilliseconds.Count -ne 16 -or
             $classic.layouts.Count -ne 16) {
             throw 'Incomplete classic menu report.'
         }
         if ($Modes.menuLoad) {
-            $rawMenu = node "$PSScriptRoot/../summarize-menu-load.mjs" (Join-Path $Results $menu[0].Name)
+            $rawMenu = node "$PSScriptRoot/../summarize-menu-load.mjs" (Join-Path $Results $menu)
             if ($LASTEXITCODE) { throw 'Invalid classic menu load evidence.' }
             $menuLoad = $rawMenu | ConvertFrom-Json
             if ([bool]$menuLoad.manifests -ne [bool]$Modes.menuManifests) {
                 throw 'Menu manifest evidence does not match the requested mode.'
             }
-            if ($Modes.menuManifests) {
-                . (Join-Path $PSScriptRoot 'pilot-menu-manifests.ps1')
-                Assert-PilotMenuManifests $Stage $menuLoad.manifests
-            }
         }
     }
+    [ordered]@{ comparisons=@($edited,$apphost); combinedLoad=$load; menuLoad=$menuLoad; directFeed=$feed; bundleFeed=$bundles }
+}
+
+function Write-PilotEvidence([string] $Stage, [string] $Results, $Inputs, $Binaries, $Modes, $TestHost) {
+    $current = Get-PilotInputs
+    if (($current | ConvertTo-Json -Depth 6 -Compress) -cne ($Inputs | ConvertTo-Json -Depth 6 -Compress)) {
+        throw 'Source inputs changed during qualification. Keep the logs and rebuild before comparing results.'
+    }
+    $names = @(Get-PilotReportNames $Stage $Modes)
+    foreach ($name in $names) {
+        $item = Get-Item -LiteralPath (Join-Path $Stage $name)
+        if ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) { throw "Linked test output $name" }
+        [IO.File]::Move($item.FullName, (Join-Path $Results $name))
+    }
+    $after = @(Get-PilotBinaries $Stage)
+    if (($after | ConvertTo-Json -Compress) -cne ($Binaries | ConvertTo-Json -Compress)) {
+        throw 'The tested build changed during qualification.'
+    }
+    $reports = Get-PilotReportHashes $Results $names
+    [xml]$trx = Get-Content -LiteralPath (Join-Path $Results 'pilot.trx') -Raw
+    $tests = Get-PilotTestSummary $trx $Modes
+    $bridge = if ($Modes.bridgePackages) {
+        if (!$Modes.bridge) { throw 'Bridge packages require the NSIS pilot.' }
+        $verified = node "$PSScriptRoot/../inspect-bridge-package.mjs" --verify "$Stage\bridge-sources" $Results
+        if ($LASTEXITCODE) { throw 'Invalid installer selection evidence.' }
+        $verified | ConvertFrom-Json
+    }
+    $measurements = Read-PilotMeasurements $Results $Modes $names
+    if ($Modes.menuManifests) {
+        . (Join-Path $PSScriptRoot 'pilot-menu-manifests.ps1')
+        Assert-PilotMenuManifests $Stage $measurements.menuLoad.manifests
+    }
+    if (((Get-PilotReportHashes $Results $names) | ConvertTo-Json -Compress) -cne
+        ($reports | ConvertTo-Json -Compress)) { throw 'The pilot reports changed during verification.' }
     $record = [ordered]@{
         schema=1; scope='Local test fixtures only'; releaseQualified=$false
-        utc=[DateTime]::UtcNow.ToString('o'); source=$Inputs; modes=$Modes; files=$Binaries
+        utc=[DateTime]::UtcNow.ToString('o'); source=$Inputs; modes=$Modes; files=$Binaries; testHost=$TestHost
         windows=[Environment]::OSVersion.VersionString; architecture=[Runtime.InteropServices.RuntimeInformation]::OSArchitecture.ToString()
         storage=[IO.DriveInfo]::new([IO.Path]::GetPathRoot($Stage)).DriveFormat
         sdk=(dotnet --version); rust=(rustc --version)
-        pilotTests=$tests.counts; scenarios=$tests.scenarios
+        pilotTests=$tests.counts; scenarios=$tests.scenarios; reports=$reports
         bridgeSources=$bridge
-        comparisons=@($edited,$apphost); combinedLoad=$load; menuLoad=$menuLoad; directFeed=$feed; bundleFeed=$bundles
     }
+    foreach ($key in $measurements.Keys) { $record[$key] = $measurements[$key] }
     $path = Join-Path $Results 'pilot-evidence.json'
     $record | ConvertTo-Json -Depth 12 | Out-File -LiteralPath $path -Encoding utf8 -NoClobber
     Write-Host "Local fixture evidence saved in $path"

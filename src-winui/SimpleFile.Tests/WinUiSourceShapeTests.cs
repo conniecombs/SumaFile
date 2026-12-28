@@ -1506,7 +1506,9 @@ public class WinUiSourceShapeTests
         Assert.Contains("Identify(item, (entry.IsPinned ? \"Pin.\" : \"Action.\") + entry.Id, description);", create);
         Assert.Contains("AutomationProperties.SetName(element, name);", MethodBody(view, "private static void Identify("));
         Assert.Contains("ToolTipService.SetToolTip(item, description);", create);
-        Assert.Contains("item.Click += (_, _) => _ = _invoke(item);", create);
+        Assert.Contains("item.Tag = invocation;", create);
+        Assert.Contains("item.Click += OnItemClick;", create);
+        Assert.Contains("OnItemClick(object sender, RoutedEventArgs args) => _ = _invoke((MenuFlyoutItem)sender);", view);
 
         // Hello offers a primary pin, so the UI smoke drives this path for real.
         using var manifest = System.Text.Json.JsonDocument.Parse(File.ReadAllText(
@@ -1890,11 +1892,20 @@ public class WinUiSourceShapeTests
         var view = File.ReadAllText(Path.Combine(root, "SimpleFile.App", "ClassicMenuView.cs"));
         var heading = MethodBody(view, "private Button Heading(");
         var opening = heading.IndexOf("flyout.Opening +=", StringComparison.Ordinal);
-        var clear = heading.IndexOf("flyout.Items.Clear();", StringComparison.Ordinal);
+        var clear = heading.IndexOf("ReleaseItems(flyout.Items);", StringComparison.Ordinal);
         var capture = heading.IndexOf("_capture() is not { } snapshot", StringComparison.Ordinal);
         Assert.True(opening >= 0 && clear > opening && capture > clear, "Every opening must replace the previous snapshot.");
         Assert.Contains("Populate(flyout.Items, menu, snapshot)", heading[capture..]);
         Assert.Contains("Populate(sub.Items, menu, snapshot)", heading[capture..]);
+        var closed = heading.IndexOf("flyout.Closed +=", StringComparison.Ordinal);
+        Assert.True(closed > capture, "Closing must retire the snapshot even if the flyout is never reopened.");
+        Assert.Contains("ReleaseItems(flyout.Items);", heading[closed..]);
+        var release = MethodBody(view, "private void ReleaseItems(");
+        Assert.Contains("ReleaseItems(sub.Items);", release);
+        Assert.Contains("item.Click -= OnItemClick;", release);
+        Assert.Contains("item.PreviewKeyDown -= OnArrow;", release);
+        Assert.Contains("item.Tag = null;", release);
+        Assert.Contains("items.Clear();", release);
     }
 
     [Fact]

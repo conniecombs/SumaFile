@@ -80,6 +80,69 @@ fn a_missing_or_unknown_terminal_state_cannot_release_a_destination() {
 }
 
 #[test]
+fn balanced_counts_cannot_hide_a_misplaced_reservation_or_orphan_receipt() {
+    fixture(|profile, shared| {
+        let mut done = attached(profile, &shared, FIRST);
+        done.accept("first").unwrap();
+        let receipt = done.finish("failed", "cancelledBeforeStart", None).unwrap();
+        done.acknowledge(&ack(&receipt)).unwrap();
+        super::proposal(profile, SECOND, "unsettled");
+        let mut pending = attached(profile, &shared, SECOND);
+        pending.accept("second").unwrap();
+        let count = || catalog::check_pending(&done.db, "catalog", None);
+        assert_eq!(count().unwrap(), 1);
+        pending.recover().unwrap().unwrap();
+        assert_eq!(count().unwrap(), 1);
+
+        // Swap the review for a checksum-valid reservation on the settled
+        // name. The numbers still add up, but the sets are no longer disjoint.
+        done.db
+            .execute_batch("SAVEPOINT swap; DELETE FROM catalog.pending")
+            .unwrap();
+        reserve(&done, &done.proposal.destination);
+        assert!(count().is_err());
+        done.db
+            .execute_batch("ROLLBACK TO swap; RELEASE swap")
+            .unwrap();
+        assert_eq!(count().unwrap(), 1);
+
+        // Reassign just the acceptance. The orphan terminal cannot count
+        // towards covering this new operation, even with an unchanged total.
+        let change = "UPDATE catalog.changes SET operation=?1 WHERE phase=1 AND operation=?2";
+        done.db
+            .execute(change, params!["e".repeat(32), FIRST])
+            .unwrap();
+        assert!(count().is_err());
+    });
+}
+
+#[test]
+fn an_unpaired_acknowledgement_blocks_admission() {
+    fixture(|profile, shared| {
+        let mut job = attached(profile, &shared, FIRST);
+        job.accept("source").unwrap();
+        let receipt = job.finish("failed", "cancelledBeforeStart", None).unwrap();
+        job.acknowledge(&ack(&receipt)).unwrap();
+        super::proposal(profile, SECOND, "no-result");
+        let mut second = attached(profile, &shared, SECOND);
+        second.accept("second").unwrap();
+        assert_eq!(catalog::check_pending(&job.db, "catalog", None).unwrap(), 1);
+
+        // Test an orphan and an accepted job that lacks a terminal slot.
+        // Neither may acquire another operation's acknowledgement.
+        for owner in ["eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee", SECOND] {
+            job.db
+                .execute(
+                    "UPDATE catalog.changes SET operation=?1 WHERE phase=3",
+                    [owner],
+                )
+                .unwrap();
+            assert!(catalog::check_pending(&job.db, "catalog", None).is_err());
+        }
+    });
+}
+
+#[test]
 fn a_frozen_queue_with_a_lost_reservation_cannot_certify_drain_or_thaw() {
     fixture(|profile, shared| {
         let mut job = attached(profile, &shared, FIRST);

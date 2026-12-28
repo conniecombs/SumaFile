@@ -141,7 +141,7 @@ internal sealed class ClassicMenuView : Grid
         flyout.Opening += (_, _) =>
         {
             _open = button;
-            flyout.Items.Clear();
+            ReleaseItems(flyout.Items);
             if (_capture() is not { } snapshot) return;
             foreach (var menu in snapshot.Menus)
             {
@@ -156,7 +156,12 @@ internal sealed class ClassicMenuView : Grid
             }
             ApplyItemKeys(flyout.Items, title == "Menu");
         };
-        flyout.Closed += (_, _) => { if (_open == button) _open = null; };
+        flyout.Closed += (_, _) =>
+        {
+            if (flyout.IsOpen) return;
+            if (_open == button) _open = null;
+            ReleaseItems(flyout.Items);
+        };
         button.PointerEntered += (_, _) =>
         {
             if (_open is not null && _open != button) SwitchTo(button);
@@ -236,8 +241,28 @@ internal sealed class ClassicMenuView : Grid
         item.KeyboardAcceleratorTextOverride = entry.Shortcut ?? "";
         Identify(item, (entry.IsPinned ? "Pin." : "Action.") + entry.Id, description);
         if (!entry.Enabled || description != entry.Label) ToolTipService.SetToolTip(item, description);
-        item.Click += (_, _) => _ = _invoke(item);
+        item.Click += OnItemClick;
         return item;
+    }
+
+    private void OnItemClick(object sender, RoutedEventArgs args) => _ = _invoke((MenuFlyoutItem)sender);
+
+    // A closed native flyout remains attached to its heading. Retire even
+    // nested bindings so a previous selection or provider cannot be held
+    // or invoked by an automation peer after the menu has gone away.
+    private void ReleaseItems(IList<MenuFlyoutItemBase> items)
+    {
+        foreach (var entry in items)
+        {
+            if (entry is MenuFlyoutSubItem sub) ReleaseItems(sub.Items);
+            else if (entry is MenuFlyoutItem item)
+            {
+                item.Click -= OnItemClick;
+                item.PreviewKeyDown -= OnArrow;
+                item.Tag = null;
+            }
+        }
+        items.Clear();
     }
 
     private static void Identify(FrameworkElement element, string id, string name)

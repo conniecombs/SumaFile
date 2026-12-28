@@ -63,7 +63,10 @@
                 <Button x:Name="Pause" Content="Pause" IsEnabled="False" Click="PauseClick" AutomationProperties.AutomationId="BackgroundPause"/>
                 <Button x:Name="CancelJob" Content="Cancel transfer" IsEnabled="False" Click="CancelClick" AutomationProperties.AutomationId="BackgroundCancel"/>
                 <Button x:Name="History" Content="Undo" IsEnabled="False" Click="HistoryClick" AutomationProperties.AutomationId="BackgroundHistory"/>
-                <Button x:Name="Review" Content="Review…" Visibility="Collapsed" Click="ReviewClick"/>
+                <Button x:Name="Review" Content="Review…" Visibility="Collapsed" Click="ReviewClick"
+                        AutomationProperties.AutomationId="BackgroundReview"/>
+                <Button x:Name="CheckReceipt" Content="Check receipt…" Visibility="Collapsed" Click="CheckReceiptClick"
+                        AutomationProperties.AutomationId="BackgroundCheckReceipt"/>
                 <Button x:Name="Refresh" Content="Refresh" Click="RefreshClick"/>
             </StackPanel>
         </StackPanel>

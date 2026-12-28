@@ -6,7 +6,7 @@ namespace SimpleFile.Tests;
 
 public sealed partial class LocalCopyPilotTests
 {
-    private enum TrialReader { Move, KeepBoth, Replace, VerifiedMove, FolderCreation }
+    private enum TrialReader { Move, KeepBoth, Replace, VerifiedMove, FolderCreation, ReviewLedger }
 
     private sealed partial class ManagedSetup
     {
@@ -28,6 +28,7 @@ public sealed partial class LocalCopyPilotTests
                 TrialReader.Replace => "SumaFile.PilotTrial.ReplaceTicket"u8,
                 TrialReader.VerifiedMove => "SumaFile.PilotTrial.VerifiedMoveTicket"u8,
                 TrialReader.FolderCreation => "SumaFile.PilotTrial.FolderTicket"u8,
+                TrialReader.ReviewLedger => "SumaFile.PilotTrial.ReviewLedger"u8,
                 _ => throw new ArgumentOutOfRangeException(nameof(missing)),
             };
             var offset = bytes.AsSpan().IndexOf(key);

@@ -41,8 +41,8 @@ if (-not [IO.Path]::IsPathFullyQualified($OfflinePackages) -or $OfflinePackages.
 }
 
 Set-Location -LiteralPath (Split-Path -Parent $PSScriptRoot)
+. (Join-Path $PSScriptRoot 'lib\pilot-evidence.ps1')
 if ($Delta) {
-    . (Join-Path $PSScriptRoot 'lib\pilot-evidence.ps1')
     $sourceInputs = Get-PilotInputs
 }
 $env:TEMP = $env:TMP = Join-Path $WorkRoot 'tmp'
@@ -149,20 +149,28 @@ $filter = @()
 if ($MaintenanceOnly) {
     $filter = @('--filter', 'FullyQualifiedName~ManagedTransaction|FullyQualifiedName~LocalCopyInventory|FullyQualifiedName~LocalCopyFeedTransport|FullyQualifiedName~LocalCopyRoute|FullyQualifiedName~MaintenanceRequires|FullyQualifiedName~EnginePilotPause|FullyQualifiedName~CheckedUpdateOffer')
 }
+$testProject = 'tools\SumaFile.PilotTests\SumaFile.PilotTests.csproj'
+$testDirectory = Join-Path $WorkRoot 'pilot-out\bin\SumaFile.PilotTests\debug'
+dotnet build $testProject @common -c Debug
+if ($LASTEXITCODE) { exit $LASTEXITCODE }
+$testHost = Get-PilotTestHost $stage $testDirectory
 $evidence = @()
 if ($Delta) {
     $results = Join-Path $WorkRoot ('results-' + [IO.Path]::GetFileName($stage))
     $binaries = @(Get-PilotBinaries $stage)
     $evidence = @('--results-directory', $results, '--logger', 'trx;LogFileName=pilot.trx')
 }
-dotnet test tools\SumaFile.PilotTests\SumaFile.PilotTests.csproj @common @filter @evidence --logger 'console;verbosity=normal'
+dotnet test $testProject @common -c Debug --no-build @filter @evidence --logger 'console;verbosity=normal'
 if ($LASTEXITCODE) { exit $LASTEXITCODE }
+if (((Get-PilotTestHost $stage $testDirectory) | ConvertTo-Json -Compress) -cne ($testHost | ConvertTo-Json -Compress)) {
+    throw 'The pilot test host changed during qualification.'
+}
 if ($Delta) {
     Write-PilotEvidence $stage $results $sourceInputs $binaries ([ordered]@{
         bridge=[bool]$Bridge; delta=$true; desktopSmoke=[bool]$DesktopSmoke; maintenanceOnly=[bool]$MaintenanceOnly
         bridgePackages=[bool]$BridgePackages; menuManifests=[bool]$MenuManifests
         msi=[bool]$Msi; menuLoad=[bool]$MenuLoad; soak=[bool]$Soak; soakRounds=if ($Soak) { $SoakRounds } else { 0 }
-    })
+    }) $testHost
 }
 if ($Desktop) {
     Write-Host "Desktop pilot ready in $stage"

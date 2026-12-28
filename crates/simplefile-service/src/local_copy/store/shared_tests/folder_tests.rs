@@ -314,7 +314,13 @@ fn only_enrollment_five_can_accept_and_reopen_a_managed_folder() {
             fs::write(&marker, invalid).unwrap();
             assert!(Job::claim(&profile, FIRST).is_err());
         }
+        fs::write(&marker, format!("review-v5:{suffix}")).unwrap();
+        assert!(membership::pin(&profile, Reader::Preservation)
+            .unwrap()
+            .is_some());
+        assert!(membership::pin(&profile, Reader::Folder).unwrap().is_some());
         fs::write(&marker, &enrolled).unwrap();
+        assert!(membership::pin(&profile, Reader::Preservation).is_err());
         for reader in [
             Reader::Reviewed,
             Reader::Replacement,

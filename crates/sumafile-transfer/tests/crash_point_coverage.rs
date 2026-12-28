@@ -12,7 +12,7 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-/// Helpers outside the two transfer source trees that also mutate transfer files.
+/// Helpers outside the transfer source trees that also mutate transfer files.
 const SHARED_HELPERS: [&str; 4] = [
     "../simplefile-core/src/file_ops/metadata_preserve.rs",
     "../simplefile-core/src/utils.rs",
@@ -72,6 +72,8 @@ fn transfer_sources(here: &Path) -> Vec<PathBuf> {
     let progress = here.join("../simplefile-service/src/progress");
     let root = progress.with_extension("rs");
     discover(&progress, &root, &mut files);
+    let operations = here.join("../simplefile-service/src/local_copy");
+    discover(&operations, &operations.join("mod.rs"), &mut files);
     // The benchmark includes its Windows test sink using #[path] in bench.rs.
     let benchmark_sink = progress.join("shell_progress.rs");
     files.retain(|file| file != &benchmark_sink);
@@ -125,6 +127,24 @@ const CHANGES: &[&str] = &[
 /// A crash point this many lines above a call, or on its line, covers it.
 const REACH: usize = 6;
 
+// These wrappers can change a user file or publish an ownership marker.
+// The service needs its own immediately preceding interruption point even
+// when the underlying Windows call has one in the transfer library.
+const ENGINE_CHANGES: &[&str] = &[
+    "rename_handle_exclusive(",
+    "create_directory_exclusive(",
+    "replacement::rename(",
+    "= rename(",
+    "persist(owner,",
+];
+
+fn engine_point(line: &str) -> bool {
+    let code = line.trim_start();
+    code.starts_with("boundary(")
+        || code.starts_with("super::startup_boundary(")
+        || code.starts_with("checkpoint(\"migration-")
+}
+
 /// The lines of a source file that ship, with their numbers: an item under
 /// `#[cfg(test)]` (a test module, a helper for tests) is left out, to the
 /// brace that closes it.
@@ -163,13 +183,19 @@ fn uncovered(path: &Path) -> Vec<String> {
     let text = std::fs::read_to_string(path)
         .unwrap_or_else(|error| panic!("read {}: {error}", path.display()));
     let lines = shipped(&text);
+    let engine = path.iter().any(|part| part == "local_copy");
+    let extra = if engine { ENGINE_CHANGES } else { &[] };
     let mut found = Vec::new();
     for (index, (number, line)) in lines.iter().enumerate() {
         let code = line.trim_start();
         if code.starts_with("//") {
             continue;
         }
-        let Some(call) = CHANGES.iter().find(|call| code.contains(**call)) else {
+        let Some(call) = CHANGES
+            .iter()
+            .chain(extra)
+            .find(|call| code.contains(**call))
+        else {
             continue;
         };
         // The line that defines such a function is not a call of it.
@@ -190,12 +216,52 @@ fn uncovered(path: &Path) -> Vec<String> {
                 *past_the_function = start.starts_with("fn ") || start.contains(" fn ");
                 Some(near)
             })
-            .any(|near| near.contains("crash_point(") || near.contains("// crash-point:"));
+            .any(|near| {
+                (!near.trim_start().starts_with("//") && near.contains("crash_point("))
+                    || near.trim_start().starts_with("// crash-point: ")
+                    || engine && engine_point(near)
+            });
         if !covered {
             found.push(format!("{}:{number}: {code}", path.display()));
         }
     }
     found
+}
+
+#[test]
+fn operation_helpers_need_an_actual_boundary_in_the_mutating_function() {
+    let root = std::env::temp_dir().join(format!("sumafile_engine_{}", std::process::id()));
+    let folder = root.join("local_copy").join("history");
+    fs::create_dir(&root).unwrap();
+    fs::create_dir_all(&folder).unwrap();
+    let file = folder.join("plan.rs");
+    fs::write(
+        &file,
+        r#"fn old() {
+    boundary(fixture, id, "before-a-different-operation");
+}
+fn missing() {
+    // boundary(fixture, id, "commented-out");
+    staging::rename_handle_exclusive(file, target)?;
+}
+fn copy() {
+    boundary(fixture, id, "before-history-rename");
+    staging::rename_handle_exclusive(file, target)?;
+}
+fn migrate() {
+    checkpoint("migration-indexed")?;
+    persist(owner, bytes)?;
+}
+fn publish() {
+    super::startup_boundary("catalog-before-publish");
+    fs::remove_file(fresh)?;
+}"#,
+    )
+    .unwrap();
+    let found = uncovered(&file);
+    fs::remove_dir_all(root).unwrap();
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert!(found[0].contains(":6: staging::rename_handle_exclusive("));
 }
 
 #[test]
@@ -314,7 +380,7 @@ fn every_file_that_has_crash_points_is_scanned() {
             let text = std::fs::read_to_string(&path).unwrap();
             let calls = shipped(&text).iter().any(|(_, line)| {
                 let code = line.trim_start();
-                !code.starts_with("//") && code.contains("crash_point(")
+                !code.starts_with("//") && (code.contains("crash_point(") || engine_point(code))
             });
             let path = path.canonicalize().unwrap();
             if calls && !scanned.contains(&path) && path != benchmark {

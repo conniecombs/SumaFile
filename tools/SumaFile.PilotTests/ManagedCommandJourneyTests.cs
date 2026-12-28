@@ -83,9 +83,35 @@ public sealed partial class LocalCopyPilotTests
         }
     }
 
+    [Fact]
+    public async Task ManagedTransactionJourneyLeavesLegacyCommandsUnchanged()
+    {
+        using var setup = new ManagedSetup();
+        await setup.StartAsync();
+        var f = Assert.Single(setup.Profiles);
+        var database = new SavedCommands(f).Database;
+        const string toolbar = """{"version":1,"primaryToolbar":[{"id":"rename"},{"id":"plugin:absent:show"}]}""";
+        const string bindings = """{"file.rename":"Ctrl+R"}""";
+        using (var db = new LocalDatabase(database))
+        {
+            using var update = db.Prepare("UPDATE settings SET value=? WHERE key=?");
+            update.Bind(1, toolbar).Bind(2, CommandSurfaceLayout.SettingsKey).Run();
+            update.Bind(1, bindings).Bind(2, KeyboardShortcutMap.SettingsKey).Run();
+        }
+        var before = Hash(database);
+        var state = await setup.Install.ActivateAsync(setup.Build, setup.Candidate, setup.Request(), setup.Ct);
+        Assert.True(state.Phase == PilotPhase.Stable, state.Result);
+        Assert.Equal(before, Hash(database));
+        Assert.Empty(Directory.GetFiles(f.Profile, "metadata.db-*"));
+    }
+
     [Theory]
     [InlineData("future")]
     [InlineData("shortcuts")]
+    [InlineData("toolbar")]
+    [InlineData("entry")]
+    [InlineData("submenu")]
+    [InlineData("unknown")]
     [InlineData("sidecar")]
     [InlineData("trial")]
     [InlineData("committed")]
@@ -104,12 +130,22 @@ public sealed partial class LocalCopyPilotTests
             "backup" => backup,
             _ => database,
         };
-        if (fault is "future" or "shortcuts")
+        var invalid = fault switch
+        {
+            "future" => """{"version":99}""",
+            "toolbar" => """{"version":2,"primaryToolbar":null}""",
+            "entry" => """{"version":2,"primaryToolbar":[null]}""",
+            "submenu" => """{"version":2,"contextMenus":{"file":[{"kind":"submenu","children":[null]}]}}""",
+            "unknown" => """{"version":2,"futureItems":["rename"]}""",
+            "shortcuts" => "{",
+            _ => null,
+        };
+        if (invalid is not null)
         {
             using var db = new LocalDatabase(database);
             using var update = db.Prepare("UPDATE settings SET value=? WHERE key=?");
-            update.Bind(1, fault == "future" ? "{\"version\":99}" : "{")
-                .Bind(2, fault == "future" ? CommandSurfaceLayout.SettingsKey : KeyboardShortcutMap.SettingsKey).Run();
+            update.Bind(1, invalid)
+                .Bind(2, fault == "shortcuts" ? KeyboardShortcutMap.SettingsKey : CommandSurfaceLayout.SettingsKey).Run();
         }
         if (fault == "sidecar") File.WriteAllText(unexpected, "unresolved journal");
         bool during = fault is "trial" or "committed" or "backup";

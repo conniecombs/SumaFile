@@ -78,7 +78,15 @@ internal static class TransferSupervisor
             };
             foreach (var variable in new[] { "SUMAFILE_COPY_PILOT_ID", "SUMAFILE_COPY_PILOT_CUT",
                 "SUMAFILE_COPY_PILOT_CUT_ID", "SUMAFILE_COPY_TEST_TRACE", "SUMAFILE_COPY_MIGRATE_FROM" })
+            {
+                // An isolated pilot may interrupt the first handoff once.
+                // Replacement engines always start without fault injection.
+                if (!background && prior is null && variable == "SUMAFILE_COPY_PILOT_CUT" &&
+                    start.Environment.TryGetValue(variable, out var point) &&
+                    point is "handoff-before-extend" or "handoff-before-bind" or "handoff-bound")
+                    continue;
                 start.Environment.Remove(variable);
+            }
             start.Environment["SIMPLEFILE_APP_DATA_DIR"] = launch.Profile;
             start.Environment["SIMPLEFILE_METADATA_DB"] = Path.Combine(launch.Profile, "metadata.db");
             using var registration = PilotInstallation.Enter(launch.Profile, build.Digest);

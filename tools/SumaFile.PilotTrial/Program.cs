@@ -35,12 +35,17 @@ internal static class Program
             (2, 4 or 5) => MinTicketVersion is 4 or 5 && MinTicketVersion <= MaxTicketVersion && ReceiptWatermark > 0,
             // Every job in these profiles has acceptance, receipt and ACK.
             (3, 7 or 8) or (4, 9) or (5, 10) or (6, 11) =>
-                MinTicketVersion is 4 or 5 or >= 7 && MinTicketVersion <= MaxTicketVersion &&
-                ReceiptWatermark >= 2 && ReceiptWatermark < CatalogWatermark && CatalogWatermark % 3 == 0,
+                MinTicketVersion is 4 or 5 or >= 7 && Settled,
+            // A preservation ledger requires at least one plain copy.
+            (7, 4 or 5 or >= 7 and <= 11) => MinTicketVersion is 4 or 5 && Settled,
             _ => false,
         };
 
-        internal bool Compatible => KnownTickets && CatalogVersion is >= 1 and <= 4
+        private bool Settled => MinTicketVersion <= MaxTicketVersion && ReceiptWatermark >= 2 &&
+            ReceiptWatermark < CatalogWatermark && CatalogWatermark % 3 == 0;
+
+        internal bool Compatible => KnownTickets &&
+            (Version == 7 ? CatalogVersion is >= 5 and <= 8 : CatalogVersion is >= 1 and <= 4)
             && WorkspaceVersion == 1 && CommandLayoutVersion == 2
             && CatalogWatermark >= ReceiptWatermark && ReceiptWatermark >= 0
             && StateDigest.Length == 64 && StateDigest.All(char.IsAsciiHexDigitLower)

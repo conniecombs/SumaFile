@@ -592,18 +592,26 @@ mod tests {
         let digest = &receipt.intent_digest;
         let command = "0123456789abcdef0123456789abcdef";
         let pending = stamp(&receipt, command, 1, None);
-        let body = serde_json::to_string(&crate::local_copy::LocalCopyChange {
-            sequence: 2,
-            operation_id: id.clone(),
-            state: "completed".into(),
-            receipt: Some(receipt.clone()),
-        })
-        .unwrap();
-        db.execute(
-            "INSERT INTO changes VALUES(2,?1,2,?2,?3,?4)",
-            params![id, digest, body, sha256_bytes(body.as_bytes())],
-        )
-        .unwrap();
+        for (sequence, state, outcome) in [
+            (1, "accepted", None),
+            (2, "completed", Some(receipt.clone())),
+            (3, "acknowledged", None),
+        ] {
+            let body = serde_json::to_string(&crate::local_copy::LocalCopyChange {
+                sequence,
+                operation_id: id.clone(),
+                state: state.into(),
+                receipt: outcome,
+            })
+            .unwrap();
+            db.execute(
+                "INSERT INTO changes VALUES(?1,?2,?1,?3,?4,?5)",
+                params![sequence, id, digest, body, sha256_bytes(body.as_bytes())],
+            )
+            .unwrap();
+        }
+        db.execute("UPDATE profile SET high_water=3,jobs=1", [])
+            .unwrap();
         db.execute(
             "INSERT INTO history_actions VALUES(?1,?2,1,?3,NULL,?4)",
             params![command, id, digest, pending],

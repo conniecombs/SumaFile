@@ -4,12 +4,22 @@
 [CmdletBinding()]
 # -TestCommands uses Windows UI Automation with that copy and disposable folders.
 param([string]$SevenZip = '7z.exe', [switch]$WriteHashes, [switch]$TestLauncher,
-    [switch]$TestCommands, [switch]$RequireUpdaterSignature, [string]$BackgroundResults)
+    [switch]$TestCommands, [switch]$RequireUpdaterSignature, [string]$BackgroundResults,
+    [string]$PilotResults, [string]$CandidateReport)
 
 Set-StrictMode -Version 3.0
 $ErrorActionPreference = 'Stop'
 . "$PSScriptRoot\lib\payload-ownership.ps1"
 . "$PSScriptRoot\lib\transfer-runtime.ps1"
+$candidate = $PSBoundParameters.ContainsKey('PilotResults') -or $PSBoundParameters.ContainsKey('CandidateReport')
+if ($candidate) {
+    if (!$PilotResults -or !$CandidateReport -or !$BackgroundResults -or !$RequireUpdaterSignature) {
+        throw 'Use -CandidateReport with -PilotResults, -BackgroundResults and -RequireUpdaterSignature.'
+    }
+    if (Test-Path -LiteralPath $CandidateReport) { throw 'Choose a new candidate report path.' }
+    . "$PSScriptRoot\lib\candidate-evidence.ps1"
+    $source = Get-QualificationSource
+}
 $root = (Resolve-Path -LiteralPath "$PSScriptRoot\..").Path
 $dist = "$root\dist\winui"
 $payload = "$dist\payload"
@@ -178,7 +188,11 @@ foreach ($required in Get-TransferRuntimeFiles) {
 }
 if ($PSBoundParameters.ContainsKey('BackgroundResults')) {
     . "$PSScriptRoot\lib\background-evidence.ps1"
-    Assert-BackgroundPackageResults $BackgroundResults $expected
+    if ($candidate) {
+        $runs = Read-CandidateRuns $BackgroundResults $PilotResults $source $expected
+    } else {
+        Assert-BackgroundPackageResults $BackgroundResults $expected
+    }
     Write-Host 'Verified the production process results against the packaged transfer runtime.'
 }
 $notices = Get-Content -LiteralPath "$payload\THIRD-PARTY.json" -Raw | ConvertFrom-Json
@@ -194,6 +208,7 @@ New-Item -ItemType Directory -Path $work | Out-Null
 try {
     $project = "$work\Local files & folders"
     $portable = "$project\dist\winui\payload"
+    $archiveHash = Get-PackageDigest $archive
     [IO.Compression.ZipFile]::ExtractToDirectory($archive, $portable)
     Assert-PayloadMatches 'Portable ZIP' $portable
     if ($TestLauncher -or $TestCommands) { Test-LocalLauncher $project }
@@ -225,10 +240,27 @@ try {
     if ($unpack.ExitCode) { throw "MSI extraction failed with code $($unpack.ExitCode)." }
     $msiPayload = Get-WinUIMsiPayload -Image $image -MsiPath $msi
     Assert-PayloadMatches 'MSI' $msiPayload
-    if ((Get-PackageDigest $msi) -cne $msiHash) { throw 'MSI changed during package verification.' }
-    if ((Get-PackageDigest $setup) -cne $updater.sha256) { throw 'Setup changed during package verification.' }
-    $checksums = foreach ($file in @($archive, $setup, $msi)) {
-        "$(Get-PackageDigest $file)  $([IO.Path]::GetFileName($file))"
+    $inputs = [ordered]@{ $archive=$archiveHash; $setup=$updater.sha256; $msi=$msiHash }
+    $packages = foreach ($file in $inputs.Keys) {
+        if ((Get-PackageDigest $file) -cne $inputs[$file]) {
+            throw "$([IO.Path]::GetFileName($file)) changed during package verification."
+        }
+        [ordered]@{ name=[IO.Path]::GetFileName($file); sha256=$inputs[$file]; bytes=(Get-Item -LiteralPath $file).Length }
+    }
+    if ($candidate) {
+        $finalUpdater = & node @verifyArgs
+        if ($LASTEXITCODE -or $finalUpdater -cne $verifiedUpdater) { throw 'The updater inputs changed during verification.' }
+        Assert-QualificationSource $source (Get-QualificationSource)
+        $record = [ordered]@{
+            schema=1; scope='Local candidate cross-check'; releaseQualified=$false
+            utc=[DateTime]::UtcNow.ToString('o'); testSource=$source; runs=$runs; packages=$packages; updater=$updater
+            launcher=[bool]($TestLauncher -or $TestCommands); commands=[bool]$TestCommands
+        }
+        $record | ConvertTo-Json -Depth 12 | Out-File -LiteralPath $CandidateReport -Encoding utf8 -NoClobber
+        Write-Host "Local candidate report saved in $CandidateReport"
+    }
+    $checksums = foreach ($package in $packages) {
+        "$($package.sha256)  $($package.name)"
     }
     $checksums
     if ($WriteHashes) { $checksums | Set-Content -LiteralPath "$dist\SHA256SUMS.txt" -Encoding ascii }

@@ -64,7 +64,7 @@ public sealed partial class LocalCopyPilotTests
     {
         using var setup = new ManagedSetup();
         await setup.StartAsync();
-        Assert.Equal(PilotSelection.FolderCreation, setup.Install.Read().Version);
+        Assert.Equal(PilotSelection.Latest, setup.Install.Read().Version);
         var (move, receipt) = await PublishVerifiedMoveAsync(setup, version, minTicket);
         var undone = version % 2 == 1;
         var original = undone ? move.Source : move.Retained;

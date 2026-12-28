@@ -11,6 +11,7 @@ public sealed partial class BackgroundTransferWindow : Window
     private readonly DispatcherTimer _timer = new() { Interval = TimeSpan.FromSeconds(1) };
     private readonly UiActionRunner _actions;
     private Task _poll = Task.CompletedTask;
+    private Task _refresh = Task.CompletedTask;
     private BackgroundMonitor? _monitor;
     private PilotDesktopState? _state;
     private MainWindow? _explorer;
@@ -25,11 +26,12 @@ public sealed partial class BackgroundTransferWindow : Window
         _actions = new((_, message) => Notice.Text = _warning = message);
         SecondaryWindowChrome.Apply(this, Title, 900, 720);
         SecondaryWindowChrome.ApplyMinimum(this, 620, 580);
+        AppWindow.Closing += ConfirmMonitorClose;
         FromFolder.Text = TakeFolder("SUMAFILE_BACKGROUND_INPUT");
         ToFolder.Text = TakeFolder("SUMAFILE_BACKGROUND_OUTPUT");
         _timer.Tick += (_, _) =>
         {
-            if (!_busy) _poll = _actions.RunAsync("Check transfers", () => UpdateAsync(manual: false));
+            if (!_busy && !_confirmingClose) _poll = _actions.RunAsync("Check transfers", () => UpdateAsync(manual: false));
         };
         Body.Loaded += (_, _) =>
         {
@@ -50,7 +52,7 @@ public sealed partial class BackgroundTransferWindow : Window
     {
         // A background poll should never swallow an explicit click.
         await _poll;
-        if (!_closed && !_busy) await action();
+        if (!_closed && !_busy && !_confirmingClose) await action();
     });
 
     private static string TakeFolder(string key)
@@ -70,9 +72,16 @@ public sealed partial class BackgroundTransferWindow : Window
 
     // Only one refresh or explicit command may use the monitor at a time.
     // A failed command is never replayed by Refresh or by a timer tick.
-    private async Task UpdateAsync(bool manual = true, Func<PilotDesktopController, CancellationToken, Task>? action = null)
+    private Task UpdateAsync(bool manual = true, Func<PilotDesktopController, CancellationToken, Task>? action = null)
     {
-        if (_closed || _busy) return;
+        if (_closed || _busy) return Task.CompletedTask;
+        // Clicks wait only for a timer poll. Closing must also wait for the
+        // current command to finish refreshing the state it just changed.
+        return _refresh = RefreshMonitorAsync(manual, action);
+    }
+
+    private async Task RefreshMonitorAsync(bool manual, Func<PilotDesktopController, CancellationToken, Task>? action)
+    {
         _busy = true;
         if (manual)
         {
@@ -90,7 +99,8 @@ public sealed partial class BackgroundTransferWindow : Window
                 if (_closed) return;
                 _monitor = new(_safeMode);
             }
-            var next = await Task.Run(() => _monitor.UpdateAsync(manual, action, ct), ct);
+            var selected = Selected?.Id;
+            var next = await Task.Run(() => _monitor.UpdateAsync(manual, action, ct, selected), ct);
             _hasReminder = await Task.Run(() => BackgroundConflict.Pending, ct);
             if (_closed) return;
             Render(next);
@@ -135,8 +145,16 @@ public sealed partial class BackgroundTransferWindow : Window
         }
         Empty.Visibility = next.Copies.Length == 0 ? Visibility.Visible : Visibility.Collapsed;
         if (next.LostReply) _warning = "The reply was lost. Check the job’s status before trying again.";
-        Notice.Text = _warning ?? next.CapacityBlock ?? (next.Frozen ? "New transfers are paused." :
-            next.Copies.Any(c => c.Active) ? "Transfers are running." : "Connected. Ready for transfers.");
+        Notice.Text = _warning ?? StatusMessage(next);
+    }
+
+    private static string StatusMessage(PilotDesktopState state)
+    {
+        if (state.Frozen) return "New transfers are paused.";
+        if (state.Copies.Any(c => c.AwaitingReceipt))
+            return state.SafeMode ? "Enable transfer controls to check the pending receipt." :
+                "Select a transfer waiting for a receipt to check its outcome.";
+        return state.CapacityBlock ?? (state.Copies.Any(c => c.Active) ? "Transfers are running." : "Connected. Ready for transfers.");
     }
 
     private void SetControls(bool ready)
@@ -168,7 +186,9 @@ public sealed partial class BackgroundTransferWindow : Window
         History.Content = copy?.RedoEligible == true ? "Redo" : "Undo";
         Review.Visibility = copy?.RequiresReview == true ? Visibility.Visible : Visibility.Collapsed;
         Review.IsEnabled = writable && copy is { Active: false, RequiresReview: true };
-        Progress.Visibility = copy?.Active == true ? Visibility.Visible : Visibility.Collapsed;
+        CheckReceipt.Visibility = copy?.AwaitingReceipt == true ? Visibility.Visible : Visibility.Collapsed;
+        CheckReceipt.IsEnabled = writable && copy?.AwaitingReceipt == true;
+        Progress.Visibility = copy is { Active: true, AwaitingReceipt: false } ? Visibility.Visible : Visibility.Collapsed;
         Progress.IsIndeterminate = copy is { Active: true, Progress: null };
         Detail.Text = copy is null ? "" : $"{copy.Status}   ·   {copy.Name}";
         if (copy?.Progress is { } sample)

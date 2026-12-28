@@ -15,6 +15,7 @@ mod commit_tests;
 mod folder_tests;
 mod keep_both_tests;
 mod move_tests;
+mod pressure_tests;
 mod retention_tests;
 mod review_tests;
 mod skip_tests;
@@ -591,8 +592,11 @@ fn freeze_survives_restart_and_only_a_current_command_can_reopen_admission() {
 #[test]
 fn migration_restarts_at_each_cut_and_preserves_ack_review_and_stage() {
     for cut in [
+        "migration-before-fence",
         "migration-fenced",
+        "migration-created",
         "migration-before-commit",
+        "migration-committed",
         "migration-indexed",
         "migration-before-truncate",
         "migration-bound",
@@ -611,11 +615,11 @@ fn migration_restarts_at_each_cut_and_preserves_ack_review_and_stage() {
                 "injected migration failure"
             );
             let marker = fs::read(&owner).unwrap();
-            assert_ne!(marker, FIRST.as_bytes());
+            assert_eq!(marker == FIRST.as_bytes(), cut == "migration-before-fence");
             assert_eq!(marker == b"shared-v1", cut == "migration-bound");
-            if cut == "migration-fenced" {
+            if matches!(cut, "migration-before-fence" | "migration-fenced") {
                 assert!(!index.exists());
-            } else if cut == "migration-before-commit" {
+            } else if matches!(cut, "migration-created" | "migration-before-commit") {
                 // Even the schema creation is part of the rolled back transaction.
                 assert_eq!(fs::metadata(index).unwrap().len(), 0);
             }

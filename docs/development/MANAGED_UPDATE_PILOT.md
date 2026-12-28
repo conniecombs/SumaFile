@@ -39,7 +39,8 @@ epoch or unverified build prevents admission.
 An Undo in the
 [desktop copy pilot](ENGINE_PILOT.md#what-undo-retains) creates a version 2
 history ledger and may retain a file for Redo. [Receipt compaction](ENGINE_PILOT.md#copy-limits)
-creates a version 3 or 4 catalog. The trial measures catalog versions 1–4
+creates a version 3 or 4 catalog. Preserving a reviewed interruption
+adds four to that version. The trial measures catalog versions 1–8
 and the minimum and maximum ticket versions in each profile. Version 4
 is a flat copy, 5 binds nested selections, 7 moves one file and 8 copies
 to a reviewed alternate name. An unresolved version 6 skip cannot drain.
@@ -57,21 +58,43 @@ Explorer launch invalidates prior consent.
 Keep the catalog with its original stage. Do not downgrade the catalog,
 discard retained files or rerun the trial on a partial profile.
 
-Enrollment checks the signed trial assembly for move, Keep both, replacement
-and verified move readers, plus the folder creation reader. The membership
+Enrollment checks the signed trial assembly for each supported reader. The membership
 marker binds the installation and profile directory identities. Version 1
 selections keep copies and skips. Version 2 adds move and Keep both.
 Version 3 adds replacement. Version 4 adds verified moves. Version 5 adds
-folder creation. Enrollment
-records the highest consecutive set of readers the initial build supports.
+folder creation. Version 6 adds the preservation ledger. Enrollment records
+the highest consecutive set of readers the initial build supports.
 Each generation change, including rollback,
 requires the readers promised by that selection, even in an empty profile.
 The probe reads a version 2 shadow for the original copy layouts, version 3
 for moves or Keep both, version 4 for replacements, version 5 for verified
-moves and version 6 for folder creation. A mixed profile uses the highest
+moves, version 6 for folder creation and version 7 for a preserved
+interruption. A mixed profile uses the highest
 required version. Layout 6 is a pending conflict decision. Layout 12
 belongs to the production background profile and binds a second volume
 for folder creation. Neither layout is eligible for this trial.
+
+An interrupted copy blocks maintenance until someone acknowledges its
+receipt and explicitly chooses to keep the files. The engine checks the
+enrolled reader before recording that decision. During the trial, each
+preserved operation must be a version 4 or 5 plain copy with a matching
+destination reservation, terminal interruption, command ID and checksum.
+The trial leaves both files alone. It never retries, publishes or removes
+them. The decision survives compaction and rollback, including when an
+older successful copy has been undone.
+
+If the engine recorded a stage before losing the final commit, the trial
+requires its file ID at the exact destination. It checks the original
+source revision, the expected parent folders, ordinary files and equal
+content hashes within the shared snapshot budget. The original staging
+name must be untruncated and vacant, with no state file. A shared transfer
+journal in the same destination folder also defers this check. The ticket
+does not identify the original pass, so the trial cannot rule out a claim
+in a folder journal. Leave the journal in place for recovery. The trial seals
+both revisions and the digest again at each fence. The receipt remains
+interrupted and grants no Undo. Leftover staging data, changed files,
+an interrupted move, an unfinished history action or a missing decision
+defer activation. Changing sealed evidence after commit can require rescue.
 
 For [folder creation](ENGINE_EXPLORER.md#create-a-matching-folder) the
 trial checks the accepted proposal, terminal receipt and both parent
@@ -182,10 +205,19 @@ selection lock. The desktop never kills an owner to get the lock.
 
 The [checkpoint reader](../../src-winui/SimpleFile.Core/PilotSettingsCheckpoint.cs)
 opens the original settings database read-only after checking for sidecars.
-It verifies shortcut bindings and supported command layout versions. The
-workspace backup is included in the measured state. A newer layout,
-unexpected journal or changed checkpoint defers the trial. Restricted
-transfer workers keep adaptive copy tuning out of desktop metadata.
+It verifies shortcut bindings and the stored command layout before the
+desktop can normalize it. A newer layout, damaged toolbar or unexpected
+journal defers the trial. Restricted transfer workers keep adaptive copy
+tuning out of desktop metadata.
+
+The [workspace reader](../../src-winui/SimpleFile.Core/PilotWorkspaceCheckpoint.cs)
+checks both protected files through the same handles used to hash them.
+A new profile can have neither file. If a save was torn, the other file
+must restore a complete layout. An oversized file or a protected document
+with an unknown format blocks the trial even when the other file opens.
+Maintenance never rotates or repairs these files. If the bytes change
+after the profile is sealed, recovery keeps the changed data and blocks
+launch until it can prove a safe selection.
 
 ### Stage a signed feed offer
 
@@ -511,7 +543,7 @@ and recomputes the combined-load summaries when `-Soak` is selected.
 | Journey | What the local fixtures exercise | Additional release evidence |
 | --- | --- | --- |
 | [J1](../../tools/SumaFile.PilotTests/ManagedSettingsDesktopTests.cs) | Lose the staged Settings process during signed preparation, complete an independent copy, reject stale conflict consent, reopen and approve. Verify one receipt and Undo. | Repeat through an installed UI with a release feed. |
-| [J2](../../tools/SumaFile.PilotTests/ManagedJourneyTests.cs) | Defer unfinished work, preserve unread receipts, workspace and Undo across failed trial, then refuse rollback after a simulated catalog upgrade. Check command settings and backup compatibility without writing through a live WAL. | Exercise supported migrations with real older readers and new writes. |
+| [J2](../../tools/SumaFile.PilotTests/ManagedJourneyTests.cs) | Defer unfinished work, preserve unread receipts, [workspace copies](../../tools/SumaFile.PilotTests/ManagedWorkspaceJourneyTests.cs) and Undo across failed trial. Refuse rollback after a simulated catalog upgrade. Check command settings without writing through a live WAL. [Reissue the baseline](../../tools/SumaFile.PilotTests/ManagedReturnJourneyTests.cs) at a higher signed sequence after new writes. Keep the latest settings and Redo history, reject incompatible readers and stale releases. | Repeat with actual versions of the application and supported migrations. |
 | [J3](../../tools/SumaFile.PilotTests/ManagedSharedJourneyTests.cs) | Model an unconfirmed publication locally, lose the worker and block a rival service, overlapping write and maintenance. | Use two installed owners, an authorized remote provider and actual removal. |
 | [J4](../../tools/SumaFile.PilotTests/ManagedDesktopJourneyTests.cs) | Recover pinned tabs and a paused transfer beyond recent history, refuse commands during maintenance and safe mode, and reject a stale Undo. Check [remaps and plugin pins](../../tools/SumaFile.PilotTests/ManagedCommandJourneyTests.cs) with a simulated plugin. | Check live remote context, real plugins and all installed UI entry points. |
 | [J5](../../tools/SumaFile.PilotTests/ManagedDeltaJourneyTests.cs) | Damage a required or optional file, require independent predecessor repair, exit the worker at six durable activation phases and recover through Settings. | Repeat with release generations and isolated power interruption. |

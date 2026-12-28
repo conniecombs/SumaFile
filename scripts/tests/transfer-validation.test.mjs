@@ -9,7 +9,7 @@ import { assess, growth, workloads, corpus, metrics } from '../transfer-validati
 import { execFileSync } from 'node:child_process';
 import { dimensions, pairwise } from '../transfer-validation/policy.mjs';
 import { modules, settings, matrix, parse, planComparison } from '../transfer-validation/options.mjs';
-import { checkIpcResults, checkSettingsPages, checkUi } from '../transfer-validation/platform.mjs';
+import { checkIpcResults, checkSettingsPages, checkUi, ipcTestFilter } from '../transfer-validation/platform.mjs';
 import {
   filesystem, filesystemCases, physicalMediaResults, rustResults, virtualDiskResults,
 } from '../transfer-validation/filesystem.mjs';
@@ -30,6 +30,9 @@ test('IPC evidence requires the two distinct service refusal results and no skip
   assert.throws(() => checkIpcResults(report.replaceAll('="6"', '="7"')), /incomplete/);
   assert.throws(() => checkIpcResults(report.replace(copy, frame('copy_with_progress move_with_progress'))), /ambiguous/);
   assert.throws(() => checkIpcResults(report.replace('total="6"', 'total="7"')), /incomplete/);
+  const staged = 'SimpleFile.Tests.BackgroundEngineTests.SavedTransfersRejectNewStreamsAndHardLinksBeforeArchiving';
+  assert.throws(() => checkIpcResults(report.replaceAll('="6"', '="7"') + row(staged)), /staged production/);
+  assert.match(ipcTestFilter, /^\(FullyQualifiedName~Transfer\|.*\)&FullyQualifiedName!~SimpleFile\.Tests\.BackgroundEngineTests\.$/);
 });
 
 function fixture(t) {

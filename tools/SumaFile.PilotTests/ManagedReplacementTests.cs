@@ -51,7 +51,7 @@ public sealed partial class LocalCopyPilotTests
     {
         using var setup = new ManagedSetup();
         await setup.StartAsync();
-        Assert.Equal(PilotSelection.FolderCreation, setup.Install.Read().Version);
+        Assert.Equal(PilotSelection.Latest, setup.Install.Read().Version);
         var f = Assert.Single(setup.Profiles);
         var ct = setup.Ct;
         var (pair, id, receipt) = await PublishReplacementAsync(setup, version, minTicket);

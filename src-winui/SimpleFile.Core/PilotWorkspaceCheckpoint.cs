@@ -10,6 +10,9 @@ namespace SimpleFile.Core;
 internal sealed record PilotWorkspaceCheckpoint(WorkspaceLayout? Layout, Guid[] OperationIds, bool FromBackup)
 {
     internal const string FileName = "pilot-workspace.bin";
+    internal const string BackupFileName = FileName + ".bak";
+    internal const int PilotVersion = 1;
+    private const int BackgroundVersion = 2;
     private const int MaxBytes = 32 * 1024;
     private const int MaxTabs = 32;
     private const int MaxOperations = 64;
@@ -28,7 +31,7 @@ internal sealed record PilotWorkspaceCheckpoint(WorkspaceLayout? Layout, Guid[] 
         using var pin = FileRevision.HoldFolder(profile, FileRevision.Read(profile));
         if (layout.Version != 2 || operationIds.Count > MaxOperations) throw Invalid();
         var root = Path.GetDirectoryName(profile)!;
-        var document = new Document(BackgroundTransfers.IsWorkspace(root) ? 2 : 1, layout.ActivePane, Capture(root, layout.Primary),
+        var document = new Document(VersionFor(root), layout.ActivePane, Capture(root, layout.Primary),
             layout.DualPaneEnabled ? Capture(root, layout.Secondary) : null, [.. operationIds]);
         _ = Restore(root, document, false);
         var identity = PilotEndpoint.Identity(profile);
@@ -68,20 +71,44 @@ internal sealed record PilotWorkspaceCheckpoint(WorkspaceLayout? Layout, Guid[] 
 
     private static byte[] Entropy(string identity) => Encoding.UTF8.GetBytes("SumaFile.workspace.v1\0" + identity);
 
+    private static int VersionFor(string root) => BackgroundTransfers.IsWorkspace(root) ? BackgroundVersion : PilotVersion;
+
     private static PilotWorkspaceCheckpoint? Read(string root, string path, byte[] key, bool backup, out byte[] data)
     {
         data = [];
         try
         {
             using var file = FileRevision.OpenForViewing(path);
-            if (file.Length is <= 0 or > MaxBytes) return null;
-            data = new byte[(int)file.Length];
-            file.ReadExactly(data);
-            var json = ProtectedData.Unprotect(data, key, DataProtectionScope.CurrentUser);
-            return Restore(root, JsonSerializer.Deserialize<Document>(json, Format) ?? throw Invalid(), backup);
+            return Decode(file, root, key, backup, out data);
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException or InvalidDataException
             or CryptographicException or JsonException) { return null; }
+    }
+
+    // Use the same handle for validation and the maintenance digest. A torn
+    // record can fall back to the other copy. An authenticated but unsupported
+    // document must block the trial even when an older copy is readable.
+    internal static bool CanReadForTrial(string profile, FileStream file, bool backup)
+    {
+        var root = Path.GetDirectoryName(profile)!;
+        if (VersionFor(root) != PilotVersion) throw Invalid();
+        try
+        {
+            return Decode(file, root, Entropy(PilotEndpoint.Identity(profile)), backup, out _) is not null;
+        }
+        catch (CryptographicException) { return false; }
+        catch (JsonException) { throw Invalid(); }
+        finally { file.Position = 0; }
+    }
+
+    private static PilotWorkspaceCheckpoint? Decode(FileStream file, string root, byte[] key, bool backup, out byte[] data)
+    {
+        if (file.Length > MaxBytes) throw Invalid();
+        data = new byte[(int)file.Length];
+        if (data.Length == 0) return null;
+        file.ReadExactly(data);
+        var json = ProtectedData.Unprotect(data, key, DataProtectionScope.CurrentUser);
+        return Restore(root, JsonSerializer.Deserialize<Document>(json, Format) ?? throw Invalid(), backup);
     }
 
     // The fixture stores only symbolic locations. The background Explorer
@@ -126,7 +153,7 @@ internal sealed record PilotWorkspaceCheckpoint(WorkspaceLayout? Layout, Guid[] 
     private static PilotWorkspaceCheckpoint Restore(string root, Document document, bool backup)
     {
         var background = BackgroundTransfers.IsWorkspace(root);
-        if (document.Version != (background ? 2 : 1) || document.Active is not (PaneId.Primary or PaneId.Secondary)
+        if (document.Version != VersionFor(root) || document.Active is not (PaneId.Primary or PaneId.Secondary)
             || document.Active == PaneId.Secondary && document.Secondary is null
             || document.Operations is not { Length: <= MaxOperations } ids
             || ids.Contains(Guid.Empty) || ids.Distinct().Count() != ids.Length) throw Invalid();

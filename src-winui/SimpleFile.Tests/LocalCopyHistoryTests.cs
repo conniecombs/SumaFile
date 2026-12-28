@@ -351,9 +351,11 @@ public sealed partial class LocalCopyPilotTests
 
     [LocalCopyServiceTheory]
     [InlineData("undo", "after-history-intent")]
+    [InlineData("undo", "before-history-rename")]
     [InlineData("undo", "after-history-rename")]
     [InlineData("undo", "after-history-commit")]
     [InlineData("redo", "after-history-intent")]
+    [InlineData("redo", "before-history-rename")]
     [InlineData("redo", "after-history-rename")]
     [InlineData("redo", "after-history-commit")]
     public async Task CopyHistoryRecoversOnlyCommittedCommandsAndNeverRepeatsARename(string action, string cut)
@@ -389,7 +391,7 @@ public sealed partial class LocalCopyPilotTests
             Assert.Equal(IpcErrorKind.Transport, error.Kind);
         }, ct, shared: true));
 
-        var moved = cut != "after-history-intent";
+        var moved = cut is "after-history-rename" or "after-history-commit";
         var from = redo ? kept : output;
         var to = redo ? output : kept;
         var survivor = moved ? to : from;

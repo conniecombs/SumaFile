@@ -99,6 +99,7 @@ fn check_queue(folder: &Path, id: &str, fenced: bool) -> Result<(), String> {
 }
 
 fn persist(owner: &mut File, bytes: &[u8]) -> Result<(), String> {
+    // crash-point: The migration checkpoints fence each call to persist.
     owner
         .write_all(bytes)
         .and_then(|_| owner.sync_all())
@@ -147,6 +148,7 @@ pub(super) fn migrate(
         return Err("Mismatched migration binding".into());
     }
     if first {
+        checkpoint("migration-before-fence")?;
         persist(owner, &fence.as_bytes()[id.len()..])?;
         checkpoint("migration-fenced")?;
     }
@@ -154,11 +156,13 @@ pub(super) fn migrate(
     let path = folder.join(INDEX);
     if initializing && !exists(&path)? {
         File::create_new(&path).map_err(|e| e.to_string())?;
+        checkpoint("migration-created")?;
     }
     let _index = pin(&path)?;
     job.index_for_migration(&path, &input, initializing, &checkpoint)?;
     if !published {
         if initializing {
+            checkpoint("migration-committed")?;
             persist(owner, b"+")?;
         }
         checkpoint("migration-indexed")?;

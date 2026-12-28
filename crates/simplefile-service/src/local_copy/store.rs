@@ -39,6 +39,7 @@ fn lease(path: &Path, timeout: Duration, create: bool) -> Result<File, String> {
     // Leave the empty file in place. Ownership comes from the open handle,
     // never from whether the previous holder had time to remove the file.
     let mut options = OpenOptions::new();
+    // crash-point: An empty lease file grants no rights after its handle closes.
     options
         .read(true)
         .write(true)

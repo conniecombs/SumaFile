@@ -132,11 +132,13 @@ internal sealed partial class PilotInstallation
                 switch (change.State)
                 {
                     case "accepted" when previous is null: break;
+                    case "needsReview" when previous == "accepted" && selectionVersion >= PilotSelection.PreservedReviews &&
+                        change.Receipt is { Reason: "interrupted", UndoEligible: false }:
                     case "completed" or "failed" when previous == "accepted":
                         receipt = change.Sequence;
                         receipts.Add(change.OperationId, change.Receipt!);
                         break;
-                    case "acknowledged" when previous is "completed" or "failed": break;
+                    case "acknowledged" when previous is "completed" or "failed" or "needsReview": break;
                     default: throw new InvalidDataException("Unresolved or inconsistent operation.");
                 }
                 operations[change.OperationId] = change.State;
@@ -145,6 +147,9 @@ internal sealed partial class PilotInstallation
             page = await scan.ReadAsync(page.NextSequence, ct);
         }
         var accepted = Fingerprint(operations.Keys.Order(StringComparer.Ordinal).ToArray());
+        if (receipts.Values.Any(r => r.Status == "needsReview") &&
+            (await client.GetLocalCopyReviewsAsync(owner.Epoch, ct)).Length != 0)
+            throw new InvalidDataException("An interrupted transfer still needs a decision.");
         if (capturedActive is not null && !capturedActive.ToHashSet(StringComparer.Ordinal)
             .SetEquals(operations.Where(entry => entry.Value == "accepted").Select(entry => entry.Key)))
             throw new InvalidDataException("Active operations disagree with the frozen history.");

@@ -204,8 +204,10 @@ public sealed partial class LocalCopyPilotTests
         move.Check(undone: history);
     }
 
-    [Fact]
-    public async Task ManagedTransactionMoveDefersAfterSupervisedLossWithoutRetryingAcceptance()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ManagedTransactionMoveDefersAfterSupervisedLossWithoutRetryingAcceptance(bool preserve)
     {
         using var setup = new ManagedSetup();
         await setup.EnrollAsync();
@@ -234,6 +236,13 @@ public sealed partial class LocalCopyPilotTests
             var snapshot = await LocalCopyPilot.ReadSnapshotAsync(restored.Client, f.Profile, move.Id, ct);
             Assert.Equal("needsReview", snapshot.Receipt?.Status);
             Assert.Equal("interrupted", snapshot.Receipt?.Reason);
+            if (preserve)
+            {
+                var receipt = await LocalCopyPilot.GetReceiptAsync(restored.Client, f.Profile, move.Id, ct);
+                Assert.True(await restored.Client.PreserveLocalCopyReviewAsync(restored.Epoch, receipt.OperationId,
+                    HistoryCommand(), receipt.ReceiptId, receipt.IntentDigest, 0, ct));
+                Assert.Empty(await restored.Client.GetLocalCopyReviewsAsync(restored.Epoch, ct));
+            }
         }
         var result = await setup.Install.ActivateAsync(setup.Build, setup.Candidate, setup.Request(), ct);
         Assert.True(result.Phase == PilotPhase.Deferred, result.Result);
@@ -270,7 +279,7 @@ public sealed partial class LocalCopyPilotTests
     {
         using var setup = new ManagedSetup { MissingReader = (2, TrialReader.Move) };
         await setup.StartAsync();
-        Assert.Equal(PilotSelection.FolderCreation, setup.Install.Read().Version);
+        Assert.Equal(PilotSelection.Latest, setup.Install.Read().Version);
         var f = Assert.Single(setup.Profiles);
         var move = new EnrolledMove(f);
         var ct = setup.Ct;

@@ -297,6 +297,7 @@ internal sealed partial class PilotInventory : IDisposable
                 "SumaFile.PilotTrial.ReplaceTicket" => "9",
                 "SumaFile.PilotTrial.VerifiedMoveTicket" => "10",
                 "SumaFile.PilotTrial.FolderTicket" => "11",
+                "SumaFile.PilotTrial.ReviewLedger" => "5-8",
                 _ => null,
             };
             if (expected is null) continue;
@@ -306,7 +307,8 @@ internal sealed partial class PilotInventory : IDisposable
         if (!readers.Contains("7") || !readers.Contains("8")) return 1;
         if (!readers.Contains("9")) return PilotSelection.ReviewedTransfers;
         if (!readers.Contains("10")) return PilotSelection.Replacements;
-        return readers.Contains("11") ? PilotSelection.FolderCreation : PilotSelection.VerifiedMoves;
+        if (!readers.Contains("11")) return PilotSelection.VerifiedMoves;
+        return readers.Contains("5-8") ? PilotSelection.PreservedReviews : PilotSelection.FolderCreation;
     }
 
     internal void RequireReaders(int selectionVersion)

@@ -27,9 +27,17 @@ pilot cut points, worker hold or test root option.
    cancel and Undo availability depend on the actual receipt and phase.
    Each file is accepted independently. Only accepted work survives a
    closed submitting window. A pending UI selection can be lost.
-4. Closing the monitor leaves the engine running. A plain launch reattaches.
-   To return to ordinary commands, close transfer Explorer windows, review
-   interruptions and choose **Stop background mode**. Close remaining
+4. Closing the monitor leaves the engine running. **Close monitor** leaves
+   each transfer in its current state. **Keep open** dismisses the
+   prompt. For one controllable job, **Pause and close** waits for the
+   engine to confirm its pause. If the job changes or the pause cannot be
+   confirmed, the monitor stays open. **Request cancellation** also keeps
+   the monitor open. A late cancellation can leave a verified partial for
+   review. Check both locations before marking it reviewed. With several
+   jobs, keep the monitor open to manage each one separately.
+5. A plain launch reattaches. To return to ordinary commands, close
+   transfer Explorer windows, review interruptions and choose
+   **Stop background mode**. Close remaining
    participants. An interrupted stop can leave admission frozen. A
    paused transfer can still be resumed or cancelled while admission
    is frozen. Starting a new job or changing history is disabled. After
@@ -92,8 +100,14 @@ pilot cut points, worker hold or test root option.
   the original database. If interrupted, check **Saved transfers…** again.
   Stop background mode before using the ordinary queue. An accepted
   operation can only be recovered through the receipt ledger.
-- After a lost reply use **Refresh**. Read the receipt and inspect both
-  locations. Acknowledging a receipt records presentation. **Review…**
+- After a lost reply use **Refresh**. If the worker is no longer reporting
+  progress and there is still no final record, the row says **Waiting for
+  a receipt**. Resolve any storage problem, then choose **Check receipt…**.
+  The engine returns the saved result or, if the original worker has released
+  the ticket without one, records an interruption. A live worker keeps its
+  exclusive claim. Polling alone cannot settle the transfer.
+- Read the receipt and inspect both locations. Acknowledging a receipt
+  records presentation. **Review…**
   records a separate decision to preserve existing files and release an
   unresolved reservation. It never deletes files, recreates a missing file,
   retries the operation or changes a failure into success. An interrupted
@@ -138,6 +152,12 @@ and watermark. The controller checks the live snapshot and history for
 each newly visible operation. Changing pages grants no permission to
 repeat a transfer. The engine still checks both versions and file identities
 before applying Undo or Redo. Reconnecting starts with the latest page.
+
+Automatic polls check active jobs, changes in review status, the selected
+row and one more history row in rotation. A new arrival can reuse the
+other acknowledged rows. An external file edit can leave a button visible
+until the row is checked again. The action rechecks the file before sending
+a command. Choose **Refresh** to check the entire visible page immediately.
 
 Explorer can restart just the listing service twice in five minutes.
 While it reconnects the two folders, use **Transfers** to inspect
@@ -205,7 +225,10 @@ inside the catalog transaction. Older engines must refuse these formats.
 Snapshot, settlement and acknowledgement also require the original ticket,
 all prior catalog events and the destination reservation to agree. A
 review keeps its reservation through acknowledgement. A completed or failed
-transfer must have released it. An unknown outcome blocks admission.
+transfer must have released it. Admission also checks that each job has
+an unbroken sequence of acceptance, outcome and acknowledgement up to
+its latest event. A missing acceptance, an orphan acknowledgement or an
+unknown outcome blocks admission even when aggregate counts balance.
 
 ## Local qualification
 
@@ -227,9 +250,10 @@ state. Keep **results/background-evidence.json** with **background.trx**
 and any transfer measurements. The report binds each option to completed
 checks in the corresponding test, records the result counts and lists
 SHA-256 hashes for the runtime, tests and reports. The runtime and test
-files must match before and after the run. Without **-InstallationGate**
-the installation probe is the one expected skip. Missing or repeated
-tests, unexpected skips or a requested branch without evidence fail the run.
+files must match before and after the run. Omitting **-InstallationGate**
+skips the installation probe. Omitting **-DesktopSmoke** skips the active
+close and live desktop interruption tests. Missing or repeated tests, unexpected skips or
+a requested branch without evidence fail the run.
 This report alone cannot qualify a release.
 
 For a packaged candidate, include **-DesktopSmoke -InstallationGate
@@ -243,6 +267,48 @@ files together. The report checks local consistency and cannot establish
 who ran the tests. A second-drive result is optional and must match the
 options recorded at test time.
 
+The NTFS test copies a sparse file with extended attributes and a source
+access rule that differs from the destination's inherited permissions.
+After publication, Undo and Redo it verifies the bytes, sparse allocation,
+attributes, owner and access rules. It restarts the engine between actions
+and checks that the original receipt remains the only one for that copy.
+
+The Explorer test copies and moves files whose Unicode names use all
+255 UTF-16 code units of an NTFS component. It checks the exact name,
+contents, receipt and history in paths longer than 260 characters.
+The history test adds a hard link or a named stream to the published
+file or the file retained for Redo. It checks that a stale monitor
+control and a direct engine command both refuse to move the changed
+file and that the original history version remains intact.
+
+The receipt test holds a SQLite read transaction across publication to
+prevent the writer from committing the final result. It checks the published
+bytes before releasing the reader and exercises recovery on the same engine.
+With **-DesktopSmoke** it uses the monitor's confirmation dialog. Separate
+Rust tests use SQLite page limits to force a full ticket or catalog. They
+check rollback and replay across both databases. These tests do not emulate
+physical power loss or exhaustion of the volume holding the copied file.
+
+The live desktop test starts a 512 MiB saved copy through the monitor.
+It terminates only the submitting test window while the job is active.
+The observer samples the original engine's Windows I/O counters before
+interruption and after desktop exit. It requires at least 4 MiB of new
+writes during the absence, with no pause or resume command. After
+reconnection it checks the engine epoch, job ID, both file hashes, one
+acknowledged receipt, a single history entry and the enabled Undo button.
+
+The active close test starts two copies of a 1 GiB input through the
+desktop. One continues after the monitor closes. The other must already
+be paused when the monitor exits and requires an explicit resume. Both
+copies must match the source and leave a single receipt each.
+
+The cancellation test requests a pause after staging begins. It verifies
+that a stale control cannot cancel the job. With **-DesktopSmoke** it also
+closes and reopens the monitor with the job paused, then requests a
+cancellation in the reopened window. The source and verified partial
+must survive unchanged, the destination must remain vacant and the
+single review receipt must have no Undo action.
+
 The desktop option invokes controls on the exact staged process and
 interrupts test processes inside its cleanup job. Leave the resulting
 stage in place for diagnosis. The test covers adoption, replay, engine loss,
@@ -250,8 +316,11 @@ UI and browsing-service loss, damaged checkpoints, interrupted copy and move
 handoff, offline queue returns, stale login recovery and shutdown. It also
 checks the supervisor restart limit, simultaneous engine loss, clean stops
 and operation controls during a freeze. The service-only interruption
-keeps a separate collision open, resumes a paused copy, compares hashes
-and verifies that both panes reconnect on the original engine and UI.
+keeps a separate collision open and stops the listing service during
+an unpaused 512 MiB copy. The original engine must write at least another
+4 MiB after that process exits. The test compares hashes and verifies
+that both panes reconnect on the original engine and UI. A separate
+paused job covers loss of both the desktop and the listing service.
 **-InstallationGate** needs
 NSIS and compiles a handle-only probe with no installer or registry actions.
 It exercises exclusion in both directions and voluntary shutdown with a live

@@ -158,21 +158,28 @@ fn check_reservations(
     // Check preserved rows in the same transaction as admission, including
     // the attached catalog used by the per-ticket acceptance transaction.
     review::validate(db, schema)?;
+    // The unique (operation, phase) index must describe a prefix of
+    // acceptance, outcome, ACK. Scan that index in order and read the
+    // outcome bodies sequentially instead of seeking once per old GUID.
+    //
+    // Every reservation must belong to an accepted, unfinished or reviewed
+    // operation. That makes the reservations and released outcomes disjoint
+    // subsets of the accepted IDs. Their counts must cover the entire set.
     let consistent: bool = db
         .query_one(
             &format!(
                 "SELECT NOT EXISTS(
-            SELECT 1 FROM {schema}.changes a
-            LEFT JOIN {schema}.changes t ON a.operation=t.operation AND t.phase=2
-            LEFT JOIN {schema}.pending p ON a.operation=p.operation
-            WHERE a.phase=1 AND (CASE WHEN t.seq IS NULL THEN 1
-                ELSE CASE json_extract(t.body,'$.state')
-                    WHEN 'needsReview' THEN 1
-                    WHEN 'completed' THEN 0
-                    WHEN 'failed' THEN 0
-                    ELSE -1 END END) <> (p.operation IS NOT NULL)) AND NOT EXISTS(
-            SELECT 1 FROM {schema}.pending p WHERE NOT EXISTS(
-                SELECT 1 FROM {schema}.changes a WHERE a.operation=p.operation AND a.phase=1))"
+                    SELECT operation FROM {schema}.changes GROUP BY operation
+                    HAVING count(*)<>max(phase) OR count(*) FILTER (WHERE phase NOT IN (1,2,3))<>0
+                ) AND NOT EXISTS(
+                    SELECT 1 FROM {schema}.pending p
+                    LEFT JOIN {schema}.changes a ON a.operation=p.operation AND a.phase=1
+                    LEFT JOIN {schema}.changes t ON t.operation=p.operation AND t.phase=2
+                    WHERE a.seq IS NULL OR (t.seq IS NOT NULL AND json_extract(t.body,'$.state') IS NOT 'needsReview')
+                ) AND (SELECT count(*) FROM {schema}.changes WHERE phase=1) =
+                    (SELECT count(*) FROM {schema}.pending) +
+                    (SELECT count(*) FROM {schema}.changes
+                     WHERE phase=2 AND json_extract(body,'$.state') IN ('completed','failed'))"
             ),
             [],
             |r| r.get(0),

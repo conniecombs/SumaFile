@@ -1,5 +1,7 @@
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
+using Microsoft.UI.Xaml.Automation.Peers;
+using Microsoft.UI.Xaml.Automation.Provider;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Input;
 
@@ -11,7 +13,7 @@ internal static class MenuLayoutProbe
 {
     internal sealed record Layout(int Width, double TextScale, bool Compact, bool Caption, double Gap);
 
-    internal static async Task<Layout[]> RunAsync(ClassicMenuView view)
+    internal static async Task<Layout[]> RunAsync(ClassicMenuView view, Button viewOptions)
     {
         var host = (Border)view.Parent;
         var headings = view.Children.OfType<StackPanel>().Single();
@@ -58,6 +60,7 @@ internal static class MenuLayoutProbe
                     throw new InvalidOperationException($"Commands overlap at {target} and {scale}x, gap {gap}.");
                 results.Add(new(target, scale, collapsed, labeled, gap));
             }
+            await CheckViewOptionsAsync(buttons.Single(button => (string)button.Content == "View"), viewOptions);
             await CheckResizeAsync(buttons[0], 520, compact);
             await CheckResizeAsync(compact, 1280, buttons[0]);
             var transfer = buttons.Single(button => (string)button.Content == "Transfer");
@@ -107,9 +110,57 @@ internal static class MenuLayoutProbe
             if (menu.IsOpen || ownerVisible)
                 throw new InvalidOperationException($"A hidden {owner.Content} heading retained its menu at {target}.");
             await Task.Delay(100);
+            CheckClosed(menu);
             if (!ReferenceEquals(FocusManager.GetFocusedElement(view.XamlRoot), replacement))
                 throw new InvalidOperationException($"Closing {owner.Content} did not focus {replacement.Content} at {target}.");
         }
+    }
+
+    // Use the native peer on an attached item. A click must still reach the
+    // original view flyout when WinUI closes and releases the menu tree.
+    private static async Task CheckViewOptionsAsync(Button owner, Button options)
+    {
+        var menu = (MenuFlyout)owner.Flyout;
+        if (options.Flyout.IsOpen) throw new InvalidOperationException("View options already open.");
+        var opened = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var closed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var shown = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        void MenuOpened(object? sender, object args) => opened.TrySetResult();
+        void MenuClosed(object? sender, object args) => closed.TrySetResult();
+        void OptionsShown(object? sender, object args) => shown.TrySetResult();
+        menu.Opened += MenuOpened;
+        menu.Closed += MenuClosed;
+        options.Flyout.Opened += OptionsShown;
+        try
+        {
+            menu.ShowAt(owner);
+            await opened.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            var item = menu.Items.OfType<MenuFlyoutItem>()
+                .Single(item => AutomationProperties.GetAutomationId(item) == "Classic.Action.view-options");
+            var peer = new MenuFlyoutItemAutomationPeer(item);
+            if (!menu.IsOpen || !peer.IsEnabled() || peer.GetPattern(PatternInterface.Invoke) is not IInvokeProvider invoke)
+                throw new InvalidOperationException("View options is inaccessible.");
+            invoke.Invoke();
+            await Task.WhenAll(closed.Task, shown.Task).WaitAsync(TimeSpan.FromSeconds(5));
+            if (!options.Flyout.IsOpen || menu.IsOpen)
+                throw new InvalidOperationException("View options did not replace the open menu.");
+            CheckClosed(menu);
+            if (item.Tag is not null) throw new InvalidOperationException("Retired menu peer retained its target.");
+        }
+        finally
+        {
+            menu.Opened -= MenuOpened;
+            menu.Closed -= MenuClosed;
+            options.Flyout.Opened -= OptionsShown;
+            options.Flyout.Hide();
+            menu.Hide();
+        }
+    }
+
+    internal static void CheckClosed(MenuFlyout menu)
+    {
+        if (menu.IsOpen || menu.Items.Count != 0)
+            throw new InvalidOperationException("Closed menu retained its command snapshot.");
     }
 
     private static double Room(Button button) => button.ActualWidth - button.Padding.Left - button.Padding.Right

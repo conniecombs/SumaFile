@@ -15,6 +15,7 @@ pub(super) enum Reader {
     Replacement = 3,
     VerifiedMove = 4,
     Folder = 5,
+    Preservation = 6,
 }
 
 pub(super) fn pin(profile: &Path, required: Reader) -> Result<Option<File>, String> {
@@ -77,6 +78,7 @@ pub(super) fn pin(profile: &Path, required: Reader) -> Result<Option<File>, Stri
         "replace-v9" => Reader::Replacement,
         "verified-v10" => Reader::VerifiedMove,
         "folder-v11" => Reader::Folder,
+        "review-v5" => Reader::Preservation,
         _ => return Err("Unknown managed transfer membership".into()),
     };
     if enrolled < required

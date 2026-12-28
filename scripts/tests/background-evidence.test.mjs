@@ -14,7 +14,7 @@ const completeRun = String.raw`
     $modes = @{ desktopSmoke=$true; installationGate=$true; transferLoad=$true; secondDrive=$true }
     $names = @(Get-BackgroundScenarioNames)
     $seen = @(Get-BackgroundObservations $modes)
-    if ($names.Count -ne 25 -or $seen.Count -ne 10) { throw 'Incorrect coverage matrix' }
+    if ($names.Count -ne 33 -or $seen.Count -ne 15) { throw 'Incorrect coverage matrix' }
     $rows = foreach ($name in $names) {
         $lines = foreach ($item in $seen) {
             $owner, $tag = $item.Split('/')
@@ -27,10 +27,39 @@ const completeRun = String.raw`
     $ok = Read-BackgroundResults ([xml]$report) $modes
 `;
 
+test('headless runs can skip only the desktop and installation probes', { skip: missing }, () => {
+  const run = pwsh(['-Command', `
+${completeRun}
+    $modes = @{ desktopSmoke=$false; installationGate=$false; transferLoad=$false; secondDrive=$false }
+    $trx = [xml]$report
+    $counts = $trx.TestRun.ResultSummary.Counters
+    $counts.passed = $counts.executed = [string]($names.Count - 3)
+    $counts.notExecuted = '3'
+    $cases = $trx.TestRun.Results.UnitTestResult
+    foreach ($row in $cases) {
+        $row.RemoveChild($row.Output) | Out-Null
+        if ($row.testName.Split('.')[-1] -cin @(
+            'InstallationExcludesMaintenanceAndWaitsForVoluntaryExit',
+            'UnpausedCopyKeepsWritingAfterTheSubmittingDesktopDies',
+            'DesktopCloseLeavesWorkRunningOrWaitsForTheConfirmedPause'
+        )) {
+            $row.outcome = 'NotExecuted'
+        }
+    }
+    $headless = Read-BackgroundResults $trx $modes
+    if ($headless.skipped -ne 3 -or $headless.observations.Count) { throw 'Wrong optional coverage' }
+    ($cases | Where-Object testName -like '*.UnpausedCopy*').outcome = 'Passed'
+    ($cases | Where-Object testName -like '*.WriterPopulations*').outcome = 'NotExecuted'
+    try { $null = Read-BackgroundResults $trx $modes } catch { exit 0 }
+    throw 'Accepted a different skipped case with matching totals'
+  `]);
+  assert.equal(run.status, 0, run.stderr);
+});
+
 test('background evidence binds optional checks to distinct passing tests', { skip: missing }, () => {
   const run = pwsh(['-Command', `
 ${completeRun}
-    if ($ok.passed -ne $names.Count -or $ok.skipped -ne 0 -or $ok.observations.Count -ne 10) { throw 'Incomplete result' }
+    if ($ok.passed -ne $names.Count -or $ok.skipped -ne 0 -or $ok.observations.Count -ne $seen.Count) { throw 'Incomplete result' }
     foreach ($bad in @(
         $report.Replace($rows[0], '')
         $report.Replace($rows[0], $rows[1])
@@ -40,6 +69,10 @@ ${completeRun}
         $report.Replace('failed="0"', 'failed="1"')
         $report.Replace('Completed', 'Aborted')
         $report.Replace('desktop adoption', 'desktop saved move')
+        $report.Replace('SumaFile checked desktop live copy', '')
+        $report.Replace('SumaFile checked desktop live browser', '')
+        $report.Replace('SumaFile checked desktop close choices', '')
+        $report.Replace('SumaFile checked desktop active close', '')
         $report.Replace('SumaFile checked two volumes', '')
         $report.Replace('writer held', 'writer released')
         $report.Replace('transfer load', 'transfer load&#10;SumaFile checked transfer load')
@@ -88,6 +121,8 @@ test('package verification replays measurements and rejects stale or partial evi
   writeFileSync(join(dir, 'transfer-summary.json'), JSON.stringify(summarizeTransferLoad(samples)));
   const run = pwsh(['-Command', `${completeRun}
     . ./scripts/lib/transfer-runtime.ps1
+    . ./scripts/lib/candidate-evidence.ps1
+    function Read-CandidatePilot { @{tests=@{passed=1}} }
     $dir = $env:TEST_ROOT
     $trx = Join-Path $dir 'background.trx'
     $proof = Join-Path $dir 'background-evidence.json'
@@ -105,11 +140,12 @@ test('package verification replays measurements and rejects stale or partial evi
     }
     $hashes = @{}
     foreach ($name in 'background.trx','transfer-load.json','transfer-summary.json') {
-        $hashes[$name] = Get-BackgroundHash (Join-Path $dir $name)
+        $hashes[$name] = Get-QualificationHash (Join-Path $dir $name)
     }
+    $source = [pscustomobject]@{ head='a'*40; files=10; sha256='c'*64 }
     $record = @{
         schema=1; releaseQualified=$false; scope='Local production process tests'
-        modes=$modes; tests=$ok; binaries=$binaries; reports=$hashes
+        modes=$modes; tests=$ok; binaries=$binaries; reports=$hashes; source=$source
     }
     function Assert-Report([string]$expected) {
         [IO.File]::WriteAllText($proof, ($record | ConvertTo-Json -Depth 8))
@@ -122,6 +158,16 @@ test('package verification replays measurements and rejects stale or partial evi
         if ($expected) { throw "Expected rejection for $expected" }
     }
     Assert-Report
+    $runs = Read-CandidateRuns $dir $dir $source $payload
+    if ($runs.production.sha256 -cne (Get-QualificationHash $proof)) { throw 'Missing background proof' }
+    $source.files++
+    try {
+        $null = Read-CandidateRuns $dir $dir $source $payload
+        throw 'Accepted mixed source trees'
+    } catch {
+        if ($_.Exception.Message -notlike 'The test sources differ*') { throw }
+    }
+    $source.files--
     $payload.'resources.pri' = 'd' * 64
     Assert-Report 'The transfer tests ran against a different'
     $payload.'resources.pri' = 'c' * 64
@@ -137,14 +183,14 @@ test('package verification replays measurements and rejects stale or partial evi
     $hashes.'background.trx' = @()
     Assert-Report 'Changed transfer evidence'
     [IO.File]::WriteAllText($trx, $report.Replace('desktop adoption', 'desktop saved move'))
-    $hashes.'background.trx' = Get-BackgroundHash $trx
+    $hashes.'background.trx' = Get-QualificationHash $trx
     Assert-Report 'The completed production transfer checks'
     [IO.File]::WriteAllText($trx, $report)
-    $hashes.'background.trx' = Get-BackgroundHash $trx
+    $hashes.'background.trx' = Get-QualificationHash $trx
     $summaryPath = Join-Path $dir 'transfer-summary.json'
     [IO.File]::WriteAllText($summaryPath, '{}')
     Assert-Report 'Changed transfer evidence'
-    $hashes.'transfer-summary.json' = Get-BackgroundHash $summaryPath
+    $hashes.'transfer-summary.json' = Get-QualificationHash $summaryPath
     Assert-Report 'The saved transfer measurements disagree'
   `], { env: { ...process.env, TEST_ROOT: dir } });
   assert.equal(run.status, 0, run.stderr);

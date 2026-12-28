@@ -60,16 +60,19 @@ pub(crate) fn configure(
         // First extend the old binding with the generation. No existing
         // adapter recognizes that length. Write the role only after sync.
         if previous.len() < binding.len() {
+            super::startup_boundary("handoff-before-extend");
             owner
                 .write_all(&binding.as_bytes()[previous.len()..])
                 .and_then(|_| owner.sync_all())
                 .map_err(|e| e.to_string())?;
         }
+        super::startup_boundary("handoff-before-bind");
         owner.rewind().map_err(|e| e.to_string())?;
         owner
             .write_all(b"engine-v1")
             .and_then(|_| owner.sync_all())
             .map_err(|e| e.to_string())?;
+        super::startup_boundary("handoff-bound");
     }
     // The previous writer is gone. Reconcile abandoned acceptances under
     // their original lease before admitting a client. Never re-run a submit.

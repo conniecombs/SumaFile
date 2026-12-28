@@ -58,14 +58,15 @@ public sealed partial class LocalCopyPilotTests
     }
 
     [Theory]
-    [InlineData(false, false)]
-    [InlineData(true, false)]
-    [InlineData(true, true)]
-    public async Task ManagedTransactionFolderPreservesIdentitiesAcrossHandoff(bool children, bool rollback)
+    [InlineData(false, false, false)]
+    [InlineData(true, false, false)]
+    [InlineData(true, true, false)]
+    [InlineData(true, true, true)]
+    public async Task ManagedTransactionFolderPreservesIdentitiesAcrossHandoff(bool children, bool rollback, bool olderReader)
     {
-        using var setup = new ManagedSetup();
+        using var setup = new ManagedSetup { MissingReader = olderReader ? (1, TrialReader.ReviewLedger) : null };
         await setup.StartAsync();
-        Assert.Equal(5, setup.Install.Read().Version);
+        Assert.Equal(olderReader ? PilotSelection.FolderCreation : PilotSelection.Latest, setup.Install.Read().Version);
         var f = Assert.Single(setup.Profiles);
         var folder = await CreateManagedFolderAsync(setup, children);
         var ct = setup.Ct;

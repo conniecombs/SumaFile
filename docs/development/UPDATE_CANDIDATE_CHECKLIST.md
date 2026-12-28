@@ -53,6 +53,45 @@ before retiring scratch copies. Record which predecessor, feature set and
 file-size policy each result covers. Keep the signed-release row open when
 using a local key or reconstructed source packages.
 
+### Cross-check the local runs
+
+Build and test from one unchanged Git checkout. Keep generated reports
+outside it. Use the production process suite on the packaged payload with
+all three options above. Run the expanded managed pilot with its own
+fixture binaries. Keep each results directory intact. From PowerShell 7
+with the expected updater public key configured, choose a new report path
+and run the following command.
+
+~~~powershell
+./scripts/verify-winui-packages.ps1 -RequireUpdaterSignature -BackgroundResults $backgroundResults -PilotResults $pilotResults -CandidateReport $reportPath
+~~~
+
+The verifier compares the Git revision, number of source files and digest
+of their relative paths and actual bytes before accepting the two runs.
+It includes nonignored untracked files and local edits. Even a line ending
+change can require a rerun. Earlier results without these fingerprints
+remain useful separately. The pilot runner records the test assembly hash
+and compares its Core and IPC libraries with the pilot launcher's copies
+before and after the run. A mismatch requires rebuilding both. The
+packaged Release desktop has a separate runtime inventory.
+With **-MenuManifests**, the three plugin manifests and bundled approval
+list must match the packaged payload byte for byte. With **-BridgePackages**,
+the verifier rebuilds each historical catalog from its recorded inventory
+and the two saved plugin lists, then checks all 96 component choices.
+You can remove the extracted predecessor trees after saving the evidence.
+Keep the original verified installers for any new run.
+The verifier checks the required test cases and
+recomputes the saved measurements from the original reports. It checks
+the production runtime against the payload and records the three package
+hashes, updater identity, enabled modes and skips. Add **-TestCommands**
+to include portable startup and command checks in that invocation.
+
+This record identifies local test inputs. It cannot authenticate the
+reports, prove how a binary was built, verify ignored dependencies or
+replace plugin archive, signed release and installed lifecycle checks.
+Keep the build log and both report directories with it. A rehearsal
+remains a rehearsal even when every check passes.
+
 ## Disposable Windows installations
 
 - **Setup** — Follow the [bridge matrix](MANAGED_BRIDGE_PREFLIGHT.md).

@@ -5,6 +5,10 @@ They share the account-wide writer lock even with different test folders.
 The IPC module builds a private service with `local-copy-pilot` under the
 temporary fixture directory. It requires both legacy frame refusals to pass
 and rejects skipped tests. The ordinary service stays separate.
+The host filter excludes the [production process suite](BACKGROUND_TRANSFERS.md#local-qualification)
+by class. That suite needs a staged desktop and supervisor, including
+when a method name happens to contain “Transfer”. Require its own report
+alongside the IPC results for a candidate.
 
 [Workflow](../../.github/workflows/transfer-validation.yml) · [Runner](../../scripts/transfer-validation/run.mjs) · [Windows benchmark kit](TRANSFER_BENCHMARKS.md)
 

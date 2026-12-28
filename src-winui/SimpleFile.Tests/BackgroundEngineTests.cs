@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using SimpleFile.Core;
+using SimpleFile.Core.Storage;
 using SimpleFile.Ipc;
 using Xunit;
 using Xunit.Abstractions;
@@ -43,12 +44,14 @@ public sealed partial class BackgroundEngineTests(ITestOutputHelper testOutput)
 
     private sealed class StagedFactAttribute : FactAttribute
     {
-        public StagedFactAttribute(bool installationGate = false)
+        public StagedFactAttribute(bool installationGate = false, bool desktop = false)
         {
             if (Environment.GetEnvironmentVariable("SUMAFILE_BACKGROUND_TEST_ROOT") is null)
                 Skip = "Run scripts/test-background-transfers.ps1 in a fresh local staging directory.";
             else if (installationGate && Environment.GetEnvironmentVariable("SUMAFILE_BACKGROUND_GATE_PROBE") != "1")
                 Skip = "Use -InstallationGate for the Windows installation probe.";
+            else if (desktop && Environment.GetEnvironmentVariable("SUMAFILE_BACKGROUND_DESKTOP_SMOKE") != "1")
+                Skip = "Use -DesktopSmoke to exercise the submitting desktop.";
         }
     }
 
@@ -190,6 +193,43 @@ public sealed partial class BackgroundEngineTests(ITestOutputHelper testOutput)
         Assert.Equal(revision, FileRevision.Read(source));
         Assert.False(File.Exists(target));
         Assert.True(await BackgroundRuntime.StopAsync(ct));
+        CheckReviewLedger(profile, receipt, command);
+    }
+
+    // Exercise the read-only update reader against the real engine's
+    // interruption. A pause may land before or after staging starts.
+    private static void CheckReviewLedger(string profile, LocalCopyReceipt receipt, string command)
+    {
+        var queue = Path.Combine(profile, "transfer-queue");
+        using var catalog = new LocalDatabase(Path.Combine(queue, "copy-index.db"), readOnly: true);
+        var version = checked((int)catalog.Scalar("PRAGMA user_version"));
+        Assert.InRange(version, 5, 8);
+        var id = receipt.OperationId;
+        var receipts = new Dictionary<string, LocalCopyReceipt> { [id] = receipt };
+        Assert.Throws<InvalidDataException>(() =>
+            PilotPreservedCopy.Read(catalog, version, PilotSelection.FolderCreation, receipts));
+        var review = Assert.Single(PilotPreservedCopy.Read(catalog, version, PilotSelection.Latest, receipts));
+        Assert.Equal(id, review.Key);
+        Assert.Equal(command, review.Value.Command);
+        Assert.Equal(receipt.Destination, review.Value.Destination);
+        using var ticket = new LocalDatabase(Path.Combine(queue, id + ".queue"), readOnly: true);
+        var layout = ticket.Scalar("PRAGMA user_version");
+        Assert.Throws<InvalidDataException>(() =>
+            review.Value.CheckTicket(ticket, layout, profile + ".other", id, receipt));
+        var publication = review.Value.CheckTicket(ticket, layout, profile, id, receipt);
+        if (ticket.Scalar("SELECT count(*) FROM copy_stage") == 0)
+        {
+            Assert.Null(publication);
+            return;
+        }
+
+        // This worker was killed before publishing. A recorded stage alone
+        // must never qualify as an interrupted publication in an update.
+        Assert.NotNull(publication);
+        long remaining = long.MaxValue;
+        var error = Record.Exception(() =>
+            publication.Seal(profile, Guid.ParseExact(id, "N"), ref remaining, CancellationToken.None));
+        Assert.True(error is InvalidDataException or IOException, error?.ToString());
     }
 
     private static async Task TestExplorerAsync(string root, string profile, string input, string output,

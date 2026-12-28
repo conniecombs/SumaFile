@@ -259,7 +259,9 @@ public sealed partial class LocalCopyPilotTests
 
     [LocalCopyServiceTheory]
     [InlineData("before-replace-park")]
+    [InlineData("after-exchange-park-rename")]
     [InlineData("after-replace-park")]
+    [InlineData("before-exchange-publish")]
     [InlineData("after-replace-rename")]
     [InlineData("after-receipt")]
     public async Task LocalReplaceNeverRepeatsAnInterruptedSwap(string cut)
@@ -275,15 +277,18 @@ public sealed partial class LocalCopyPilotTests
             cut == "after-replace-rename" || committed ? f.Target : f.Ready);
         if (!File.Exists(f.Target)) File.WriteAllText(f.Target, "new occupant");
         var before = f.Snapshot();
-        await f.RunAsync(async (client, epoch, ct) =>
+        for (int restart = 0; restart < 2; restart++)
         {
-            var receipt = await LocalCopyPilot.GetReceiptAsync(client, f.Profile, f.Id, ct);
-            Assert.Equal(committed ? "completed" : "needsReview", receipt.Status);
-            Assert.Equal(committed ? "published" : "interrupted", receipt.Reason);
-            Assert.Equal(committed, receipt.UndoEligible);
-            Assert.Equal(receipt, await f.Submit(client, epoch, ct));
-        });
-        Assert.Equal(before, f.Snapshot());
+            await f.RunAsync(async (client, epoch, ct) =>
+            {
+                var receipt = await LocalCopyPilot.GetReceiptAsync(client, f.Profile, f.Id, ct);
+                Assert.Equal(committed ? "completed" : "needsReview", receipt.Status);
+                Assert.Equal(committed ? "published" : "interrupted", receipt.Reason);
+                Assert.Equal(committed, receipt.UndoEligible);
+                Assert.Equal(receipt, await f.Submit(client, epoch, ct));
+            });
+            Assert.Equal(before, f.Snapshot());
+        }
         f.Files.CheckHistory(1, committed ? 1 : 0);
     }
 
@@ -337,12 +342,27 @@ public sealed partial class LocalCopyPilotTests
         });
     }
 
+    // A verified move and a replacement use the same two renames. The
+    // expected original and copy positions do not depend on journal replay.
+    public static TheoryData<bool, string, bool, bool> InterruptedExchangeStates => new()
+    {
+        // Redo, interruption, original visible, new copy parked
+        { false, "before-history-park", false, false },
+        { false, "after-exchange-park-rename", false, true },
+        { false, "after-history-park", false, true },
+        { false, "before-exchange-publish", false, true },
+        { false, "after-history-rename", true, true },
+        { true, "before-history-park", true, true },
+        { true, "after-exchange-park-rename", false, true },
+        { true, "after-history-park", false, true },
+        { true, "before-exchange-publish", false, true },
+        { true, "after-history-rename", false, false },
+    };
+
     [LocalCopyServiceTheory]
-    [InlineData(false, "after-history-park")]
-    [InlineData(false, "after-history-rename")]
-    [InlineData(true, "after-history-park")]
-    [InlineData(true, "after-history-rename")]
-    public async Task LocalReplaceInterruptedHistoryProtectsEachFileAndBlocksReexecution(bool redo, string cut)
+    [MemberData(nameof(InterruptedExchangeStates))]
+    public async Task LocalReplaceInterruptedHistoryProtectsEachFileAndBlocksReexecution(
+        bool redo, string cut, bool originalVisible, bool copyParked)
     {
         using var f = new ReplaceFixture();
         LocalCopyReceipt? saved = null;
@@ -360,16 +380,18 @@ public sealed partial class LocalCopyPilotTests
             var lost = await Assert.ThrowsAsync<IpcException>(() => Execute(client, epoch, ct));
             Assert.Equal(IpcErrorKind.Transport, lost.Kind);
         }, cut: cut);
-        var parked = cut == "after-history-park";
-        f.CheckFiles(parked || redo ? f.Original : f.Target, parked || !redo ? f.Undo : f.Target, receipt.Revision);
-        if (parked) File.WriteAllText(f.Target, "new occupant");
+        f.CheckFiles(originalVisible ? f.Target : f.Original, copyParked ? f.Undo : f.Target, receipt.Revision);
+        if (!originalVisible && copyParked) File.WriteAllText(f.Target, "new occupant");
         var before = f.Snapshot();
-        await f.RunAsync(async (client, epoch, ct) =>
+        for (int restart = 0; restart < 2; restart++)
         {
-            Assert.Equal("needsReview", (await client.GetLocalCopyHistoryAsync(epoch, f.Operation, ct)).State);
-            await RejectReplaceCommandAsync(() => Execute(client, epoch, ct));
-            Assert.Equal(receipt, await f.Submit(client, epoch, ct));
-        });
-        Assert.Equal(before, f.Snapshot());
+            await f.RunAsync(async (client, epoch, ct) =>
+            {
+                Assert.Equal("needsReview", (await client.GetLocalCopyHistoryAsync(epoch, f.Operation, ct)).State);
+                await RejectReplaceCommandAsync(() => Execute(client, epoch, ct));
+                Assert.Equal(receipt, await f.Submit(client, epoch, ct));
+            });
+            Assert.Equal(before, f.Snapshot());
+        }
     }
 }

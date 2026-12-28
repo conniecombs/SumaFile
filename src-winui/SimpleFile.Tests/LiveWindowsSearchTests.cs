@@ -84,19 +84,35 @@ public sealed class LiveWindowsSearchTests(LiveWindowsSearchTests.IndexedFolder 
             var options = new SearchOptions { MaxResults = 6 };
             try
             {
-                while (true)
+                await WaitForCatalogAsync(async ct =>
                 {
-                    var hits = await WindowsSearchService.SearchFileNamesAsync(_token, options, deadline.Token)
-                        .WaitAsync(deadline.Token);
-                    if (hits.Any(hit => PathRules.PathsEqual(hit.Path, TextFile)) &&
+                    var hits = await WindowsSearchService.SearchFileNamesAsync(_token, options, ct);
+                    return hits.Any(hit => PathRules.PathsEqual(hit.Path, TextFile)) &&
                         hits.Any(hit => PathRules.PathsEqual(hit.Path, OtherFile)) &&
-                        hits.Any(hit => PathRules.PathsEqual(hit.Path, OutsideFile))) break;
-                    await Task.Delay(500, deadline.Token);
-                }
+                        hits.Any(hit => PathRules.PathsEqual(hit.Path, OutsideFile));
+                }, deadline.Token);
             }
             catch (OperationCanceledException) when (deadline.IsCancellationRequested)
             {
                 Assert.Fail("Windows Search did not return all three fixture files within 60 seconds.");
+            }
+        }
+
+        // The initial crawl can time out while the provider is warming up.
+        // Retry only this readiness probe within its original deadline. The
+        // four queries under test must each succeed on their first attempt.
+        internal static async Task WaitForCatalogAsync(Func<CancellationToken, Task<bool>> probe, CancellationToken ct)
+        {
+            const int queryTimedOut = unchecked((int)0x80041607); // QUERY_E_TIMEDOUT
+            while (true)
+            {
+                ct.ThrowIfCancellationRequested();
+                try
+                {
+                    if (await probe(ct).WaitAsync(ct)) return;
+                }
+                catch (IndexSearchUnavailableException ex) when (ex.InnerException?.HResult == queryTimedOut) { }
+                await Task.Delay(500, ct);
             }
         }
 

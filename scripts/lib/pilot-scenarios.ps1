@@ -15,9 +15,14 @@ function Get-PilotScenarioRequirements($Modes) {
             ManagedTransactionJourneySignedPreparationSurvivesLostCopyAndConflictClient = 1
             ManagedTransactionJourneyProtectsUnfinishedWorkUndoAndWorkspaceAcrossFailedTrial = 1
             ManagedTransactionJourneyRestoresPinnedPanesAndFencesDesktopCommands = 1
-            ManagedTransactionJourneyFencesSettingsAndWorkspaceBackup = 6
+            ManagedTransactionJourneyRequiresAReadableWorkspaceBeforeTrial = 7
+            ManagedTransactionJourneyProtectsReadableWorkspaceCopies = 3
+            ManagedTransactionJourneyReturnsToOldCodeWithNewData = 2
+            ManagedTransactionJourneyFencesSettingsAndWorkspaceBackup = 10
+            ManagedTransactionJourneyLeavesLegacyCommandsUnchanged = 1
             ManagedTransactionJourneyKeepsPausedCopyBeyondRecentHistory = 1
             ManagedTransactionFolderRequiresTheCandidateReaderBeforeTrial = 1
+            ManagedTransactionFolderPreservesIdentitiesAcrossHandoff = 4
             ManagedTransactionFolderLegacyV4KeepsVerifiedMovesWithoutEnablingCreation = 1
             ManagedTransactionFolderRejectsUnsettledOrProductionOnlyLayouts = 2
             ManagedTransactionJourneyUncertainPublicationBlocksRivalWriterAndMaintenance = 1
@@ -85,8 +90,28 @@ function Get-PilotScenarioRequirements($Modes) {
             ManagedTransactionRetentionCollectsOnlyVerifiedPriorSelection = 1
             ManagedTransactionRetentionRefusesDriftAndUnsettledOwners = 5
         }
+        Preservation = @{
+            ManagedTransactionCarriesAnAcknowledgedStagedInterruptionWithoutGrantingUndo = 2
+            ManagedTransactionStagedInterruptionRefusesChangedEvidence = 9
+            ManagedTransactionMoveDefersAfterSupervisedLossWithoutRetryingAcceptance = 2
+            ManagedTransactionPreservationDefersWithUnclassifiedStage = 1
+            ManagedTransactionPreservationKeepsCompactedResultsAfterRollback = 2
+            ManagedTransactionPreservedCopyKeepsBothFilesAndTheReviewThroughTrial = 2
+            ManagedTransactionPreservationRespectsTheEnrolledReaderBeforeWriting = 1
+            ManagedTransactionPreservationRequiresCandidateAndRollbackReaders = 1
+            ManagedTransactionPreservationRejectsChangedEvidenceAfterCommit = 4
+        }
     }
     if (!$Modes.maintenanceOnly) {
+        $required.CrashRecovery = @{
+            CatalogInitializationRestartsWithoutLosingTheProposal = 4
+            EngineHandoffRecoversAFrozenQueueAfterTheFirstOwnerExits = 3
+            MigrationPreservesOperationReceiptAndUndoAcrossRestarts = 14
+            CopyHistoryRecoversOnlyCommittedCommandsAndNeverRepeatsARename = 8
+            LocalReplaceNeverRepeatsAnInterruptedSwap = 6
+            LocalReplaceInterruptedHistoryProtectsEachFileAndBlocksReexecution = 10
+            LocalVerifiedMoveInterruptedHistoryNeverReplaysEitherRename = 10
+        }
         $required.Replay = @{
             SharedRefreshProjectsOnlyTheReceiptsAtItsOriginalWatermark = 2
             SharedReplaySurvivesLostAckReplyWithoutDuplicatingHistory = 2

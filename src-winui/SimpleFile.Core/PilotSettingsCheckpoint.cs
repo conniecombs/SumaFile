@@ -1,4 +1,5 @@
 using System.Text.Json;
+using System.Text.Json.Serialization;
 using SimpleFile.Core.Storage;
 
 namespace SimpleFile.Core;
@@ -10,6 +11,7 @@ internal static class PilotSettingsCheckpoint
     private static readonly JsonSerializerOptions LayoutFormat = new()
     {
         PropertyNameCaseInsensitive = true, AllowDuplicateProperties = false, MaxDepth = 16,
+        RespectNullableAnnotations = true, UnmappedMemberHandling = JsonUnmappedMemberHandling.Disallow,
     };
 
     internal static void Verify(string path, CancellationToken ct)
@@ -26,12 +28,23 @@ internal static class PilotSettingsCheckpoint
             var layout = JsonSerializer.Deserialize<CommandSurfaceLayout>(json, LayoutFormat);
             if (layout is null || layout.Version is < 1 or > CommandSurfaceLayout.CurrentVersion)
                 throw new InvalidDataException("The saved command layout requires a compatible reader.");
+            // The desktop tolerates invalid entries by replacing them with
+            // defaults. Trial readiness must not rely on that fallback. The
+            // serializer enforces property nullability, but not list items.
+            if (layout.PrimaryToolbar.Any(item => item is null)
+                || layout.OfferedPrimaryItems.Any(id => id is null)
+                || layout.OfferedMenuItems.Any(id => id is null)
+                || layout.ContextMenus.Values.Any(entries => entries is null || Damaged(entries)))
+                throw new InvalidDataException("The saved command layout contains missing entries.");
         }
         catch (JsonException e)
         {
             throw new InvalidDataException("The saved command layout is damaged.", e);
         }
     }
+
+    private static bool Damaged(List<ContextMenuLayoutEntry> entries) =>
+        entries.Any(entry => entry is null || entry.Children is { } children && Damaged(children));
 
     private static string? Value(LocalDatabase db, string key)
     {

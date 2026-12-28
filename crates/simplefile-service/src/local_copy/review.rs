@@ -210,7 +210,11 @@ pub(crate) fn preserve(request: ReviewCommand) -> Result<bool, String> {
     }
     // A pending history action also exists while its original worker is
     // still live. Taking the same ticket lease must precede every read.
-    let (_fixture, _lease) = super::claim(id)?;
+    let (fixture, _lease) = super::claim(id)?;
+    // A managed rollback reader must be able to reopen the catalog
+    // before the first preservation command changes its format.
+    let _reader =
+        super::membership::pin(&fixture.profile, super::membership::Reader::Preservation)?;
     let snapshot = super::snapshot(super::Lookup {
         operation_id: id.clone(),
     })?;

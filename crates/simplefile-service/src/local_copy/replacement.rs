@@ -138,12 +138,15 @@ impl Exchange<'_> {
         job.record_swap(version, "prepared", &pair)?;
         if version == 0 {
             boundary(fixture, id, "before-replace-park");
+        } else {
+            boundary(fixture, id, "before-history-park");
         }
         if undo {
             pair.replacement = rename(self.replacement, &pair.replacement, self.park)?;
         } else {
             pair.original = rename(self.original, &pair.original, self.park)?;
         }
+        boundary(fixture, id, "after-exchange-park-rename");
         job.record_swap(version, "parked", &pair)?;
         if version == 0 {
             boundary(fixture, id, "after-replace-park");
@@ -157,6 +160,7 @@ impl Exchange<'_> {
             job.revalidate_selection()?;
         }
         self.verify_pair(&pair)?;
+        boundary(fixture, id, "before-exchange-publish");
         if undo {
             pair.original = rename(self.original, &pair.original, self.destination)?;
         } else {
@@ -178,6 +182,7 @@ impl Exchange<'_> {
 }
 
 pub(super) fn rename(file: &File, before: &str, target: &Path) -> Result<String, String> {
+    // crash-point: Exchange and verified retirement callers set a boundary for each rename.
     staging::rename_handle_exclusive(file, target)
         .map_err(|e| format!("Replacement rename needs review: {e}"))?;
     let after = staging::published_revision(file).ok_or("Missing post-rename revision")?;

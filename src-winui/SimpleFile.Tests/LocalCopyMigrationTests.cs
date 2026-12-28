@@ -104,7 +104,10 @@ public sealed partial class LocalCopyPilotTests
 
     [LocalCopyServiceTheory]
     [InlineData("proposed", null)]
+    [InlineData("acknowledged", "migration-before-fence")]
     [InlineData("after-acceptance", "migration-fenced")]
+    [InlineData("after-acceptance", "migration-created")]
+    [InlineData("acknowledged", "migration-committed")]
     [InlineData("after-promotion", "migration-indexed")]
     [InlineData("reviewed", null)]
     [InlineData("collision", null)]
@@ -184,7 +187,12 @@ public sealed partial class LocalCopyPilotTests
         {
             await MigrationLaunchAsync(f.Profile, id, 86, ct, cut);
             AssertUnchanged();
-            await MigrationLaunchAsync(f.Profile, id, 1, ct, singleTicket: true);
+            if (cut == "migration-before-fence")
+            {
+                Assert.Equal(id.ToString("N"), File.ReadAllText(owner));
+                Assert.False(File.Exists(Path.Combine(f.Profile, "transfer-queue", "copy-index.db")));
+            }
+            else await MigrationLaunchAsync(f.Profile, id, 1, ct, singleTicket: true);
         }
         await MigrationLaunchAsync(f.Profile, id, 0, ct);
         Assert.Equal("shared-v1", File.ReadAllText(owner));

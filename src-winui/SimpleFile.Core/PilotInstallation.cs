@@ -60,11 +60,22 @@ internal sealed record PilotSelection(int Version, string InstallId, string Runt
     internal const int Replacements = 3;
     internal const int VerifiedMoves = 4;
     internal const int FolderCreation = 5;
+    internal const int PreservedReviews = 6;
+    internal const int Latest = PreservedReviews;
 
     // Only an empty profile has a zero maximum. Individual tickets must
     // always have a settled layout, including when validating rollback.
     internal static int MinimumVersion(long ticket) => Compatibility(ticket).Selection;
-    internal static int ShadowVersion(int maximum) => maximum == 0 ? 2 : Compatibility(maximum).Shadow;
+    internal static int ShadowVersion(int maximum, int catalog = 1)
+    {
+        var layout = maximum == 0 ? 2 : Compatibility(maximum).Shadow;
+        return catalog switch
+        {
+            >= 1 and <= 4 => layout,
+            >= 5 and <= 8 when maximum > 0 => 7,
+            _ => throw new InvalidDataException("Unknown transfer catalog or missing review tickets."),
+        };
+    }
 
     private static (int Selection, int Shadow) Compatibility(long ticket) => ticket switch
     {
@@ -112,6 +123,7 @@ internal sealed partial class PilotInstallation
         PilotSelection.Replacements => $"replace-v9:{_identity}:{profileIdentity}",
         PilotSelection.VerifiedMoves => $"verified-v10:{_identity}:{profileIdentity}",
         PilotSelection.FolderCreation => $"folder-v11:{_identity}:{profileIdentity}",
+        PilotSelection.PreservedReviews => $"review-v5:{_identity}:{profileIdentity}",
         _ => throw new InvalidDataException("Unknown managed membership version."),
     };
 
@@ -230,7 +242,7 @@ internal sealed partial class PilotInstallation
         file.ReadExactly(bytes);
         var state = JsonSerializer.Deserialize<PilotSelection>(
             ProtectedData.Unprotect(bytes, _entropy, DataProtectionScope.CurrentUser), Strict);
-        if (state is not { Version: >= 1 and <= PilotSelection.FolderCreation, Revision: > 0 } ||
+        if (state is not { Version: >= 1 and <= PilotSelection.Latest, Revision: > 0 } ||
             state.InstallId != _identity ||
             state.Selected.Sequence > state.SequenceFloor || !Enum.IsDefined(state.Phase) ||
             !Members().SequenceEqual(state.Members))

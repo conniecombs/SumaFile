@@ -7,12 +7,12 @@ namespace SimpleFile.Tests;
 
 public sealed partial class BackgroundEngineTests
 {
-    private static void WriteSample(string path)
+    private static void WriteSample(string path, int mebibytes = 96)
     {
         var block = new byte[1024 * 1024];
         new Random(47).NextBytes(block);
         using var file = File.Open(path, FileMode.CreateNew);
-        for (var i = 0; i < 96; i++) file.Write(block);
+        for (var i = 0; i < mebibytes; i++) file.Write(block);
     }
 
     private static async Task ParkAsync(PilotSession peer, string id, Task send, CancellationToken ct)
@@ -27,7 +27,7 @@ public sealed partial class BackgroundEngineTests
             await Task.Delay(5, ct);
     }
 
-    private static async Task TestDesktopAsync(PilotGeneration build, string profile, string input, string output,
+    private async Task TestDesktopAsync(PilotGeneration build, string profile, string input, string output,
         PilotSession peer, JobObject containment, CancellationToken ct)
     {
         static byte[] Hash(string path)
@@ -100,7 +100,7 @@ public sealed partial class BackgroundEngineTests
         Assert.Equal(complete.Receipt, (await peer.Client.GetLocalCopySnapshotAsync(id, ct)).Receipt);
     }
 
-    private static async Task TestBrowserLossAsync(PilotGeneration build, string profile, string input, string output,
+    private async Task TestBrowserLossAsync(PilotGeneration build, string profile, string input, string output,
         PilotSession peer, JobObject containment, Process desktop, CancellationToken ct)
     {
         const string name = "browser-loss.bin";
@@ -110,9 +110,11 @@ public sealed partial class BackgroundEngineTests
         var original = Path.Combine(output, "collision.txt");
         File.WriteAllText(collision, "new contents");
         File.WriteAllText(original, "keep these bytes");
-        WriteSample(source);
+        WriteSample(source, 512);
         var hash = FileRevision.Read(source);
         using var browser = await FindBrowserAsync(build.Root, desktop, ct);
+        var endpoint = Assert.IsType<PilotEndpoint>(PilotEndpoint.Read(profile, build.Digest));
+        using var engine = endpoint.OpenEngine(build.Root)!;
         using var route = new ExplorerEngineRoute(build.Root, profile, input, output);
         var before = await peer.Client.GetLocalCopyPageAsync("", 0, 0, 1, ct);
         var rows = await route.EnqueueAsync(new(), [collision], output, false, true, null, async review =>
@@ -122,12 +124,13 @@ public sealed partial class BackgroundEngineTests
             var id = LocalCopyPilot.ReserveShared(profile, source, target);
             var key = id.ToString("N");
             await using var sender = await PilotRuntime.ConnectAsync(build.Root, profile, ct);
+            var writes = new LiveCopyWrites(peer, engine, id, source, target);
             var send = sender.Client.SubmitLocalCopyAsync(key, source, target, ct);
-            await ParkAsync(peer, key, send, ct);
+            var prior = await writes.BeforeExitAsync(send, ct);
             browser.Kill();
             await browser.WaitForExitAsync(ct);
-            Assert.True((await peer.Client.GetLocalCopyPauseAsync(peer.Epoch, key, ct)).Paused);
-            await peer.Client.SetLocalCopyPauseAsync(peer.Epoch, key, Guid.NewGuid().ToString("N"), 1, false, ct);
+            var continued = await writes.AfterExitAsync(send, ct);
+            testOutput.WriteLine($"Engine writes before interruption {prior}, after listing service exit {continued} bytes.");
             var result = await send;
             Assert.Equal("published", result.Reason);
             Assert.Equal(result, await LocalCopyPilot.GetReceiptAsync(peer.Client, profile, id, ct));
@@ -149,10 +152,11 @@ public sealed partial class BackgroundEngineTests
         Assert.Equal(before.Epoch, after.Epoch);
         Assert.Equal(before.HighWater + 3, after.HighWater);
         Assert.Equal("keep these bytes", File.ReadAllText(original));
+        Checked("desktop live browser");
     }
 
     private static async Task<Process> WaitForRecoveryAsync(string root, string profile, int prior,
-        int count, JobObject containment, CancellationToken ct)
+        int count, JobObject containment, CancellationToken ct, WindowProbe normal = WindowProbe.Restored)
     {
         var watch = Stopwatch.StartNew();
         while (watch.Elapsed < TimeSpan.FromSeconds(20))
@@ -167,7 +171,7 @@ public sealed partial class BackgroundEngineTests
                     Assert.Equal(Path.Combine(root, "SumaFile.exe"), window.MainModule!.FileName, ignoreCase: true);
                     Assert.Equal(count, next.CrashCount);
                     Assert.Equal(count > 1, next.SafeMode);
-                    await VerifyWindowAsync(window, root, containment, count == 1 ? "-Restored" : "-Safe", ct);
+                    await VerifyWindowAsync(window, root, containment, "-" + (count == 1 ? normal : WindowProbe.Safe), ct);
                     return window;
                 }
                 catch { window.Dispose(); throw; }
@@ -202,10 +206,13 @@ public sealed partial class BackgroundEngineTests
         throw new IOException("The staged Explorer did not start a listing service.");
     }
 
-    private enum WindowProbe { Safe, Open, Conflict, Frozen, SavedMove, HistoryPages }
+    private enum WindowProbe
+    {
+        Safe, Open, Conflict, Frozen, SavedMove, SavedCopy, CopyFinished, Restored, HistoryPages, CheckReceipt,
+        LeavePaused, CancelPaused, ContinueOnClose, PauseOnClose,
+    }
 
-    private static async Task<Process> LaunchWindowAsync(string root, string input, string output, WindowProbe mode,
-        JobObject containment, CancellationToken ct)
+    private static Process StartWindow(string root, string input, string output, WindowProbe mode, JobObject containment)
     {
         var start = new ProcessStartInfo(Path.Combine(root, "SumaFile.exe"))
         {
@@ -216,9 +223,16 @@ public sealed partial class BackgroundEngineTests
         start.Environment["SUMAFILE_BACKGROUND_INPUT"] = input;
         start.Environment["SUMAFILE_BACKGROUND_OUTPUT"] = output;
         var window = Process.Start(start)!;
+        try { containment.Assign(window); return window; }
+        catch { window.Dispose(); throw; }
+    }
+
+    private static async Task<Process> LaunchWindowAsync(string root, string input, string output, WindowProbe mode,
+        JobObject containment, CancellationToken ct)
+    {
+        var window = StartWindow(root, input, output, mode, containment);
         try
         {
-            containment.Assign(window);
             await VerifyWindowAsync(window, root, containment, "-" + mode, ct);
             return window;
         }

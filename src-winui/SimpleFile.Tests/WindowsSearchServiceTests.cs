@@ -102,6 +102,25 @@ public class WindowsSearchServiceTests
     }
 
     [Fact]
+    public async Task IndexedSearch_ReadinessRetriesOnlyProviderQueryTimeouts()
+    {
+        static IndexSearchUnavailableException Failure(uint code) =>
+            new("Provider error", new System.Runtime.InteropServices.COMException("Index", unchecked((int)code)));
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        var calls = 0;
+        await LiveWindowsSearchTests.IndexedFolder.WaitForCatalogAsync(
+            _ => ++calls == 1 ? throw Failure(0x80041607) : Task.FromResult(true), deadline.Token);
+        Assert.Equal(2, calls);
+
+        var unavailable = Failure(0x800706BA);
+        Assert.Same(unavailable, await Assert.ThrowsAsync<IndexSearchUnavailableException>(() =>
+            LiveWindowsSearchTests.IndexedFolder.WaitForCatalogAsync(_ => throw unavailable, deadline.Token)));
+        deadline.Cancel();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
+            LiveWindowsSearchTests.IndexedFolder.WaitForCatalogAsync(_ => throw new InvalidOperationException(), deadline.Token));
+    }
+
+    [Fact]
     public void IndexedSearch_ReportsMissingAndUnindexedDirectoriesSeparately()
     {
         const string folder = @"C:\test-fixtures";

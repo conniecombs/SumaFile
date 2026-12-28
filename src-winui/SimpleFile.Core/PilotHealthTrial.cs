@@ -41,9 +41,10 @@ internal static class PilotHealthTrial
         {
             // Earlier trials must reject the entire shadow if any ticket
             // uses a layout they cannot verify, including during rollback.
-            Version = PilotSelection.ShadowVersion(evidence.MaxTicketVersion),
+            Version = PilotSelection.ShadowVersion(evidence.MaxTicketVersion, evidence.CatalogVersion),
             evidence.ProfileId, evidence.MinTicketVersion, evidence.MaxTicketVersion, evidence.CatalogVersion,
-            WorkspaceVersion = 1, CommandLayoutVersion = 2, evidence.CatalogWatermark, evidence.ReceiptWatermark,
+            WorkspaceVersion = PilotWorkspaceCheckpoint.PilotVersion, CommandLayoutVersion = CommandSurfaceLayout.CurrentVersion,
+            evidence.CatalogWatermark, evidence.ReceiptWatermark,
             evidence.StateDigest, evidence.AcceptedSet,
         });
         var digest = Convert.ToHexStringLower(SHA256.HashData(snapshot));
