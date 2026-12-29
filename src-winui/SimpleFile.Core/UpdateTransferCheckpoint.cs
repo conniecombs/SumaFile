@@ -4,32 +4,40 @@ namespace SimpleFile.Core;
 
 // Ordinary mode already excludes the background writer. Check both queues
 // before saving and before voluntarily closing, without taking ticket leases,
-// probing a saved drive, replaying work or opening a database for recovery.
+// probing a saved drive, resubmitting work or opening a database for writing.
 internal static class UpdateTransferCheckpoint
 {
     private const int MaxJobs = TransferStorage.MaxIdentities;
-    private const long MaxDatabaseBytes = 128L * 1024 * 1024;
 
     internal const string Unavailable =
         "SumaFile couldn't verify saved transfers. Review the queue and stop background transfers before updating.";
 
     internal static void Verify(string data, CancellationToken ct)
+        => Capture(data, ct);
+
+    internal static string Capture(string data, CancellationToken ct)
+    {
+        var inventory = new UpdateTransferInventory(data);
+        Verify(data, inventory, ct);
+        ct.ThrowIfCancellationRequested();
+        return inventory.Digest();
+    }
+
+    private static void Verify(string data, UpdateTransferInventory inventory, CancellationToken ct)
     {
         ct.ThrowIfCancellationRequested();
         if (LocalCopyScope.Vacant(data)) return;
         SyncPaths.VerifyRoot(data);
         using var root = FileRevision.HoldCopyFolder(data);
-        // We inspect headers and membership, not copies of the databases.
-        // Allow 256 KiB per retained ID across both queues at capacity.
-        long remaining = MaxJobs * 256L * 1024;
-        VerifyQueue(data, background: false, ref remaining, ct);
+        VerifyQueue(data, background: false, inventory, ct);
 
         var workspace = Path.Combine(data, BackgroundTransfers.Workspace);
         if (LocalCopyScope.Vacant(workspace)) return;
         using var parent = FileRevision.HoldCopyFolder(workspace, exactLeaf: true);
         var profile = Path.Combine(workspace, "profile");
         using var owner = FileRevision.HoldCopyFolder(profile, exactLeaf: true);
-        VerifyQueue(profile, background: true, ref remaining, ct);
+        inventory.IncludeOwner(profile);
+        VerifyQueue(profile, background: true, inventory, ct);
 
         // The original job remains the fallback during an interrupted handoff.
         var archives = Directory.EnumerateFileSystemEntries(profile, "legacy-*").Take(MaxJobs + 1).ToArray();
@@ -39,28 +47,29 @@ internal static class UpdateTransferCheckpoint
         {
             ct.ThrowIfCancellationRequested();
             var id = TicketId(Path.GetFileName(path), "legacy-", ".saved");
-            using var file = Pin(path, ref remaining);
+            using var file = inventory.Pin(path);
             using var db = TransferStorage.OpenSnapshot(path, file, ct);
             TransferStorage.QueueVersion(db);
-            TransferTicket.ReadStoredHeader(db, id);
+            TransferTicket.VerifyStoredJob(db, id, ct);
         }
     }
 
-    private static void VerifyQueue(string profile, bool background, ref long remaining, CancellationToken ct)
+    private static void VerifyQueue(string profile, bool background, UpdateTransferInventory inventory, CancellationToken ct)
     {
         var queue = Path.Combine(profile, "transfer-queue");
         if (!background && LocalCopyScope.Vacant(queue)) return;
         using var directory = FileRevision.HoldCopyFolder(queue, exactLeaf: true);
         var files = TransferStorage.CheckpointedQueue(queue, MaxJobs);
-        var accepted = new HashSet<string>(StringComparer.Ordinal);
-        HashSet<string>? catalog = null;
+        var catalog = background ? new UpdateCatalogCheckpoint() : null;
+        var hasIndex = false;
         var leases = new HashSet<Guid>();
         var tickets = new HashSet<Guid>();
-        foreach (var path in files)
+        // GUID filenames can sort on either side of the index.
+        foreach (var path in files.OrderByDescending(path => Path.GetFileName(path) == "copy-index.db"))
         {
             ct.ThrowIfCancellationRequested();
             var name = Path.GetFileName(path);
-            using var file = Pin(path, ref remaining);
+            using var file = inventory.Pin(path);
             if (background && name.EndsWith(".busy", StringComparison.Ordinal) && file.Length == 0)
             {
                 leases.Add(TicketId(name, "", ".busy"));
@@ -69,18 +78,33 @@ internal static class UpdateTransferCheckpoint
 
             using var db = TransferStorage.OpenSnapshot(path, file, ct);
             var version = TransferStorage.QueueVersion(db);
-            if (background && name == "copy-index.db")
+            if (catalog is not null && name == "copy-index.db")
             {
-                catalog = ReadCatalog(db, version);
+                catalog.Read(db, version);
+                hasIndex = true;
                 continue;
             }
             var id = TicketId(name, "", ".queue");
             if (!tickets.Add(id) || tickets.Count > MaxJobs) throw new InvalidDataException(Unavailable);
-            if (!background) TransferTicket.ReadStoredHeader(db, id);
-            else if (LocalCopyPilot.ReadStoredIntent(db, profile, id).Accepted) accepted.Add(id.ToString("N"));
+            if (catalog is null) TransferTicket.VerifyStoredJob(db, id, ct);
+            else catalog.CheckTicket(db, profile, id);
         }
-        var compatible = catalog is null ? !background || tickets.Count == 0 : catalog.SetEquals(accepted);
-        if (!compatible || !leases.IsSubsetOf(tickets)
+        if (catalog is not null)
+        {
+            if (!hasIndex && tickets.Count != 0) throw new InvalidDataException(Unavailable);
+            catalog.RequireAllTickets();
+            var history = Path.Combine(profile, "copy-history.db");
+            if (Directory.EnumerateFileSystemEntries(profile, "copy-history.db-*").Any())
+                throw new InvalidDataException(Unavailable);
+            if (!LocalCopyScope.Vacant(history))
+            {
+                using var file = inventory.Pin(history);
+                using var db = TransferStorage.OpenSnapshot(history, file, ct);
+                catalog.VerifyHistory(db);
+            }
+            else if (catalog.RequiresHistory) throw new InvalidDataException(Unavailable);
+        }
+        if (!leases.IsSubsetOf(tickets)
             || !files.SequenceEqual(TransferStorage.CheckpointedQueue(queue, MaxJobs)))
             throw new InvalidDataException(Unavailable);
     }
@@ -111,18 +135,5 @@ internal static class UpdateTransferCheckpoint
             !Guid.TryParseExact(name.AsSpan(prefix.Length, 32), "N", out var id) || id == Guid.Empty ||
             name != $"{prefix}{id:N}{suffix}") throw new InvalidDataException(Unavailable);
         return id;
-    }
-
-    private static FileStream Pin(string path, ref long remaining)
-    {
-        var file = FileRevision.OpenOrdinaryFile(path);
-        try
-        {
-            if (!FileRevision.IsPlainInventoryFile(file.SafeFileHandle) || file.Length > MaxDatabaseBytes
-                || (remaining -= file.Length) < 0)
-                throw new InvalidDataException(Unavailable);
-            return file;
-        }
-        catch { file.Dispose(); throw; }
     }
 }

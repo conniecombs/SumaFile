@@ -9,13 +9,23 @@ use std::collections::HashMap;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 
+#[cfg(windows)]
+mod checkpoint;
+mod files;
 mod generation;
 #[cfg(all(test, windows))]
 mod handoff_tests;
+#[cfg(windows)]
+mod inventory;
 mod offer;
 #[cfg(any(windows, test))]
 mod ownership;
+#[cfg(windows)]
+pub use checkpoint::{verify_setup_checkpoint, verify_setup_trial};
+#[cfg(windows)]
+pub use ownership::{verify_setup_inventory, verify_setup_source};
 mod profile;
+mod transfers;
 mod transport;
 
 pub use offer::UpdateOffer;
@@ -82,6 +92,12 @@ struct SelectedSetup<'a> {
     folder: &'a Path,
 }
 
+#[derive(PartialEq, Eq)]
+struct InstalledSetup {
+    folder: PathBuf,
+    proof: String,
+}
+
 impl VerifiedInstaller {
     fn discard(self) {
         drop(self.pin);
@@ -131,18 +147,18 @@ pub fn check_for_update() -> Result<Option<UpdateInfo>, String> {
     }
 
     let platform = manifest.platforms.get(current_platform_key());
-    let installable = configured_public_key().is_some_and(|key| manifest.verify_generation(key).is_ok())
-        // The update is the setup, run where this copy is. Only a copy the
-        // setup itself installed is upgraded by that: an MSI install would
-        // get a second, unregistered copy beside its own, and a portable
-        // copy an installation somewhere else. Those get the download page.
-        && installed_by_setup_in().is_some();
+    // Verify the target before reading the current installation. MSI,
+    // portable and unproven Setup copies keep the manual download path.
+    let source = configured_public_key()
+        .filter(|key| manifest.verify_generation(key).is_ok())
+        .and_then(|_| installed_by_setup_in());
 
     Ok(Some(UpdateInfo {
         version: manifest.version,
         date: manifest.pub_date,
         body: manifest.notes,
-        installable,
+        installable: source.is_some(),
+        installation_sha256: source.map(|s| s.proof),
         channel: manifest.channel,
         url: platform.map(|platform| platform.url.clone()),
         sha256: platform.and_then(|platform| platform.sha256.clone()),
@@ -161,6 +177,7 @@ where
 
     let package = offer.confirm(&manifest)?;
     let profile = profile::CheckedProfile::confirm(offer.profile_sha256.as_deref())?;
+    let transfers = transfers::CheckedTransfers::confirm(offer.transfers_sha256.as_deref())?;
     let public_key = configured_public_key().ok_or_else(|| {
         concat!(
             "Automatic update installation is not configured for this build. ",
@@ -170,42 +187,50 @@ where
         .to_string()
     })?;
     manifest.verify_generation(public_key)?;
-    let folder = installed_by_setup_in().ok_or_else(|| {
+    let source = installed_by_setup_in().ok_or_else(|| {
         concat!(
             "SumaFile could not confirm that Setup owns this copy. ",
             "Download the new version from the release page: the .msi for an MSI install, the zip for a portable copy."
         )
         .to_string()
     })?;
+    offer.confirm_source(&source.proof)?;
     let downloaded = download_verified_update(&package, public_key, progress)?;
     downloaded.handoff(
         SelectedSetup {
             offer,
             version: &manifest.version,
             signature: package.signature,
-            folder: &folder,
+            folder: &source.folder,
         },
         || {
             let latest = load_manifest()?;
             latest.verify_generation(public_key)?;
             Ok(latest)
         },
-        installed_by_setup_in,
-        |path, folder| profile.launch(|| launch_installer(path, folder)),
+        || {
+            installed_by_setup_in()
+                .filter(|s| *s == source)
+                .map(|s| s.folder)
+        },
+        |path, folder| {
+            transfers.recheck()?;
+            let checkpoint = format!("{}{}{}", profile.0, transfers.expected, source.proof);
+            profile.launch(|| launch_installer(path, folder, &checkpoint))
+        },
     )
 }
 
 /// The folder this copy runs from, when the SumaFile setup installed it
 /// there; `None` for an MSI install, a portable copy, or a build.
 #[cfg(windows)]
-fn installed_by_setup_in() -> Option<PathBuf> {
+fn installed_by_setup_in() -> Option<InstalledSetup> {
     let exe = std::env::current_exe().ok()?;
-    let folder = exe.parent()?;
-    ownership::registered_setup(folder).then(|| folder.to_path_buf())
+    ownership::registered_setup(Some(exe.parent()?))
 }
 
 #[cfg(not(windows))]
-fn installed_by_setup_in() -> Option<PathBuf> {
+fn installed_by_setup_in() -> Option<InstalledSetup> {
     None
 }
 
@@ -583,12 +608,12 @@ fn installer_version(_path: &Path) -> Result<[u64; 3], String> {
 }
 
 #[cfg(windows)]
-fn launch_installer(path: &Path, folder: &Path) -> Result<(), String> {
-    crate::writer_child::spawn_installer(path, folder)
+fn launch_installer(path: &Path, folder: &Path, checkpoint: &str) -> Result<(), String> {
+    crate::writer_child::spawn_installer(path, folder, checkpoint)
 }
 
 #[cfg(not(windows))]
-fn launch_installer(_path: &Path, _folder: &Path) -> Result<(), String> {
+fn launch_installer(_path: &Path, _folder: &Path, _checkpoint: &str) -> Result<(), String> {
     Err("Automatic update installation is only supported on Windows.".to_string())
 }
 

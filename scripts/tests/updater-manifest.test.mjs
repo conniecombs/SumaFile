@@ -70,6 +70,7 @@ test('only a setup verified against the updater public key is marked installable
   assert.equal(result.status, 0, result.stderr);
   assert.equal(result.manifest.install_ready, true);
   assert.equal(result.manifest.channel, 'stable');
+  assert.equal(result.manifest.generation.schema, 2);
   assert.deepEqual(result.manifest.generation.readers, setupReaders);
   assert.deepEqual(result.manifest.platforms['windows-x86_64'], {
     signature, sha256, size: bytes.length,
@@ -187,7 +188,8 @@ test('the package check rejects stale release fields before extraction', t => {
   const generation = manifest.generation;
   for (const [fields, windows, reason] of [
     [{ generation: undefined }, {}, /incompatible signed Setup generation/],
-    [{ generation: { ...generation, schema: 2 } }, {}, /incompatible signed Setup generation/],
+    [{ generation: { ...generation, schema: 1 } }, {}, /incompatible signed Setup generation/],
+    [{ generation: { ...generation, schema: 3 } }, {}, /incompatible signed Setup generation/],
     [{ generation: { ...generation, readers: setupReaders.slice(1) } }, {}, /incompatible signed Setup generation/],
     [{ generation: { ...generation, readers: setupReaders.slice(0, 6) } }, {}, /incompatible signed Setup generation/],
     [{ generation: { ...generation, signature } }, {}, /generation signature did not verify/],

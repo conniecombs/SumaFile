@@ -5,6 +5,9 @@ Unicode True
 !include "Sections.nsh"
 !include "InstalledProcesses.nsh"
 !include "InstallationGate.nsh"
+!include "UpdateHandoff.nsh"
+!include "SetupHost.nsh"
+!include "UpdateCheckpoint.nsh"
 !include "SetupOwnership.nsh"
 
 !ifndef PAYLOAD
@@ -86,6 +89,7 @@ Var WasRunning
 !insertmacro DefineInstallationGate "un."
 !insertmacro DefineStopInstalledProcesses ""
 !insertmacro DefineStopInstalledProcesses "un."
+!insertmacro DefineProcessScan "WaitForInstalledProcesses" "wait"
 
 ; Release maintenance before relaunch. An in-app handoff exits voluntarily,
 ; so the process scan alone cannot tell us whether the user expects a restart.
@@ -111,7 +115,16 @@ Section "SumaFile (required)" CoreSection
     Call EnterMaintenance
     Call SetupOwnership
     StrCmp $0 "registered" 0 foreign
-    Call StopInstalledProcesses
+    ${If} $UpdateCheckpoint != ""
+      ; A checked update can only wait for a voluntary exit. Do not grant
+      ; termination rights even if a supervisor file disappeared.
+      Call WaitForInstalledProcesses
+      !insertmacro VerifyUpdateCheckpoint "${PAYLOAD}\simplefile-service.exe"
+      !insertmacro VerifyUpdateSource
+      Call RequireUpdateChoices
+    ${Else}
+      Call StopInstalledProcesses
+    ${EndIf}
     ; Another setup may have changed ownership while this one waited.
     Call SetupOwnership
     StrCmp $0 "registered" 0 foreign
@@ -141,12 +154,7 @@ Section "SumaFile (required)" CoreSection
   RMDir /r "$INSTDIR\plugins\.sumafile-setup\com.sumafile.filemix"
   RMDir /r "$INSTDIR\plugins\.sumafile-setup\com.sumafile.intelligentautotagger"
 
-  SetOutPath "$INSTDIR"
-  File /r /x plugins "${PAYLOAD}\*.*"
-  SetOutPath "$INSTDIR\plugins"
-  File "${PAYLOAD}\plugins\bundled.json"
-  SetOutPath "$INSTDIR\plugins\.sumafile-setup"
-  File "${SETUP_PLUGINS}\bundled.json"
+  !insertmacro ExtractSetupHost "$INSTDIR"
 SectionEnd
 
 Section "7-Zip archives" SevenZip
@@ -232,6 +240,30 @@ FunctionEnd
   IntOp $0 $0 & ${SF_SELECTED}
   WriteRegDWORD HKCU "${PluginKey}" "Plugin${NAME}" $0
 !macroend
+
+; A checked update has no component switches. A missing or changed choice
+; cannot silently select defaults or remove a component during maintenance.
+!macro RequirePlugin NAME
+  ClearErrors
+  ReadRegDWORD $R2 HKCU "${PluginKey}" "Plugin${NAME}"
+  IfErrors changed
+  SectionGetFlags ${${NAME}} $0
+  IntOp $0 $0 & ${SF_SELECTED}
+  StrCmpS $R2 $0 0 changed
+!macroend
+
+Function RequireUpdateChoices
+  !insertmacro RequirePlugin SevenZip
+  !insertmacro RequirePlugin Remote
+  !insertmacro RequirePlugin Git
+  !insertmacro RequirePlugin TextInspector
+  !insertmacro RequirePlugin FileMix
+  !insertmacro RequirePlugin IntelligentAutoTagger
+  Return
+  changed:
+    SetErrorLevel 7
+    Abort "Installed components changed. Review the installation before updating."
+FunctionEnd
 
 Section -Register
   SetOutPath "$INSTDIR"

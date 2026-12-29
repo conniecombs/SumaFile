@@ -3,9 +3,9 @@ using SimpleFile.Ipc;
 
 namespace SimpleFile.Core;
 
-// The engine's frozen scan is contiguous and bounded by LocalCopyReplay.
+// Both the frozen engine scan and the inactive Setup snapshot are contiguous.
 // The desktop can lag it, but it cannot have observed a different history.
-internal sealed class PilotReplayCheckpoint
+internal sealed class TransferReplayCheckpoint
 {
     private readonly List<LocalCopyChange> _changes = [];
     private readonly Dictionary<string, LocalCopyReceipt> _receipts = new(StringComparer.Ordinal);
@@ -17,7 +17,7 @@ internal sealed class PilotReplayCheckpoint
         if (change.Receipt is { } receipt) _receipts.Add(change.OperationId, receipt);
     }
 
-    internal void Verify(LocalDatabase db, bool requireAll)
+    internal void Verify(LocalDatabase db, bool requireAll, IReadOnlySet<string>? acknowledged = null)
     {
         using var projection = new LocalCopyProjection(db);
         projection.RequireCompatibleSchema();
@@ -34,7 +34,7 @@ internal sealed class PilotReplayCheckpoint
                 projection.RequireExisting(receipt);
             }
         }
-        if (requireAll && saved.Count != _receipts.Count)
+        if (requireAll && saved.Count != _receipts.Count || acknowledged is not null && !acknowledged.IsSubsetOf(saved))
             throw new InvalidDataException("Missing projected receipt.");
 
         // Direct submission can save receipts before the first desktop scan.
@@ -52,7 +52,7 @@ internal sealed class PilotReplayCheckpoint
         // A previous engine epoch or an ACK sent after the scan can leave a
         // stale cursor. It must still refer to an intact prefix on disk.
         using var cursor = db.Prepare("""
-            SELECT id=1 AND typeof(epoch)='text' AND length(epoch)>0
+            SELECT id=1 AND typeof(epoch)='text' AND length(epoch)>0 AND instr(epoch,char(0))=0
                 AND typeof(through_sequence)='integer' AND through_sequence BETWEEN 0 AND ?
             FROM copy_replay_cursor LIMIT 2
             """);

@@ -3,7 +3,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseVersion, releaseLabel } from './lib/release-version.mjs';
 import {
-  maxInstallerBytes, maxManifestBytes, setupReaders, updaterTarget, verifyGeneration, verifySetup,
+  maxInstallerBytes, maxManifestBytes, setupReaders, setupSchema, updaterTarget, verifyGeneration, verifySetup,
 } from './lib/updater-artifacts.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -84,7 +84,7 @@ if (signature || sha256 || size) {
 let generation;
 if (installReady) {
   if (!generationSignature) fail('An installable release requires --generation-signature.');
-  generation = { schema: 1, readers: setupReaders, signature: generationSignature };
+  generation = { schema: setupSchema, readers: setupReaders, signature: generationSignature };
   try {
     verifyGeneration(release, { size, sha256 }, generation, process.env.SIMPLEFILE_UPDATER_PUBLIC_KEY.trim());
   } catch (error) {

@@ -2,25 +2,125 @@
 //! corroborating evidence only. Never execute them or use them as a destination.
 use std::path::Path;
 
+#[cfg(all(test, windows))]
+mod tests;
+
 #[cfg(windows)]
-pub(super) fn registered_setup(folder: &Path) -> bool {
-    const SETUP: &str = r"Software\Microsoft\Windows\CurrentVersion\Uninstall\SumaFile-WinUI";
-    const MSI: &str = r"Software\SumaFile\WinUI";
-    let Ok(Some(location)) = read_string(SETUP, "InstallLocation") else {
-        return false;
+use super::{configured_public_key, inventory, InstalledSetup};
+
+#[cfg(windows)]
+const SETUP: &str = r"Software\Microsoft\Windows\CurrentVersion\Uninstall\SumaFile-WinUI";
+
+#[cfg(windows)]
+#[derive(PartialEq, Eq)]
+struct Registration {
+    location: String,
+    command: String,
+    quiet_command: String,
+    icon: String,
+    version: String,
+    msi: Option<String>,
+    choices: [bool; 6],
+}
+
+#[cfg(windows)]
+impl Registration {
+    fn read() -> Option<Self> {
+        let mut choices = [false; 6];
+        for (selected, (name, _)) in choices.iter_mut().zip(inventory::COMPONENTS) {
+            *selected = read_selection(&format!("Plugin{name}"))?;
+        }
+        Some(Self {
+            location: read_string(SETUP, "InstallLocation").ok()??,
+            command: read_string(SETUP, "UninstallString").ok()??,
+            quiet_command: read_string(SETUP, "QuietUninstallString").ok()??,
+            icon: read_string(SETUP, "DisplayIcon").ok()??,
+            version: read_string(SETUP, "DisplayVersion").ok()??,
+            msi: read_string(r"Software\SumaFile\WinUI", "InstallDir").ok()?,
+            choices,
+        })
+    }
+
+    fn verify(&self, running: Option<&Path>, key: &str) -> Option<InstalledSetup> {
+        let folder = Path::new(&self.location);
+        if (running.is_some() && self.version != crate::APP_DISPLAY_VERSION)
+            || self.quiet_command != format!("{} /S", self.command)
+            || self.icon != folder.join("SumaFile.exe").to_str()?
+            || !matches_setup(
+                running.unwrap_or(folder),
+                folder,
+                &self.command,
+                self.msi.as_deref().map(Path::new),
+            )
+        {
+            return None;
+        }
+        let proof = inventory::verify(folder, &self.version, self.choices, key).ok()?;
+        Some(InstalledSetup {
+            folder: folder.to_owned(),
+            proof,
+        })
+    }
+}
+
+#[cfg(windows)]
+pub(super) fn registered_setup(running: Option<&Path>) -> Option<InstalledSetup> {
+    let key = configured_public_key()?;
+    let registration = Registration::read()?;
+    // The target helper has its own embedded version. Reapply the same
+    // forward-only policy even if Setup was invoked directly.
+    if running.is_none()
+        && !super::is_newer_version(crate::APP_DISPLAY_VERSION, &registration.version)
+    {
+        return None;
+    }
+    let result = registration.verify(running, key)?;
+    (Registration::read()? == registration).then_some(result)
+}
+
+/// The destination's embedded helper runs under the Setup maintenance
+/// gate after the old service exits. Never run code from the old folder.
+#[cfg(windows)]
+pub fn verify_setup_source(expected: &str) -> Result<(), String> {
+    if expected.len() == 64 && registered_setup(None).is_some_and(|s| s.proof == expected) {
+        Ok(())
+    } else {
+        Err("Could not verify the original Setup installation.".into())
+    }
+}
+
+/// Qualify the signed, fully selected package in an extracted directory.
+/// This does not consult or change installation registration.
+#[cfg(windows)]
+pub fn verify_setup_inventory() -> Result<(), String> {
+    let check = || {
+        let exe = std::env::current_exe().ok()?;
+        inventory::verify_extracted(exe.parent()?, configured_public_key()?).ok()
     };
-    let Ok(Some(command)) = read_string(SETUP, "UninstallString") else {
-        return false;
+    check().ok_or_else(|| "Could not verify the extracted Setup inventory.".into())
+}
+
+#[cfg(windows)]
+fn read_selection(name: &str) -> Option<bool> {
+    use windows_sys::Win32::Foundation::ERROR_SUCCESS;
+    use windows_sys::Win32::System::Registry::{RegGetValueW, HKEY_CURRENT_USER, RRF_RT_REG_DWORD};
+    let key: Vec<_> = SETUP.encode_utf16().chain([0]).collect();
+    let name: Vec<_> = name.encode_utf16().chain([0]).collect();
+    let mut value = 0u32;
+    let mut bytes = size_of::<u32>() as u32;
+    // SAFETY: Both names are terminated. The destination is one DWORD.
+    let status = unsafe {
+        RegGetValueW(
+            HKEY_CURRENT_USER,
+            key.as_ptr(),
+            name.as_ptr(),
+            RRF_RT_REG_DWORD,
+            std::ptr::null_mut(),
+            std::ptr::from_mut(&mut value).cast(),
+            &mut bytes,
+        )
     };
-    let Ok(msi) = read_string(MSI, "InstallDir") else {
-        return false;
-    };
-    matches_setup(
-        folder,
-        Path::new(&location),
-        &command,
-        msi.as_deref().map(Path::new),
-    )
+    (status == ERROR_SUCCESS && bytes == 4 && value <= 1).then_some(value == 1)
 }
 
 #[cfg(windows)]

@@ -5,6 +5,20 @@ pub const APP_IDENTIFIER: &str = "com.simplefile.desktop";
 pub const PRODUCT_NAME: &str = "SumaFile";
 pub const LEGACY_PRODUCT_NAME: &str = "SimpleFile";
 pub const APP_DATA_DIR_ENV: &str = "SIMPLEFILE_APP_DATA_DIR";
+
+/// The desktop queue follows SumaFilePaths.DataDirectory. Keep this separate
+/// from the search for an existing, possibly roaming, metadata database.
+pub fn desktop_data_dir() -> Option<PathBuf> {
+    std::env::var_os(APP_DATA_DIR_ENV)
+        .map(PathBuf::from)
+        .filter(|path| path.is_absolute())
+        .or_else(|| {
+            std::env::var_os("LOCALAPPDATA")
+                .filter(|value| !value.is_empty())
+                .map(|root| PathBuf::from(root).join(PRODUCT_NAME))
+        })
+}
+
 pub fn app_data_dir() -> Result<PathBuf, String> {
     let candidates = app_data_dir_candidates();
     if candidates.is_empty() {

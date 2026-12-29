@@ -3,6 +3,10 @@
 use super::{current_platform_key, profile, verify_payload_signature, LatestManifest};
 use serde::Deserialize;
 
+// A v2 installer verifies the saved workspace and transfer inventory again
+// after the desktop has exited, before touching the registered installation.
+const SETUP_SCHEMA: u16 = 2;
+
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct SetupGeneration {
@@ -35,7 +39,7 @@ impl LatestManifest {
         let channel = self.channel.as_deref().ok_or(INCOMPATIBLE)?;
         serde_json::to_vec(&(
             "SumaFile.Setup",
-            1,
+            SETUP_SCHEMA,
             current_platform_key(),
             &self.version,
             channel,
@@ -53,7 +57,10 @@ impl LatestManifest {
             .readers
             .iter()
             .map(|(key, first, last)| (key.as_str(), *first, *last));
-        if self.install_ready != Some(true) || generation.schema != 1 || !advertised.eq(readers()) {
+        if self.install_ready != Some(true)
+            || generation.schema != SETUP_SCHEMA
+            || !advertised.eq(readers())
+        {
             return Err(INCOMPATIBLE.into());
         }
         verify_payload_signature(&self.generation_bytes()?, &generation.signature, public_key)
@@ -86,14 +93,15 @@ mod tests {
         assert!(legacy.update_package().is_ok());
         assert!(legacy.verify_generation(&public).is_err());
         let sig = key.sign(&legacy.generation_bytes().unwrap());
-        data["generation"] = json!({"schema": 1, "readers": readers(), "signature": STANDARD.encode(sig.to_bytes())});
+        data["generation"] = json!({"schema": 2, "readers": readers(), "signature": STANDARD.encode(sig.to_bytes())});
         let verified = |data| {
             serde_json::from_value::<LatestManifest>(data)
                 .is_ok_and(|m| m.verify_generation(&public).is_ok())
         };
         assert!(verified(data.clone()));
         for (field, value) in [
-            ("/generation/schema".to_owned(), json!(2)),
+            ("/generation/schema".to_owned(), json!(1)),
+            ("/generation/schema".to_owned(), json!(3)),
             ("/generation/readers/0/2".to_owned(), json!(3)),
             ("/generation/readers/7/2".to_owned(), json!(7)),
             ("/generation/readers/9/1".to_owned(), json!(6)),

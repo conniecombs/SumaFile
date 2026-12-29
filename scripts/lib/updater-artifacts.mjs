@@ -4,6 +4,8 @@ import { readFileSync, statSync } from 'node:fs';
 // Keep aligned with the independent client limits in updater/transport.rs.
 export const maxInstallerBytes = 512 * 1024 * 1024;
 export const maxManifestBytes = 256 * 1024;
+// The service only hands off to an installer with the post-exit checkpoint.
+export const setupSchema = 2;
 
 // Ordered [format, oldest readable version, newest readable version].
 // Zero denotes the original unversioned format. The installed service
@@ -19,7 +21,7 @@ export const setupReaders = [
 // generation signature is separate from the legacy signature on Setup.
 export function generationBytes(release, { size, sha256 }) {
   const { channel, url } = updaterTarget(release);
-  return Buffer.from(JSON.stringify(['SumaFile.Setup', 1, 'windows-x86_64', release.display,
+  return Buffer.from(JSON.stringify(['SumaFile.Setup', setupSchema, 'windows-x86_64', release.display,
     channel, url, size, sha256, setupReaders]));
 }
 
@@ -64,7 +66,7 @@ function publicKey(key) {
 }
 
 export function verifyGeneration(release, platform, generation, key) {
-  if (generation?.schema !== 1 || Object.keys(generation).length !== 3 ||
+  if (generation?.schema !== setupSchema || Object.keys(generation).length !== 3 ||
       JSON.stringify(generation.readers) !== JSON.stringify(setupReaders) ||
       typeof generation.signature !== 'string') {
     throw new Error('Missing or incompatible signed Setup generation.');

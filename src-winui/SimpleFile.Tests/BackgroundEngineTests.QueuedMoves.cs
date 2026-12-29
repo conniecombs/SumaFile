@@ -26,6 +26,17 @@ public sealed partial class BackgroundEngineTests
     {
         var root = Environment.GetEnvironmentVariable("SUMAFILE_BACKGROUND_TEST_ROOT")!;
         using var state = new TestProfile(root, "legacy-moves");
+        await ExerciseQueuedMoveAsync(root);
+        if (Environment.GetEnvironmentVariable("SUMAFILE_BACKGROUND_DESKTOP_SMOKE") == "1")
+        {
+            // All owners, including the background-mode lease, have exited.
+            await VerifyStoppedMoveAsync();
+            Checked("desktop move checkpoint");
+        }
+    }
+
+    private async Task ExerciseQueuedMoveAsync(string root)
+    {
         var input = Directory.CreateDirectory(Path.Combine(root, "saved-move-source")).FullName;
         var output = Directory.CreateDirectory(Path.Combine(root, "saved-move-target")).FullName;
         var source = Path.Combine(input, "move-Δ.txt");

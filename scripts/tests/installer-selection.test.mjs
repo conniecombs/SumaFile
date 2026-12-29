@@ -24,9 +24,10 @@ const decisions = new Set([
   'StrCpy $R2 $R3', '${If} $R2 == "1"', '!insertmacro SelectSection ${${NAME}}',
   '${ElseIf} $R2 == "0"', '!insertmacro UnselectSection ${${NAME}}',
   'SectionGetFlags ${${NAME}} $0', 'IntOp $0 $0 & ${SF_SELECTED}',
+  'IfErrors changed', 'StrCmpS $R2 $0 0 changed',
 ]);
 
-function selectionProbe(script) {
+function selectionProbe(script, checked = false) {
   const lines = script.split(/\r?\n/u).map(line => line.trim()).filter(line => line && !line.startsWith(';'));
   function body(start, end) {
     const first = lines.indexOf(start);
@@ -38,7 +39,10 @@ function selectionProbe(script) {
   function macro(name) {
     const header = `!macro ${name} NAME`;
     const instructions = body(header, '!macroend').map(line => {
-      if (substitutes.has(line)) return substitutes.get(line);
+      if (substitutes.has(line)) {
+        const redirected = substitutes.get(line);
+        return name === 'RequirePlugin' ? redirected.replace('SF_', 'CURRENT_') : redirected;
+      }
       assert.ok(decisions.has(line), `Unexpected ${name} instruction: ${line}`);
       return line;
     });
@@ -79,6 +83,12 @@ function selectionProbe(script) {
   assert.equal(registration[0], 'SetOutPath "$INSTDIR"');
   assert.deepEqual(saves, plugins.map(name => '!insertmacro SavePlugin ' + name));
   assert.deepEqual(lines.filter(line => line.includes('!insertmacro SavePlugin')), saves);
+  const compare = body('Function RequireUpdateChoices', 'FunctionEnd');
+  assert.deepEqual(compare, [
+    ...plugins.map(name => '!insertmacro RequirePlugin ' + name),
+    'Return', 'changed:', 'SetErrorLevel 7',
+    'Abort "Installed components changed. Review the installation before updating."',
+  ]);
   assert.deepEqual(lines.filter(line => line.startsWith('!define PluginKey ')), [
     '!define PluginKey "Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\SumaFile-WinUI"',
   ]);
@@ -95,7 +105,9 @@ Function .onInit
 ${init.join('\n')}
 FunctionEnd
 ${macro('SavePlugin')}
+${checked ? [macro('RequirePlugin'), 'Function RequireUpdateChoices', ...compare, 'FunctionEnd'].join('\n') : ''}
 Section -Register
+${checked ? 'Call RequireUpdateChoices' : ''}
 ${saves.join('\n')}
   StrCpy $0 ${success}
 ${plugins.map((name, index) => `  IntOp $1 $Saved${name} << ${index}\n  IntOp $0 $0 | $1`).join('\n')}
@@ -120,6 +132,26 @@ test('selection probe rejects unexpected code, section drift and misrouted paylo
   ]) {
     assert.throws(() => selectionProbe(source.replace(before, after)), assert.AssertionError, before);
   }
+});
+
+test('checked updates require every registered choice to remain valid after waiting', t => {
+  const probe = compileNsisProbe(t, selectionProbe(source, true));
+  if (!probe) return;
+  function snapshot(mask) {
+    const fixture = { SF_LOCATION: 'fixture' };
+    plugins.forEach((name, i) => {
+      fixture['CURRENT_' + name] = fixture['SF_' + name] = String((mask >> i) & 1);
+    });
+    return fixture;
+  }
+  for (let mask = 0; mask <= all; mask++) {
+    probe.check(success + mask, snapshot(mask), ['/S']);
+  }
+  plugins.forEach((name, i) => {
+    for (const value of ['', '2', '00', String(1 - ((defaults >> i) & 1))]) {
+      probe.check(7, { ...snapshot(defaults), ['CURRENT_' + name]: value }, ['/S']);
+    }
+  });
 });
 
 test('silent Setup restores registered choices, honors per-plugin switches and saves the selected flags', t => {

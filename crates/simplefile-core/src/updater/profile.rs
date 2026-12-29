@@ -19,7 +19,7 @@ const CHANGED: &str =
     "The workspace or settings changed. Check for updates again before installing.";
 const UNREADABLE: &str = "Could not verify saved settings. Setup was not started.";
 
-pub(super) struct CheckedProfile<'a>(&'a str);
+pub(super) struct CheckedProfile<'a>(pub(super) &'a str);
 
 impl<'a> CheckedProfile<'a> {
     pub(super) fn confirm(expected: Option<&'a str>) -> Result<Self, String> {
@@ -61,7 +61,7 @@ impl<'a> CheckedProfile<'a> {
     }
 }
 
-fn digest(db: &Connection) -> rusqlite::Result<String> {
+pub(super) fn digest(db: &Connection) -> rusqlite::Result<String> {
     let mut hash = Sha256::new();
     hash.update(b"SumaFile update profile v1\0");
     let mut statement = db.prepare(

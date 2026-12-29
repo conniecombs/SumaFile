@@ -20,7 +20,7 @@ public sealed class UpdateWorkspaceCheckpointTests
         var calls = ipc.UpdateDbSettingsCalls;
         var closed = false;
         var handoff = new WindowHandoff(HandoffTarget.Update, () => (0, 0), () => false,
-            () => Task.CompletedTask,
+            () => Task.FromResult(new string('c', 64)),
             async () => await UpdateWorkspaceCheckpoint.SaveAsync(workspace, default), () => closed = true);
         var offer = new UpdateOffer("2.0.0", null, "https://example.invalid", new string('b', 64), 1024);
         Assert.Throws<InvalidOperationException>(() => handoff.ForInstallation(offer));
@@ -32,9 +32,10 @@ public sealed class UpdateWorkspaceCheckpointTests
         Assert.Contains("Ctrl", ipc.Settings[KeyboardShortcutMap.SettingsKey]);
         var checkedOffer = handoff.ForInstallation(offer);
         var values = await ipc.GetDbSettingsAsync(UpdateProfileSettings.Keys.ToArray());
-        Assert.Equal(offer with { ProfileSha256 = UpdateWorkspaceCheckpoint.Digest(values) }, checkedOffer);
+        Assert.Equal(offer with { ProfileSha256 = UpdateWorkspaceCheckpoint.Digest(values), TransfersSha256 = new string('c', 64) }, checkedOffer);
         var wire = JsonSerializer.Serialize(checkedOffer);
         Assert.Contains("profileSha256", wire);
+        Assert.Contains("transfersSha256", wire);
         Assert.DoesNotContain("example.inspector", wire);
         Assert.DoesNotContain("workspace-layout", wire);
         await workspace.SaveUiSettingsAsync();

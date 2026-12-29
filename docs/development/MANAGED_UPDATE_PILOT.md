@@ -239,7 +239,7 @@ reopened window can request recovery of the observed transaction when
 the owner is gone. The supervisor rechecks that transaction under the
 selection lock. The desktop never kills an owner to get the lock.
 
-The [checkpoint reader](../../src-winui/SimpleFile.Core/PilotSettingsCheckpoint.cs)
+The [checkpoint reader](../../src-winui/SimpleFile.Core/UpdateSettingsCheckpoint.cs)
 opens the original settings database read-only after checking for sidecars.
 It verifies shortcut bindings and the stored command layout before the
 desktop can normalize it. A newer layout, damaged toolbar or unexpected
@@ -306,8 +306,11 @@ service, compares the settings when saving and binds installation to
 the resulting profile digest. Each path keeps its own publisher and
 installation checks. A pilot key cannot authorize a production update.
 Both paths share the [checkpoint reader](../../src-winui/SimpleFile.Core/TransferStorage.cs)
-for unlinked, pinned transfer databases. Ordinary Setup checks saved
-formats and accepted job membership. The trial also requires the
+for unlinked, pinned transfer databases. They compare projected receipts
+and saved event prefixes with the [same history reader](../../src-winui/SimpleFile.Core/TransferReplayCheckpoint.cs).
+Ordinary Setup verifies the stopped catalog against tickets and archived
+jobs, then runs the new service and desktop readers before replacing files.
+The managed trial also requires the
 coordinator's freeze, compatible selection, complete receipt evidence
 and rollback checks.
 

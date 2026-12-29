@@ -401,6 +401,7 @@ Remove-PathWithRetry -Path (Join-Path $distRoot "latest-winui.json") -Context "p
 # setup is the slowest (about a minute of compression on one processor), so it is started first and runs while the
 # ZIP and the MSI are made. One after the other they took the sum of the three; this way they take the longest.
 $setupJob = $null
+$inventoryRoot = $null
 try {
 if (-not $SkipInstaller) {
     $wixOut = Join-Path $distRoot "wix"
@@ -415,15 +416,24 @@ if (-not $SkipInstaller) {
         $payloadNsis = $payloadDir.Replace('\', '/')
         $setupNsis = $setupPath.Replace('\', '/')
         $iconNsis = $iconPath.Replace('\', '/')
-        $setupJob = Start-BackgroundNative -Title "Build NSIS WinUI setup" -FilePath $makensis -ArgumentList @(
+        $defines = @(
             "/DVERSION=$version",
             "/DNUMERIC_VERSION=$numericVersion",
             "/DPAYLOAD=$payloadNsis",
             "/DSETUP_PLUGINS=$($setupPlugins.Replace('\', '/'))",
             "/DOUTFILE=$setupNsis",
-            "/DICON=$iconNsis",
-            $nsi
+            "/DICON=$iconNsis"
         )
+        if ($env:SIMPLEFILE_SIGNING_PRIVATE_KEY -and $env:SIMPLEFILE_UPDATER_PUBLIC_KEY) {
+            $inventoryRoot = Join-Path $wixOut ('inventory-' + [guid]::NewGuid().ToString('N'))
+            New-Item -ItemType Directory -Path $inventoryRoot | Out-Null
+            $inventory = Join-Path $inventoryRoot 'SumaFile.Setup.inventory.json'
+            Invoke-Native node @('scripts/setup-inventory.mjs', 'write', $version, $payloadDir, $setupPlugins, $inventoryRoot)
+            Invoke-Native node @('scripts/sign-update-payload.mjs', "--file=$inventory", "--out=$inventory.sig", '--require-public-key=true') | Out-Null
+            Invoke-Native node @('scripts/setup-inventory.mjs', 'verify', $version, $payloadDir, $setupPlugins, $inventoryRoot)
+            $defines += "/DSETUP_INVENTORY=$($inventoryRoot.Replace('\', '/'))"
+        }
+        $setupJob = Start-BackgroundNative -Title "Build NSIS WinUI setup" -FilePath $makensis -ArgumentList ($defines + $nsi)
     }
     else {
         $message = "makensis.exe was not found; skipped NSIS WinUI setup."
@@ -511,6 +521,9 @@ if ($setupJob) {
 finally {
     # Something above failed while the setup was still being built.
     Stop-BackgroundNative -Job $setupJob
+    if ($inventoryRoot) {
+        Remove-PathWithRetry -Path $inventoryRoot -Recurse -Context 'temporary signed Setup inventory'
+    }
 }
 
 $signature = ""

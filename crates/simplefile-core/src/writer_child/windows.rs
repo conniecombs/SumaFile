@@ -28,8 +28,8 @@ pub(crate) fn spawn_viewer(application: &Path, file: &Path) -> Result<Writer, St
     start(application, &[file.as_os_str()], None)
 }
 
-pub(crate) fn spawn_installer(path: &Path, folder: &Path) -> Result<(), String> {
-    start(path, &[], Some(folder)).map(drop)
+pub(crate) fn spawn_installer(path: &Path, folder: &Path, checkpoint: &str) -> Result<(), String> {
+    start(path, &[], Some((folder, checkpoint))).map(drop)
 }
 
 pub(crate) fn spawn_terminal(args: &[String]) -> Result<(), String> {
@@ -49,7 +49,7 @@ fn system_directory() -> io::Result<PathBuf> {
     Ok(OsString::from_wide(&path[..len]).into())
 }
 
-fn start(program: &Path, args: &[&OsStr], folder: Option<&Path>) -> Result<Writer, String> {
+fn start(program: &Path, args: &[&OsStr], folder: Option<(&Path, &str)>) -> Result<Writer, String> {
     let mode = ordinary_gate(PROCESS.get())?;
     let command = command_line(program, args, folder)?;
     launch(mode, program, command, folder.is_none(), 0)
@@ -61,7 +61,7 @@ fn start(program: &Path, args: &[&OsStr], folder: Option<&Path>) -> Result<Write
 fn command_line(
     program: &Path,
     args: &[&OsStr],
-    folder: Option<&Path>,
+    folder: Option<(&Path, &str)>,
 ) -> Result<Vec<u16>, String> {
     let valid = |part: &OsStr| !part.encode_wide().any(|unit| matches!(unit, 0 | 34));
     if !program.is_absolute() || !valid(program.as_os_str()) {
@@ -78,12 +78,21 @@ fn command_line(
         encoded.push(arg);
         encoded.push("\"");
     }
-    if let Some(folder) = folder {
+    if let Some((folder, checkpoint)) = folder {
         if !folder.is_absolute() || !valid(folder.as_os_str()) || !args.is_empty() {
             return Err("Invalid installer directory.".into());
         }
+        if checkpoint.len() != 192
+            || !checkpoint
+                .bytes()
+                .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+        {
+            return Err("Invalid installer checkpoint.".into());
+        }
         // NSIS requires /D= last, unquoted, including any spaces.
-        encoded.push(" /S /SumaFileUpdate /D=");
+        encoded.push(" /S /SumaFileUpdateV2=");
+        encoded.push(checkpoint);
+        encoded.push(" /D=");
         encoded.push(folder);
     }
     let line: Vec<_> = encoded.encode_wide().chain([0]).collect();

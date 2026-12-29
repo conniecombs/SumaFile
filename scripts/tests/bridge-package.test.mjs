@@ -57,7 +57,12 @@ test('archived bridge choices remain tied to the staged catalog and plugin lists
   const saved = { version: '0.8.5', setupSha256: setup, files: catalog.Files.length, selections: 32,
     applied: { ...result.Selections[31] }, bundles };
   const verify = () => replayBridgeSelection('0.8.5', saved, staged, result);
-  verify();
+  const source = verify();
+  assert.equal(source.version, '0.8.5');
+  assert.equal(source.setupSha256, setup);
+  assert.equal(source.files.length, catalog.Files.length - 1);
+  assert.ok(source.files.every(row => row.path !== 'uninstall.exe' && !row.path.startsWith('$')));
+  assert.equal(source.lists.size, 2);
   staged.push({ ...staged[0], path: staged[0].path.toUpperCase().replace('BRIDGE-SOURCES', 'bridge-sources') });
   assert.throws(verify, /Ambiguous bridge inventory/u);
   staged.pop();

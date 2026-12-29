@@ -14,7 +14,11 @@ const completeRun = String.raw`
     $modes = @{ desktopSmoke=$true; installationGate=$true; transferLoad=$true; secondDrive=$true }
     $names = @(Get-BackgroundScenarioNames)
     $seen = @(Get-BackgroundObservations $modes)
-    if ($names.Count -ne 33 -or $seen.Count -ne 15) { throw 'Incorrect coverage matrix' }
+    if ($names.Count -ne 33 -or $seen.Count -ne 17 -or
+        $seen -cnotcontains 'QueuedMoveNeedsFreshConsentAndSurvivesRestartWithOneUndoableReceipt/desktop move checkpoint' -or
+        $seen -cnotcontains 'InstallationExcludesMaintenanceAndWaitsForVoluntaryExit/post-exit checkpoint') {
+        throw 'Incorrect coverage matrix'
+    }
     $rows = foreach ($name in $names) {
         $lines = foreach ($item in $seen) {
             $owner, $tag = $item.Split('/')

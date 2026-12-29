@@ -5,7 +5,7 @@ using Xunit;
 
 namespace SimpleFile.Tests;
 
-public sealed class UpdateTransferCheckpointTests : IDisposable
+public sealed partial class UpdateTransferCheckpointTests : IDisposable
 {
     private readonly string _data = Directory.CreateTempSubdirectory("sumafile-setup-queue-").FullName;
     private string Profile => Path.Combine(_data, BackgroundTransfers.Workspace, "profile");
@@ -22,13 +22,73 @@ public sealed class UpdateTransferCheckpointTests : IDisposable
     public void EmptyProfileDoesNotCreateTransferState()
     {
         Verify();
+        Assert.Equal("f5fc769ef4e86928a472f65adcb8539e89fe2963be6c7b3eca32a909d1ba57ba",
+            UpdateTransferCheckpoint.Capture(_data, default));
         Assert.Empty(Directory.EnumerateFileSystemEntries(_data));
         Assert.Throws<OperationCanceledException>(() => UpdateTransferCheckpoint.Verify(_data, new(true)));
+    }
+
+    [Fact]
+    public void TransferInventoryMatchesTheServiceAcrossBothQueuesAndArchivedFiles()
+    {
+        const string id = "1234567890abcdef1234567890abcdef";
+        var inventory = new UpdateTransferInventory(_data);
+        foreach (var path in new[]
+        {
+            Path.Combine(Queue, "copy-index.db"),
+            Path.Combine(Profile, "copy-history.db"),
+            Path.Combine(_data, "transfer-queue", id + ".queue"),
+            Path.Combine(Profile, "legacy-" + id + ".saved"),
+            Path.Combine(Queue, id + ".queue"),
+        })
+        {
+            Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+            File.WriteAllBytes(path, "fixture"u8.ToArray());
+            inventory.Pin(path).Dispose();
+        }
+        Assert.Equal("804c24729f7d4dea556b6a99d7a3591eb5b4705b8f4c5b565d1e7f96e6a79d5c", inventory.Digest());
+    }
+
+    [Fact]
+    public async Task AValidNewJobDuringDownloadPreventsClosingUntilAFreshHandoff()
+    {
+        var store = new TransferQueueStore(_data);
+        var closed = 0;
+        var handoff = new WindowHandoff(HandoffTarget.Update, () => (0, 0), () => false,
+            () => Task.FromResult(UpdateTransferCheckpoint.Capture(_data, default)),
+            () => Task.FromResult<UpdateWorkspaceCheckpoint?>(new(new string('a', 64), () => true)),
+            () => closed++);
+        Assert.Null(await handoff.PrepareAsync());
+        using (store.Reserve([Source], Path.GetDirectoryName(Target)!, false)) { }
+        var before = Snapshot();
+        Assert.Contains("transfers changed", await handoff.CloseAfterLaunchAsync());
+        Assert.Equal(0, closed);
+        Assert.Null(await handoff.PrepareAsync());
+        Assert.Null(await handoff.CloseAfterLaunchAsync());
+        Assert.Equal(1, closed);
+        Assert.Equal(before, Snapshot());
+    }
+
+    [Fact]
+    public void AnArchivedOriginalCannotReplaceTheIdenticalLiveJobInACheckpoint()
+    {
+        var store = new TransferQueueStore(_data);
+        Guid id;
+        using (var job = store.Reserve([Source], Path.GetDirectoryName(Target)!, false))
+            id = job.Header.Id;
+        Directory.CreateDirectory(Queue);
+        var first = UpdateTransferCheckpoint.Capture(_data, default);
+        File.Move(store.TicketPrefix(id) + ".queue", Path.Combine(Profile, $"legacy-{id:N}.saved"));
+        var second = UpdateTransferCheckpoint.Capture(_data, default);
+        Assert.NotEqual(first, second);
+        Assert.Equal(second, UpdateTransferCheckpoint.Capture(_data, default));
     }
 
     [Theory]
     [InlineData("PRAGMA user_version=4;")]
     [InlineData("UPDATE job SET total=11;")]
+    [InlineData("UPDATE items SET target=target||char(0)||'different';")]
+    [InlineData("UPDATE items SET source=CAST(source AS BLOB);")]
     [InlineData("CREATE TRIGGER changed AFTER INSERT ON job BEGIN SELECT 1; END;")]
     [InlineData("PRAGMA journal_mode=WAL;")]
     public void SavedJobsUseTheirRealHeaderAndLeaseWithoutResuming(string damage)
@@ -50,6 +110,44 @@ public sealed class UpdateTransferCheckpointTests : IDisposable
     }
 
     [Fact]
+    public void AValidHeaderCannotHideDamageToALaterItemOrAnArchivedJob()
+    {
+        var store = new TransferQueueStore(_data);
+        Guid id;
+        using (var ticket = store.Reserve([Source, @"Q:\offline\second"], Path.GetDirectoryName(Target)!, false))
+            id = ticket.Header.Id;
+        var path = store.TicketPrefix(id) + ".queue";
+        Verify();
+        using (var db = new LocalDatabase(path)) db.Execute("UPDATE items SET checksum=checksum+1 WHERE position=1");
+        var snapshot = Snapshot();
+        Assert.Throws<InvalidDataException>(Verify);
+        Assert.Equal(snapshot, Snapshot());
+
+        Directory.CreateDirectory(Queue);
+        File.Move(path, Path.Combine(Profile, $"legacy-{id:N}.saved"));
+        Assert.Throws<InvalidDataException>(Verify);
+    }
+
+    [Fact]
+    public void AProjectedReceiptWithoutAnEngineRecordCannotAuthorizeSetup()
+    {
+        Proposal();
+        var history = Path.Combine(Profile, "copy-history.db");
+        using (var db = new LocalDatabase(history))
+        {
+            LocalCopyPilot.EnsureHistory(db);
+            db.Execute("""
+                INSERT INTO copy_history(receipt_id,operation_id,attempt_id,intent_digest,status,source,
+                    destination,revision,source_revision,sequence,reason,undo_eligible)
+                VALUES('receipt','orphan','attempt','digest','completed','source','destination','revision','a',2,'published',1)
+                """);
+        }
+        var snapshot = Snapshot();
+        Assert.Throws<InvalidDataException>(Verify);
+        Assert.Equal(snapshot, Snapshot());
+    }
+
+    [Fact]
     public void ArchivedOriginalKeepsItsGuidAndMustRemainReadable()
     {
         var store = new TransferQueueStore(_data);
@@ -64,24 +162,16 @@ public sealed class UpdateTransferCheckpointTests : IDisposable
         Assert.Throws<InvalidDataException>(Verify);
     }
 
-    [Theory]
-    [InlineData(1)]
-    [InlineData(4)]
-    [InlineData(8)]
-    public void AcceptedCrossVolumeFolderAndCatalogMustIdentifyTheSameOperation(int version)
+    [Fact]
+    public void AcceptedCrossVolumeFolderAndCatalogMustIdentifyTheSameOperation()
     {
         var (id, path) = Proposal();
         // Construct the persisted production layout without touching either drive.
         var digest = LocalCopyPilot.Checksum("cross-folder-proposal-v1", id.ToString("N"), Source,
             Target, "a.1.0.1", "b.2.0.2", "a.3.0.3.0.4");
         using (var db = new LocalDatabase(path))
-            db.Execute($"PRAGMA user_version=12; UPDATE proposal SET accepted=1, checksum='{digest}';");
-        using (var db = new LocalDatabase(Catalog))
-            db.Execute($"""
-                PRAGMA user_version={version};
-                UPDATE profile SET jobs=1, high_water=1;
-                INSERT INTO changes VALUES(1,'{id:N}',1);
-                """);
+            db.Execute($"PRAGMA user_version=12; UPDATE proposal SET checksum='{digest}';");
+        Accept(id, path, "cross-folder-v1:create-only");
         File.WriteAllBytes(Path.ChangeExtension(path, ".busy"), []);
         var snapshot = Snapshot();
         Verify();
@@ -159,9 +249,17 @@ public sealed class UpdateTransferCheckpointTests : IDisposable
         using var db = new LocalDatabase(Catalog);
         db.Execute("""
             PRAGMA user_version=1;
-            CREATE TABLE profile(id INTEGER PRIMARY KEY, jobs INTEGER, high_water INTEGER);
-            INSERT INTO profile VALUES(1,0,0);
-            CREATE TABLE changes(seq INTEGER PRIMARY KEY, operation TEXT, phase INTEGER);
+            CREATE TABLE profile(id INTEGER PRIMARY KEY, jobs INTEGER, high_water INTEGER,version INTEGER,frozen INTEGER);
+            INSERT INTO profile VALUES(1,0,0,0,0);
+            CREATE TABLE changes(seq INTEGER PRIMARY KEY, operation TEXT, phase INTEGER,
+                digest TEXT, body TEXT, checksum TEXT, UNIQUE(operation,phase));
+            CREATE TABLE pending(operation TEXT PRIMARY KEY, destination TEXT, checksum TEXT);
+            CREATE TABLE commands(id TEXT PRIMARY KEY, expected INTEGER, frozen INTEGER);
+            CREATE TABLE cancellations(id TEXT PRIMARY KEY, operation TEXT UNIQUE, expected INTEGER);
+            CREATE TABLE skips(id TEXT PRIMARY KEY, operation TEXT UNIQUE, version TEXT);
+            CREATE TABLE pauses(id TEXT PRIMARY KEY, operation TEXT, expected INTEGER, paused INTEGER, UNIQUE(operation,expected));
+            CREATE VIEW used_commands AS SELECT id FROM commands UNION ALL SELECT id FROM cancellations
+                UNION ALL SELECT id FROM skips UNION ALL SELECT id FROM pauses;
             """);
         return (id, path);
     }

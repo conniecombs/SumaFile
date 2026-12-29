@@ -14,11 +14,26 @@ pub struct UpdateOffer {
     size: u64,
     #[serde(rename = "profileSha256")]
     pub(super) profile_sha256: Option<String>,
+    #[serde(rename = "transfersSha256")]
+    pub(super) transfers_sha256: Option<String>,
+    #[serde(rename = "installationSha256")]
+    installation_sha256: Option<String>,
 }
 
 const CHANGED: &str = "The update changed. Check for updates again before installing.";
 
 impl UpdateOffer {
+    pub(super) fn confirm_source(&self, current: &str) -> Result<(), String> {
+        if self.installation_sha256.as_deref() == Some(current) {
+            Ok(())
+        } else {
+            Err(
+                "The installed files or selected components changed. Check for updates again."
+                    .into(),
+            )
+        }
+    }
+
     pub(super) fn confirm<'a>(
         &self,
         manifest: &'a LatestManifest,
@@ -71,6 +86,12 @@ mod tests {
         .unwrap();
         let checked: UpdateOffer = serde_json::from_value(offer.clone()).unwrap();
         checked.recheck(&manifest, &signature).unwrap();
+        let source = "c".repeat(64);
+        assert!(checked.confirm_source(&source).is_err());
+        offer["installationSha256"] = json!(source);
+        let bound: UpdateOffer = serde_json::from_value(offer.clone()).unwrap();
+        bound.confirm_source(&source).unwrap();
+        assert!(bound.confirm_source(&"d".repeat(64)).is_err());
         for (field, change) in [
             ("version", json!("0.9.8")),
             ("channel", json!(null)),

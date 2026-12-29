@@ -457,7 +457,7 @@
     },
     "UpdateInfo": {
       "source": "crates/simplefile-core/src/models.rs",
-      "fields": ["version", "date", "body", "installable", "channel", "url", "sha256", "size"]
+      "fields": ["version", "date", "body", "installable", "installation_sha256", "channel", "url", "sha256", "size"]
     },
     "AppAboutInfo": {
       "source": "crates/simplefile-core/src/models.rs",

@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using SimpleFile.Core;
+using SimpleFile.Core.Storage;
 using Xunit;
 
 namespace SimpleFile.Tests;
@@ -82,5 +83,51 @@ public sealed partial class BackgroundEngineTests
         await Probe(0);
         using (WriterModeGate.EnterInstallation()) { }
         Checked("installation gate");
+        await CheckSetupCheckpointAsync(root, app, ct);
+        Checked("post-exit checkpoint");
+    }
+
+    // Exercise the exact parser and the service extracted by Setup under
+    // the real installation mutex. The probe has no installation section.
+    private static async Task CheckSetupCheckpointAsync(string root, string app, CancellationToken ct)
+    {
+        using var profile = new TestProfile(root, "checkpoint # 📁");
+        var data = SumaFilePaths.DataDirectory;
+        var path = Path.Combine(data, "metadata.db");
+        using (var db = new LocalDatabase(path))
+            db.Execute("CREATE TABLE settings(key TEXT PRIMARY KEY, value TEXT)");
+        var settings = UpdateWorkspaceCheckpoint.Digest(
+            UpdateProfileSettings.Keys.ToDictionary(key => key, _ => (string?)null));
+        // No installation is registered by the non-installing gate probe.
+        string Current() => settings + UpdateTransferCheckpoint.Capture(data, ct) + new string('a', 64);
+        async Task Check(string value, int expected, string prefix = "")
+        {
+            var start = new ProcessStartInfo(Path.Combine(app, "installation-probe.exe"))
+            {
+                UseShellExecute = false, CreateNoWindow = true, WorkingDirectory = app,
+                Arguments = "/S " + prefix + "/SumaFileUpdateV2=" + value + " /D=" + app,
+            };
+            start.Environment["SUMAFILE_PROBE_EVENTS"] = "";
+            using var probe = Process.Start(start)!;
+            await probe.WaitForExitAsync(ct);
+            Assert.Equal(expected, probe.ExitCode);
+            using var released = WriterModeGate.EnterInstallation();
+        }
+        var empty = Current();
+        await Check(empty, 0);
+        await Check(empty[..128], 6);
+        await Check(empty[..^1], 6);
+        await Check(empty.ToUpperInvariant(), 6);
+        await Check(empty + " /Git=0", 6);
+        await Check(empty, 6, "/SumaFileUpdate ");
+        var store = new TransferQueueStore(data);
+        using (store.Reserve([@"Q:\offline\file"], @"Z:\offline", false)) { }
+        await Check(empty, 6);
+        var saved = Current();
+        await Check(saved, 0);
+        using (var db = new LocalDatabase(path))
+            db.Execute("INSERT INTO settings VALUES('lastPath','changed after launch')");
+        await Check(saved, 6);
+        Assert.Equal(saved, Current());
     }
 }

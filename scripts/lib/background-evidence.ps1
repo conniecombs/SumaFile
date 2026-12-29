@@ -63,11 +63,13 @@ function Get-BackgroundObservations($Modes) {
         'MonitorAdoptsTheFrozenEngineWithoutReopeningAdmission/desktop adoption'
         'InterruptedConflictRequiresFreshConsentAndLeavesIndependentCopiesRunning/desktop conflict'
         'QueuedMoveNeedsFreshConsentAndSurvivesRestartWithOneUndoableReceipt/desktop saved move'
+        'QueuedMoveNeedsFreshConsentAndSurvivesRestartWithOneUndoableReceipt/desktop move checkpoint'
         'HistoryPagesKeepTheOriginalReceiptsWhileNewCopiesFinish/desktop history'
         'InterruptedReceiptCanBeCheckedWithoutRestartingOrRepeatingPublication/desktop receipt'
     }
     if ($Modes.installationGate) {
         'InstallationExcludesMaintenanceAndWaitsForVoluntaryExit/installation gate'
+        'InstallationExcludesMaintenanceAndWaitsForVoluntaryExit/post-exit checkpoint'
         'WriterLeaseSurvivesOwnerDeathAndExcludesMaintenanceUntilChildExit/writer held'
         'WriterLeaseSurvivesOwnerDeathAndExcludesMaintenanceUntilChildExit/writer released'
     }

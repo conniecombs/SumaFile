@@ -107,12 +107,7 @@ fn installation() -> std::io::Result<OwnedHandle> {
 // Must match BackgroundRelease.cs and SumaFilePaths.DataDirectory. Check
 // under the incompatible kernel handle, before opening any ordinary store.
 fn ordinary_release() -> Result<(), String> {
-    use std::path::PathBuf;
-    let data = std::env::var_os(sumafile_transfer::app_data::APP_DATA_DIR_ENV)
-        .map(PathBuf::from)
-        .filter(|p| p.is_absolute())
-        .or_else(|| std::env::var_os("LOCALAPPDATA").map(|p| PathBuf::from(p).join("SumaFile")))
-        .ok_or("Missing SumaFile profile")?;
+    let data = sumafile_transfer::app_data::desktop_data_dir().ok_or("Missing SumaFile profile")?;
     if matches!(released(&data.join("background-v1")), Ok(true)) {
         Ok(())
     } else {

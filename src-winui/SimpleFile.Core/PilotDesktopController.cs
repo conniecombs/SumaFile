@@ -360,19 +360,6 @@ internal sealed partial class PilotDesktopController(string root, string profile
 
     internal static void ValidateHistory(LocalCopySnapshot snapshot, LocalCopyHistory history)
     {
-        static bool SamePublication(LocalCopyReceipt receipt, string? current)
-        {
-            var original = receipt.Revision;
-            // Six hex fields, at most 128 bits apiece, plus separators.
-            if (original is null || current is null || current.Length > 6 * 32 + 5) return false;
-            if (receipt.Reason == "verifiedMove") return LocalCopyPilot.SameMovedFile(original, current);
-            int end = original.LastIndexOf('.');
-            var fields = current.Split('.');
-            return fields.Length == 6 && fields.All(f => f.Length is > 0 and <= 32 && f.All(char.IsAsciiHexDigit))
-                && end == current.LastIndexOf('.')
-                && original.AsSpan(0, end).SequenceEqual(current.AsSpan(0, end));
-        }
-
         if (history is null || history.Epoch != snapshot.Epoch || history.OperationId != snapshot.OperationId
             || snapshot is not { Acknowledged: true, Receipt.UndoEligible: true }
             || history.Version is < 0 or > 64
@@ -383,8 +370,8 @@ internal sealed partial class PilotDesktopController(string root, string profile
             {
                 "copied" or "moved" => history.Version == 0 && history.Revision == snapshot.Receipt.Revision &&
                     (history.State == "moved") == (snapshot.Receipt.Reason is "moved" or "verifiedMove"),
-                "undone" => history.Version % 2 == 1 && SamePublication(snapshot.Receipt, history.Revision),
-                "restored" => history.Version > 0 && history.Version % 2 == 0 && SamePublication(snapshot.Receipt, history.Revision),
+                "undone" => history.Version % 2 == 1 && TransferHistoryLedger.SamePublication(snapshot.Receipt, history.Revision),
+                "restored" => history.Version > 0 && history.Version % 2 == 0 && TransferHistoryLedger.SamePublication(snapshot.Receipt, history.Revision),
                 "needsReview" => history.Version > 0 && history.Revision is null,
                 _ => false,
             }))

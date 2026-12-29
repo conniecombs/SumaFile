@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { setupReaders } from './lib/updater-artifacts.mjs';
+import { setupReaders, setupSchema } from './lib/updater-artifacts.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -36,11 +36,27 @@ const updater = readText('crates/simplefile-core/src/updater.rs');
 const profile = readText('crates/simplefile-core/src/updater/profile.rs');
 const transfers = readText('src-winui/SimpleFile.Core/TransferStorage.cs');
 const generation = readText('crates/simplefile-core/src/updater/generation.rs');
+const inventory = readText('crates/simplefile-core/src/updater/transfers.rs');
+const gate = readText('packaging/winui/UpdateHandoff.nsh');
+const checkpoint = readText('packaging/winui/UpdateCheckpoint.nsh');
+const readiness = readText('scripts/lib/setup-readiness.ps1');
+const setup = readText('packaging/winui/sumafile-winui.nsi');
+const commandLine = readText('crates/simplefile-core/src/writer_child/windows.rs');
 const retention = readText('crates/simplefile-service/src/local_copy/retention.rs');
 const engineLimit = retention.match(/const MAX_IDENTITIES: i64 = ([\d_]+);/u)?.[1];
 const desktopLimit = transfers.match(/const int MaxIdentities = ([\d_]+);/u)?.[1];
-if (!engineLimit || engineLimit.replaceAll('_', '') !== desktopLimit?.replaceAll('_', '')) {
+const inventoryLimit = inventory.match(/const JOBS: usize = ([\d_]+);/u)?.[1];
+if (!engineLimit || [desktopLimit, inventoryLimit].some(limit => limit?.replaceAll('_', '') !== engineLimit.replaceAll('_', ''))) {
   fail('The updater must support the full transfer identity limit, including compacted receipts.');
+}
+const serviceSchema = Number(generation.match(/const SETUP_SCHEMA: u16 = (\d+);/u)?.[1]);
+const handoff = '/SumaFileUpdateV' + setupSchema + '=';
+if (serviceSchema !== setupSchema || ![gate, commandLine].every(file => file.includes(handoff)) ||
+    !setup.includes('!insertmacro VerifyUpdateCheckpoint ') || !setup.includes('!insertmacro VerifyUpdateSource') ||
+    !checkpoint.includes('--verify-setup-checkpoint') || !checkpoint.includes('--verify-setup-source') ||
+    !checkpoint.includes('--verify-setup-trial') || !readiness.includes('--verify-setup-trial') ||
+    !readiness.includes('--verify-setup-inventory') || !packages.includes('Test-SetupInventory')) {
+  fail('The signed Setup generation must match the launch switch, post-exit checks and packaged reader.');
 }
 const formats = ['WorkspaceLayout', 'WorkspaceProfile', 'SavedWorkspaceLayout', 'KeyboardShortcutMap', 'CommandSurfaceLayout'];
 const desktopReaders = formats.map(name => {
@@ -95,6 +111,8 @@ for (const snippet of [
 }
 for (const snippet of [
   'RequireUpdaterSignature',
+  'scripts/setup-inventory.mjs',
+  '/DSETUP_INVENTORY=',
   'sign-update-payload.mjs',
   '--setup-version=$version',
   '--generation-signature=$generationSignature',

@@ -119,22 +119,30 @@ export function replayBridgeSelection(version, saved, staged, report) {
   if (!index || !matches(JSON.stringify(catalog) + '\r\n', index.bytes, index.sha256) ||
       !isDeepStrictEqual(saved, summary(catalog, report, saved.bundles)))
     throw new Error('Mismatched archived predecessor ' + version);
+  // The generated uninstaller and the extractor's helpers have no source
+  // counterpart in the publisher's signed file list.
+  const files = catalog.Files.filter(row => row.Path !== 'uninstall.exe')
+    .map(({ Path: path, Bytes: bytes, Sha256: sha256 }) => ({ path, bytes, sha256 }));
+  return { version, setupSha256: catalog.SetupSha256, files, lists };
 }
 
-async function replayBridgeEvidence(results) {
+export async function replayBridgeEvidence(results) {
   const proof = JSON.parse(await readFile(join(results, 'pilot-evidence.json'), 'utf8'));
   if (!Array.isArray(proof.bridgeSources) || proof.bridgeSources.length !== masks.size)
     throw new Error('Expected three archived predecessors');
+  const sources = [];
   for (const [index, version] of [...masks.keys()].entries()) {
     const report = JSON.parse(await readFile(join(results, 'bridge-' + version + '.json'), 'utf8'));
-    replayBridgeSelection(version, proof.bridgeSources[index], proof.files, report);
+    sources.push(replayBridgeSelection(version, proof.bridgeSources[index], proof.files, report));
   }
-  return true;
+  if (new Set(sources.map(row => row.setupSha256)).size !== sources.length)
+    throw new Error('Repeated predecessor installer');
+  return sources;
 }
 
 if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) {
   const args = process.argv.slice(2);
-  const output = args[0] === '--recheck' ? await replayBridgeEvidence(args[1]) :
+  const output = args[0] === '--recheck' ? (await replayBridgeEvidence(args[1])).length === masks.size :
     args[0] === '--verify' ? await checkBridgeEvidence(args[1], args[2]) : await inspectBridgePackage(...args);
   console.log(JSON.stringify(output));
 }

@@ -1,10 +1,11 @@
 #requires -Version 7.2
 # Compare all three local delivery formats without installing them.
 # -TestLauncher also tries the portable files in a disposable local workspace.
+# -TestSetupGate compiles the signed Setup reader path into a non-installing NSIS probe.
 [CmdletBinding()]
 # -TestCommands uses Windows UI Automation with that copy and disposable folders.
 param([string]$SevenZip = '7z.exe', [switch]$WriteHashes, [switch]$TestLauncher,
-    [switch]$TestCommands, [switch]$RequireUpdaterSignature, [string]$BackgroundResults,
+    [switch]$TestCommands, [switch]$TestSetupGate, [switch]$RequireUpdaterSignature, [string]$BackgroundResults,
     [string]$PilotResults, [string]$CandidateReport, [ValidateNotNullOrEmpty()][string]$TransferResults)
 
 Set-StrictMode -Version 3.0
@@ -26,6 +27,7 @@ $dist = "$root\dist\winui"
 $payload = "$dist\payload"
 $verifyArgs = @("$PSScriptRoot\check-winui-updater.mjs")
 if ($RequireUpdaterSignature) { $verifyArgs += '--require-signature' }
+if ($TestSetupGate -and !$RequireUpdaterSignature) { throw 'Use -TestSetupGate with -RequireUpdaterSignature.' }
 $verifiedUpdater = & node @verifyArgs
 if ($LASTEXITCODE -ne 0) { throw 'The local updater files failed verification.' }
 $updater = $verifiedUpdater | ConvertFrom-Json
@@ -56,6 +58,15 @@ function Read-Payload([string]$Path, [switch]$Nsis) {
 function Assert-PayloadMatches([string]$Label, [string]$Path, [switch]$Nsis) {
     if (-not $Nsis) { Assert-WinUIPayloadOwnership -Path $Path }
     $actual = Read-Payload -Path $Path -Nsis:$Nsis
+    if ($Nsis -and $updater.installReady) {
+        # These two files belong to signed Setup only. Reconstruct their
+        # exact contents from the independently extracted portable files.
+        & node "$PSScriptRoot\setup-inventory.mjs" verify $updater.version $portable $extraPlugins $Path
+        if ($LASTEXITCODE) { throw 'The signed Setup inventory does not match this release.' }
+        foreach ($name in 'SumaFile.Setup.inventory.json','SumaFile.Setup.inventory.json.sig') {
+            if (!$actual.Remove($name)) { throw "Missing Setup file $name" }
+        }
+    }
     foreach ($file in $expected.Keys) {
         if (-not $actual.ContainsKey($file)) { throw "$Label is missing $file" }
         if ($actual[$file] -cne $expected[$file]) { throw "$Label has a different SHA-256 for $file" }
@@ -241,6 +252,13 @@ try {
     & $program x -y "-o$work\setup" $setup | Out-Null
     if ($LASTEXITCODE) { throw "7-Zip failed to extract the installer with code $LASTEXITCODE." }
     Assert-PayloadMatches 'NSIS setup' "$work\setup" -Nsis
+    if ($updater.installReady) {
+        . "$PSScriptRoot\lib\setup-readiness.ps1"
+        Test-SetupInventory "$work\setup" $work $portable $extraPlugins -TestGate:$TestSetupGate
+        if ($candidate) {
+            $runs.delivery = Read-CandidateDelivery $runs.pilot $PilotResults $updater.version $portable $extraPlugins "$work\setup"
+        }
+    }
     . "$PSScriptRoot\lib\msi-image.ps1"
     # An administrative image always contains every feature. Check the
     # compiled ownership of each staged file before extracting that image.
@@ -274,6 +292,7 @@ try {
             schema=1; scope='Local candidate cross-check'; releaseQualified=$false
             utc=[DateTime]::UtcNow.ToString('o'); testSource=$source; runs=$runs; packages=$packages; updater=$updater
             plugins=$plugins.results
+            setupGate=[bool]$TestSetupGate
             launcher=[bool]($TestLauncher -or $TestCommands); commands=[bool]$TestCommands
         }
         $record | ConvertTo-Json -Depth 12 | Out-File -LiteralPath $CandidateReport -Encoding utf8 -NoClobber

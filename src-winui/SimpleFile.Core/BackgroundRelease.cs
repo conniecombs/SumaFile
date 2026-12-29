@@ -9,7 +9,7 @@ namespace SimpleFile.Core;
 // child, invalidating the last release even if an old file survives a crash.
 internal static class BackgroundRelease
 {
-    private const string Release = "ordinary-release.sha256";
+    internal const string Release = "ordinary-release.sha256";
 
     internal static void Publish(string profile, string generation)
     {

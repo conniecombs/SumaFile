@@ -43,15 +43,18 @@ verified path. A scan alone cannot fence legacy clients on a shared profile.
   A normal [window close](../../src-winui/SimpleFile.App/MainWindow.TransferQueue.cs#L34-L53)
   waits up to five seconds for pending queue writes. Forced termination can bypass
   that wait and [window cleanup](../../src-winui/SimpleFile.App/MainWindow.xaml.cs#L1368-L1424).
-* [The service](../../crates/simplefile-core/src/updater.rs#L74-L172)
+* [The service](../../crates/simplefile-core/src/updater.rs)
   [checks Setup registration](../../crates/simplefile-core/src/updater/ownership.rs)
   and the running folder before an automatic upgrade. Older clients may
-  check only for an adjacent `uninstall.exe`. The service reloads unsigned
-  `latest-winui.json`, requires a newer version within the 0.x line for 0.x
-  clients, rejects explicit `install_ready=false` and checks the release URL
-  and filename. It checks declared size, SHA-256, detached Ed25519 signature
-  and numeric PE product version. [Launch](../../crates/simplefile-core/src/updater.rs#L513-L620)
-  returns after spawning setup with `/S /SumaFileUpdate` and a final unquoted `/D=<running service folder>`.
+  check only for an adjacent `uninstall.exe`. The current client verifies a
+  signed source inventory, version, all six selections and physical identities.
+  It requires a newer version within the 0.x line for 0.x clients, an
+  installable signed generation, the release URL, filename, declared size,
+  SHA-256, detached Ed25519 signature and numeric PE product version.
+  [Launch](../../crates/simplefile-core/src/writer_child/windows.rs)
+  returns after spawning Setup with `/S /SumaFileUpdateV2=<token>` and a
+  final unquoted `/D=<running service folder>`. Three digests bind the saved
+  settings, transfers and installed source to that handoff.
   The caller gets no setup completion or health result.
 * The [installation gate](../../packaging/winui/InstallationGate.nsh)
   uses the same volume serial and directory file index as both launchers.
@@ -60,6 +63,14 @@ verified path. A scan alone cannot fence legacy clients on a shared profile.
   update. Manual Setup and uninstall refuse a busy gate immediately.
   An existing mutex, unknown object type or inaccessible folder cannot
   authorize maintenance. Only the successful creator proceeds.
+* [Checked Setup](../../packaging/winui/UpdateCheckpoint.nsh) waits for a
+  voluntary exit, extracts the signed host privately and requires the new
+  service and desktop to read the stopped profile. It rechecks the
+  original installation and component choices before extraction in place.
+  Exercise the reader branch without installing or reading HKCU with
+  `scripts/verify-winui-packages.ps1 -RequireUpdaterSignature -TestSetupGate`.
+  Run it separately from the engine and pilot suites. All three respect
+  the account writer gate even when each has a different test directory.
 * [Setup and Uninstall](../../packaging/winui/sumafile-winui.nsi) share a
   [folder check](../../packaging/winui/SetupOwnership.nsh) before and after
   process shutdown. A first install needs a missing or empty local folder.
@@ -78,9 +89,9 @@ verified path. A scan alone cannot fence legacy clients on a shared profile.
   older setups. Silent success relaunches a stopped legacy window or a
   requested in-app update. See the [release guide](UPDATER_RELEASE.md).
 * Setup replaces bundled and optional setup-owned plugin directories in place.
-  [Six selection flags](../../packaging/winui/sumafile-winui.nsi#L166-L228)
+  [Six selection flags](../../packaging/winui/sumafile-winui.nsi)
   load for the registered path, with explicit switches taking precedence.
-  [Registration and uninstall](../../packaging/winui/sumafile-winui.nsi#L230-L275)
+  [Registration and uninstall](../../packaging/winui/sumafile-winui.nsi)
   point shortcuts directly at the app and permit recursive removal of the
   registered root, including plugin data. Never use uninstall as a migration step.
 

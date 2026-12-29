@@ -77,15 +77,22 @@ function New-Fixture([string]$Source, [string]$Label, [string]$Version) {
             Replace('$LOCALAPPDATA\Programs\SumaFile-WinUI', $nsis).
             Replace('!define MsiKey "Software\SumaFile\WinUI"', '!define MsiKey "' + $msiKey + '"').
             Replace('SetCompressor /SOLID lzma', 'SetCompressor zlib')
-        if ($text.Contains('!include "SetupOwnership.nsh"')) {
-            if (!$text.Contains('!define MsiKey "' + $msiKey + '"')) { throw 'Unexpected MSI ownership key.' }
-            Copy-Item -LiteralPath "$Source\packaging\winui\SetupOwnership.nsh" -Destination $dir
+        if ($text.Contains('!include "SetupOwnership.nsh"') -and !$text.Contains('!define MsiKey "' + $msiKey + '"')) {
+            throw 'Unexpected MSI ownership key.'
+        }
+        foreach ($header in 'SetupOwnership.nsh','InstallationGate.nsh','UpdateHandoff.nsh','SetupHost.nsh') {
+            if ($text.Contains('!include "' + $header + '"')) {
+                Copy-Item -LiteralPath "$Source\packaging\winui\$header" -Destination $dir
+            }
         }
         $text = $text -replace '(?m)^.*\$(?:SMPROGRAMS|DESKTOP).*$',''
         $text = $text -replace '(?ms)^Function \.onInstSuccess.*?^FunctionEnd',''
-        $text = $text -replace '(?m)^.*(?:InstalledProcesses\.nsh|DefineStopInstalledProcesses|Call (?:un\.)?StopInstalledProcesses|Var WasRunning).*$',''
+        # This is a manual component test. Do not compile a service launcher
+        # or allow a checked handoff into the isolated registration fixture.
+        $text = $text -replace '(?m)^.*!insertmacro VerifyUpdate(?:Checkpoint|Source)\b.*$','      Abort'
+        $text = $text -replace '(?m)^.*(?:InstalledProcesses\.nsh|UpdateCheckpoint\.nsh|DefineProcessScan|DefineStopInstalledProcesses|Call (?:un\.)?(?:WaitFor|Stop)InstalledProcesses|Var WasRunning).*$',''
         if (!$text.Contains('InstallDir "' + $nsis + '"') -or !$text.Contains('!define PluginKey "' + $nsisKey + '"') -or
-            $text -match 'SumaFile-WinUI|CreateShortCut|StopInstalledProcesses|\$LOCALAPPDATA|\$DESKTOP|\$SMPROGRAMS|\bExec\b') {
+            $text -match 'SumaFile-WinUI|CreateShortCut|InstalledProcesses|VerifyUpdate(?:Checkpoint|Source)|\$LOCALAPPDATA|\$DESKTOP|\$SMPROGRAMS|\bExec(?:Wait|ToStack)?\b') {
             throw 'Unexpected NSIS definition. Review fixture isolation before running.'
         }
         [IO.File]::WriteAllText("$dir\fixture.nsi", $text)

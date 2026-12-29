@@ -36,6 +36,7 @@ public sealed partial class LocalCopyPilotTests
             // The test service is uninstalled. Force the stale request over
             // the real pipe to prove the service independently refuses it.
             check.Installable = true;
+            check.InstallationSha256 = new string('f', 64);
             var offer = Assert.IsType<UpdateOffer>(UpdateInstallGuard.Capture(check));
             PublishLocalSetup(fixture, !withdraw, withdraw ? 'a' : 'b');
             var error = await Assert.ThrowsAsync<IpcException>(() => client.InstallUpdateAsync(offer, ct));
@@ -80,6 +81,8 @@ public sealed partial class LocalCopyPilotTests
     [LocalCopyServiceTheory]
     [InlineData("missing")]
     [InlineData("changed")]
+    [InlineData("missing-queue")]
+    [InlineData("queue-changed")]
     [InlineData("current")]
     public async Task CheckedUpdateOfferBindsTheSavedProfileOverTheOrdinaryPipe(string state)
     {
@@ -90,9 +93,17 @@ public sealed partial class LocalCopyPilotTests
             var info = Assert.IsType<UpdateInfo>(await client.CheckForUpdateAsync(ct));
             Assert.False(info.Installable);
             info.Installable = true;
+            info.InstallationSha256 = new string('f', 64);
             var offer = Assert.IsType<UpdateOffer>(UpdateInstallGuard.Capture(info));
             var saved = await SaveUpdateWorkspaceAsync(client, ct);
             if (state != "missing") offer = offer with { ProfileSha256 = saved.ProfileSha256 };
+            var data = Path.Combine(fixture.Root, "independent");
+            var queue = new TransferQueueStore(data);
+            using (queue.Reserve([fixture.Input("offline")], Path.Combine(fixture.Root, "output"), false)) { }
+            if (state != "missing-queue")
+                offer = offer with { TransfersSha256 = UpdateTransferCheckpoint.Capture(data, ct) };
+            if (state == "queue-changed")
+                using (queue.Reserve([fixture.Input("next")], Path.Combine(fixture.Root, "output"), false)) { }
             if (state == "changed") await client.SetDbSettingAsync("lastPath", "newer", ct);
             var error = await Assert.ThrowsAsync<IpcException>(() => client.InstallUpdateAsync(offer, ct));
             // A matching profile must still pass the publisher checks.
@@ -101,7 +112,13 @@ public sealed partial class LocalCopyPilotTests
                 Assert.True(error.Message.Contains("not configured") ||
                     error.Message.Contains("does not confirm compatibility"), error.Message);
             else
-                Assert.Contains(state == "missing" ? "Save the workspace" : "workspace or settings changed", error.Message);
+                Assert.Contains(state switch
+                {
+                    "missing" => "Save the workspace",
+                    "missing-queue" => "Check saved transfers",
+                    "queue-changed" => "Saved transfers changed",
+                    _ => "workspace or settings changed",
+                }, error.Message);
             Assert.Equal(state == "changed" ? "newer" : @"R:\Café\📁", await client.GetDbSettingAsync("lastPath", ct));
         });
     }

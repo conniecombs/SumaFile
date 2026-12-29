@@ -459,15 +459,22 @@ internal static partial class LocalCopyPilot
     {
         ValidateReceiptShape(id, receipt);
         var proposal = ReadIntent(profile, id, ct, receipt, requireAcknowledged);
-        var (tag, success) = proposal.Layout switch
-        {
-            7 => ("local-move-v1:create-only:rename", "moved"),
-            9 => ("local-replace-v1:retain:staged:flush", "published"),
-            10 => ("local-move-v2:create-only:staged:retain", "verifiedMove"),
-            11 => ("local-folder-v1:create-only", "folderCreated"),
-            12 => ("cross-folder-v1:create-only", "folderCreated"),
-            _ => (CopyIntentTag, "published"),
-        };
+        ValidateOutcome(profile, proposal, receipt);
+    }
+
+    private static (string Tag, string Success) Contract(long layout) => layout switch
+    {
+        7 => ("local-move-v1:create-only:rename", "moved"),
+        9 => ("local-replace-v1:retain:staged:flush", "published"),
+        10 => ("local-move-v2:create-only:staged:retain", "verifiedMove"),
+        11 => ("local-folder-v1:create-only", "folderCreated"),
+        12 => ("cross-folder-v1:create-only", "folderCreated"),
+        _ => (CopyIntentTag, "published"),
+    };
+
+    internal static void ValidateOutcome(string profile, Intent proposal, LocalCopyReceipt receipt)
+    {
+        var (tag, success) = Contract(proposal.Layout);
         var digest = Checksum(tag, profile, proposal.Digest, receipt.SourceRevision);
         if (!proposal.Accepted || receipt.Source != proposal.Source || receipt.Destination != proposal.Destination
             || receipt.Status == "completed" && (receipt.Reason != success ||

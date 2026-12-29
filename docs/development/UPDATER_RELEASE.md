@@ -62,7 +62,12 @@ signed with the private key that matches the key it was built with.
 1. It builds `simplefile-service`. When `SIMPLEFILE_UPDATER_PUBLIC_KEY` is set
    in the environment, its value is compiled into the service as the public
    key.
-2. It takes the size and SHA-256 of the NSIS setup executable.
+2. For a signed build, it [lists the exact host and plugin files](../../scripts/setup-inventory.mjs)
+   and signs `SumaFile.Setup.inventory.json` before compiling Setup.
+   NSIS carries that file and its detached signature in both its private
+   reader trial and the installed root. Neither the portable ZIP nor MSI
+   owns this inventory. The build takes the size and SHA-256 of the
+   finished NSIS executable.
 3. When `SIMPLEFILE_SIGNING_PRIVATE_KEY` is set, it signs the setup with
    `scripts/sign-update-payload.mjs`: an Ed25519 signature over the file's
    bytes, base64-encoded, written beside the setup as a `.sig` file. With
@@ -82,7 +87,7 @@ signed with the private key that matches the key it was built with.
 
 ### Signed Setup generation
 
-An installable manifest includes `generation.schema` (currently 1), an
+An installable manifest includes `generation.schema` (currently 2), an
 ordered `readers` list and a separate Ed25519 `signature`. Each row names
 a format and the first and last versions the desktop can read. Zero
 means unversioned text or the original shortcut map. The
@@ -90,13 +95,14 @@ means unversioned text or the original shortcut map. The
 UTF-8 JSON array in this order.
 
 ```json
-["SumaFile.Setup",1,"windows-x86_64","<version>","<channel>","<url>",123,"<sha256>",[["workspace-layout",1,2],["workspace-profiles",1,1],["workspace-layouts",1,1],["shortcutOverrides",0,1],["commandSurface.layout",1,2],["lastPath",0,0],["saved-transfer",1,3],["transfer-catalog",1,8],["copy-proposal",4,5],["reviewed-transfer",7,12]]]
+["SumaFile.Setup",2,"windows-x86_64","<version>","<channel>","<url>",123,"<sha256>",[["workspace-layout",1,2],["workspace-profiles",1,1],["workspace-layouts",1,1],["shortcutOverrides",0,1],["commandSurface.layout",1,2],["lastPath",0,0],["saved-transfer",1,3],["transfer-catalog",1,8],["copy-proposal",4,5],["reviewed-transfer",7,12]]]
 ```
 
 The number after the URL is the exact Setup byte count. The
 [service](../../crates/simplefile-core/src/updater/generation.rs) requires
 the complete supported list, an explicit `install_ready=true` and a valid
-signature before offering an automatic update. A new format needs a
+signature before offering an automatic update. Schema 2 also requires
+the target to support the post-exit handoff. A new format needs a
 reader review and a release compatibility test. The manifest writer
 continues to supply the detached Setup signature for older clients.
 This declaration covers the ordinary Setup handoff only. The managed
@@ -139,6 +145,20 @@ local packages. These require an empty signature, no leftover `.sig` and
 an explicit `install_ready=false`. A signed package still requires the
 public key. An intentional hold cannot pass the signed release check.
 
+With NSIS installed, exercise the private extraction and reader path too.
+
+```powershell
+pwsh -NoProfile -File scripts/verify-winui-packages.ps1 -RequireUpdaterSignature -TestSetupGate
+```
+
+All signed checks reconstruct the inventory independently, compare the
+trial and installed files and start the extracted service and WinUI readers
+on disposable profiles. Workspace layouts 1 and 2 must pass. A future
+layout or a misdirected queued target must fail even with matching hashes.
+All four profiles must remain byte-identical. **-TestSetupGate** repeats
+those cases through a non-installing NSIS probe under its own mutex.
+It supplies a dummy source digest and never queries the host registration.
+
 ## What Settings -> Updates does
 
 SumaFile 0.8.0 starts the Public Beta series. Both the offer and install
@@ -164,18 +184,22 @@ including for older releases without a generation declaration.
 
 **Download and install** first checks [saved transfers](../../src-winui/SimpleFile.Core/UpdateTransferCheckpoint.cs)
 while ordinary mode excludes the background engine. It repeats the check
-before closing voluntarily. It reads the job headers, any archived
-handoff originals and the background proposals in place, then compares
-accepted operation IDs with the catalog. It never opens saved source
+before closing voluntarily. It checks every queued item, archived
+handoff original and background proposal in place. The
+[catalog check](../../src-winui/SimpleFile.Core/UpdateCatalogCheckpoint.cs)
+reconstructs the ordered events, verifies the receipts, reservations,
+staging and interrupted exchange records, then checks acknowledgements
+against the saved history. A cursor can lag a verified event prefix.
+An acknowledged outcome cannot be missing. The check never opens saved source
 or destination paths or takes over a job. An active lease, an incomplete
 checkpoint, an unknown format or inconsistent membership blocks the
 handoff. Ticket 6 requires the engine to finish a skip. Production can
 read cross-volume folder tickets (12) that the managed trial rejects.
 Production allows up to 16,384 tickets per queue and as many archived
 jobs, including IDs whose receipts were compacted. It checks up to
-128 MiB per database and 4 GiB in total. The pilot retains its own
-4,096-job trial limit. Setup checks compatibility without replaying receipts or
-holding a queue lock during the download.
+128 MiB per file and 4 GiB in total. The pilot retains its own
+4,096-job trial limit. No check resubmits work, advances the replay
+cursor or holds a queue lock during the download.
 
 The desktop then checks the saved workspace, named profiles,
 legacy layouts, shortcuts and command menus before saving. The main
@@ -188,15 +212,19 @@ A concurrent edit, an unreadable document or an unsupported version
 stops the handoff.
 
 The desktop calls `install_checked_update` with the version, channel, URL,
-SHA-256 and byte count captured at check time plus `profileSha256`. This
-digest binds the first six rows (the settings) in reader order using the prefix
+SHA-256 and byte count captured at check time plus three SHA-256 values.
+`profileSha256` binds the first six rows (the settings) in reader order using the prefix
 `SumaFile update profile v1` followed by a zero byte. Each key and value
 uses a four-byte signed little-endian length followed by UTF-8 bytes.
-Length −1 means a missing value. The install request contains no saved
-paths or commands. A missing digest stops automatic installation.
+Length −1 means a missing value. `transfersSha256` binds the ordered
+relative names and file digests of both queues, archived jobs, the history
+database and stopped owner records. `installationSha256` is the service's
+proof of the installed files and component choices at offer time. The
+install request contains no saved paths or commands. A missing or changed
+digest stops automatic installation.
 
 1. The service reads the manifest again and requires the same offer, a
-   newer version and a matching profile digest. A withdrawn offer stops
+   newer version and matching profile, transfer and installation digests. A withdrawn offer stops
    installation.
 2. It requires the package URL to start with
    `https://github.com/conniecombs/SumaFile/releases/`, to end with
@@ -210,11 +238,13 @@ paths or commands. A missing digest stops automatic installation.
    and digest again, verifies the Ed25519 signature against the compiled-in
    public key and checks the executable version.
 7. It fetches the manifest once more and checks the offer, signed generation,
-   installer signature and installation ownership. It rechecks the profile
+   installer signature, installation ownership and saved transfers. It rechecks the profile
    in an immediate SQLite transaction and holds that transaction and the
    verified file through process creation. Network waits finish before the
-   transaction begins. Setup starts silently (`/S /SumaFileUpdate`) with
-   the registered installation folder last.
+   transaction begins. Setup starts with `/S /SumaFileUpdateV2=<token>`
+   followed by the registered folder as the last, unquoted `/D=` argument.
+   The token concatenates the three lowercase hex digests in the order
+   above. The exact `/SumaFileUpdate` switch remains for legacy callers.
 
 The [transport](../../crates/simplefile-core/src/updater/transport.rs)
 limits decoded UTF-8 manifests to 256 KiB, including local overrides.
@@ -241,6 +271,13 @@ An in-app update waits up to 30 seconds
 for shared launch handles to close. An incomplete process scan, a live
 participant of a transfer-capable installation or an observed relaunch
 blocks replacement. Legacy installs retain their separate shutdown path.
+Under the gate, [checked Setup](../../packaging/winui/UpdateCheckpoint.nsh)
+extracts the new host into a private folder. The new service rechecks the
+stopped profile, authenticates the entire trial and launches the new
+WinUI reader without a window, migrations, plugins or ordinary startup.
+Only its explicit readiness result permits another check of the original
+installation and all six choices. Failure exits before Setup removes or
+replaces files. This is a read-only trial of the target readers.
 Silent success relaunches the app for the in-app handoff or a stopped
 legacy window. This launch does not confirm startup health.
 See the [managed bridge preflight](MANAGED_BRIDGE_PREFLIGHT.md) for the
@@ -248,13 +285,20 @@ remaining ownership and shutdown checks.
 
 ### Install kinds
 
-The in-app update runs the NSIS setup. The running service folder must match
-the current user's SumaFile-WinUI `InstallLocation` and quoted `UninstallString`.
-The updater requires ordinary app, service and uninstaller files, checks the
-local path for redirects and refuses an overlapping or incomplete MSI
-registration. A moved copy or an older installation with missing registration
-needs manual review. The updater repeats the check before starting Setup
-and uses the running folder for `/D=`. It never runs a registry command.
+The running service folder, version, display icon, quoted uninstaller,
+quiet command and six plugin choices must match the current user's NSIS
+registration. The updater checks the local path for redirects and refuses
+an overlapping or incomplete MSI registration. It never runs a registry command.
+
+The [source inventory](../../crates/simplefile-core/src/updater/inventory.rs)
+requires a valid publisher signature for the running version, exact
+membership and file hashes for the host and selected plugins. Separate
+user plugin folders, `plugins-data`, `plugin-approvals.json` and `plugins.log`
+are outside this ownership claim. The proof also binds physical file and
+directory identities, the selected components and the generated uninstaller's
+bytes. Setup generates the uninstaller locally, so its hash only detects
+change since consent. Copies without a trusted inventory need a manual
+installation of a signed Setup before this path is available.
 
 The release build reserves the root `uninstall.exe` for NSIS. Package
 verification rejects that name in the shared payload, portable ZIP and MSI.
@@ -265,7 +309,8 @@ nothing is downloaded or run.
 
 | Running copy | Result of an in-app update |
 | --- | --- |
-| NSIS install | Upgraded in place, in the folder it runs from |
+| Verified signed NSIS install | Upgraded in place, in the folder it runs from |
+| Unknown, unsigned or incomplete NSIS install | Manual review and installation |
 | MSI install | Not offered. Install the new `.msi`: its major upgrade reuses the folder the MSI remembered |
 | Portable zip | Not offered. Extract the new zip |
 

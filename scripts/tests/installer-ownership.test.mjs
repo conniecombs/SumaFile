@@ -13,13 +13,19 @@ import { compileNsisProbe } from './nsis-probe.mjs';
 const root = join(dirname(fileURLToPath(import.meta.url)), '..', '..');
 const nsis = readFileSync(join(root, 'packaging', 'winui', 'sumafile-winui.nsi'), 'utf8');
 const ownership = readFileSync(join(root, 'packaging', 'winui', 'SetupOwnership.nsh'), 'utf8');
+const host = readFileSync(join(root, 'packaging', 'winui', 'SetupHost.nsh'), 'utf8');
+const checkpoint = readFileSync(join(root, 'packaging', 'winui', 'UpdateCheckpoint.nsh'), 'utf8');
 const processes = readFileSync(join(root, 'packaging', 'winui', 'InstalledProcesses.nsh'), 'utf8');
 const product = readFileSync(join(root, 'packaging', 'winui', 'Product.wxs'), 'utf8');
 const smoke = readFileSync(join(root, 'scripts', 'smoke-winui-nsis.ps1'), 'utf8');
 const section = name => {
   const start = nsis.indexOf(`Section "${name}"`);
   assert.ok(start >= 0, `the script has the section ${name}`);
-  return nsis.slice(start, nsis.indexOf('SectionEnd', start));
+  // Keep the ordering checks on SetOutPath and File in the actual install section.
+  const body = /^!macro ExtractSetupHost ROOT\r?\n([\s\S]*?)^!macroend/mu.exec(host)?.[1];
+  assert.ok(body);
+  return nsis.slice(start, nsis.indexOf('SectionEnd', start))
+    .replace('!insertmacro ExtractSetupHost "$INSTDIR"', () => body.replaceAll('${ROOT}', '$INSTDIR'));
 };
 
 test('only extracted NSIS setup may supply a root uninstaller', () => {
@@ -66,7 +72,9 @@ test('Setup requires ownership before stopping processes or writing to an existi
   const install = section('SumaFile (required)');
   const check = install.indexOf('Call SetupOwnership');
   assert.ok(check >= 0);
-  assert.match(install, /Call SetupOwnership\s+\$\{If\} \$0 == "registered"\s+Call EnterMaintenance\s+Call SetupOwnership\s+StrCmp \$0 "registered" 0 foreign\s+Call StopInstalledProcesses/u);
+  assert.match(install, /Call SetupOwnership\s+\$\{If\} \$0 == "registered"\s+Call EnterMaintenance\s+Call SetupOwnership\s+StrCmp \$0 "registered" 0 foreign\s+\$\{If\} \$UpdateCheckpoint != ""/u);
+  assert.match(install, /Call WaitForInstalledProcesses\s+!insertmacro VerifyUpdateCheckpoint "\$\{PAYLOAD\}\\simplefile-service\.exe"\s+!insertmacro VerifyUpdateSource\s+Call RequireUpdateChoices\s+\$\{Else\}\s+Call StopInstalledProcesses\s+\$\{EndIf\}/u);
+  assert.ok(nsis.includes('!insertmacro DefineProcessScan "WaitForInstalledProcesses" "wait"'));
   assert.match(install, /Call StopInstalledProcesses[\s\S]*?Call SetupOwnership\s+StrCmp \$0 "registered" 0 foreign/u);
   assert.match(install, /\$\{ElseIf\} \$0 == "fresh"\s+StrCmp \$UpdateRequested 1 foreign\s+CreateDirectory "\$INSTDIR"\s+Call EnterMaintenance\s+Call SetupOwnership\s+StrCmp \$0 "fresh" 0 foreign\s+\$\{Else\}\s+foreign:\s+MessageBox .*\/SD IDOK\s+SetErrorLevel 2\s+Abort/u);
   for (const prefix of ['', 'un.']) {
@@ -83,6 +91,14 @@ test('Setup requires ownership before stopping processes or writing to an existi
   for (const later of ['RMDir /r "$INSTDIR\\tools\\7zip"', 'SetOutPath "$INSTDIR"', 'File /r', 'Call StopInstalledProcesses']) {
     assert.ok(install.indexOf(later) > check, `the folder is checked before ${later}`);
   }
+});
+
+test('checked updates run the new readers from private staging and refuse a failed source check', () => {
+  assert.match(nsis, /!include "SetupHost\.nsh"/u);
+  assert.doesNotMatch(host + checkpoint, /\$INSTDIR|WriteReg|RMDir|Delete |StopInstalledProcesses/u);
+  assert.match(checkpoint, /!ifdef SETUP_INVENTORY\s+!insertmacro ExtractSetupHost "\$PLUGINSDIR\\checkpoint"[\s\S]*?IfErrors checkpointFailed\s+nsExec::ExecToStack .*"\$PLUGINSDIR\\checkpoint\\simplefile-service\.exe" --verify-setup-trial \$UpdateCheckpoint/u);
+  assert.match(checkpoint, /StrCmp \$0 "0" checkpointPassed\s+checkpointFailed:\s+SetErrorLevel 6\s+Abort /u);
+  assert.match(checkpoint, /!macro VerifyUpdateSource\s+!ifdef SETUP_INVENTORY\s+nsExec::ExecToStack .*"\$PLUGINSDIR\\checkpoint\\simplefile-service\.exe" --verify-setup-source \$UpdateSource\s*'\s+Pop \$0\s+Pop \$1\s+StrCmp \$0 "0" sourcePassed\s+!endif\s+SetErrorLevel 6\s+Abort /u);
 });
 
 test('the uninstaller removes its folder whole only because of that check, and the script says so', () => {

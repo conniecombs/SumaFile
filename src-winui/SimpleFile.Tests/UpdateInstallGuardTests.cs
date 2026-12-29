@@ -1,5 +1,6 @@
 using SimpleFile.Core;
 using SimpleFile.Ipc;
+using System.Text.Json;
 using Xunit;
 
 namespace SimpleFile.Tests;
@@ -9,6 +10,7 @@ public sealed class UpdateInstallGuardTests
     private static UpdateInfo Installable() => new()
     {
         Installable = true,
+        InstallationSha256 = new string('f', 64),
         Version = "v2.3.4",
         Channel = "stable",
         Url = "https://example.invalid/SumaFile_2.3.4_x64-winui-setup.exe",
@@ -28,9 +30,27 @@ public sealed class UpdateInstallGuardTests
         update.Channel = "preview";
         update.Url = null;
         update.Sha256 = new string('b', 64);
+        update.InstallationSha256 = null;
         update.Size = 5;
         Assert.Equal(new UpdateOffer("v2.3.4", channel,
-            "https://example.invalid/SumaFile_2.3.4_x64-winui-setup.exe", new string('A', 64), 2048), offer);
+            "https://example.invalid/SumaFile_2.3.4_x64-winui-setup.exe", new string('A', 64), 2048)
+            { InstallationSha256 = new string('f', 64) }, offer);
+    }
+
+    [Fact]
+    public void InstallationProofTravelsFromTheResultToTheCheckedCommand()
+    {
+        // IPC results use snake_case. Command parameters use camelCase.
+        var checkedUpdate = JsonSerializer.Deserialize<UpdateInfo>("""
+            {"installable":true,"installation_sha256":"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+             "version":"2.3.4","url":"https://example.invalid/update.exe","size":42,
+             "sha256":"123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0"}
+            """)!;
+        var offer = Assert.IsType<UpdateOffer>(UpdateInstallGuard.Capture(checkedUpdate));
+        var wire = JsonSerializer.SerializeToElement(offer with { TransfersSha256 = new string('a', 64) });
+        Assert.Equal(checkedUpdate.InstallationSha256, wire.GetProperty("installationSha256").GetString());
+        Assert.Equal(new string('a', 64), wire.GetProperty("transfersSha256").GetString());
+        Assert.False(wire.TryGetProperty("installation_sha256", out _));
     }
 
     [Fact]
@@ -44,6 +64,10 @@ public sealed class UpdateInstallGuardTests
         }
 
         Reject(update => update.Installable = false);
+        Reject(update => update.InstallationSha256 = null);
+        Reject(update => update.InstallationSha256 = new string('c', 63));
+        Reject(update => update.InstallationSha256 = new string('C', 64));
+        Reject(update => update.InstallationSha256 = new string('z', 64));
         Reject(update => update.Version = " ");
         Reject(update => update.Channel = "");
         Reject(update => update.Url = null);
@@ -87,7 +111,7 @@ public sealed class UpdateInstallGuardTests
         using var work = new UtilityOperationRegistry();
         var settings = work.Begin("Settings");
         var handoff = new WindowHandoff(HandoffTarget.Update, () => (0, queued), () => work.HasOtherOperations(settings),
-            () => Task.CompletedTask,
+            () => Task.FromResult(new string('c', 64)),
             () => { if (++saved == 1) queued++; return SavedWorkspace(); }, () => closed++);
         Assert.NotNull(await handoff.PrepareAsync());
         Assert.Equal(0, saved);
@@ -113,7 +137,7 @@ public sealed class UpdateInstallGuardTests
     public async Task FailedSaveStopsTheUpdateBeforeLaunch()
     {
         var handoff = new WindowHandoff(HandoffTarget.Update, () => (0, 0), () => false,
-            () => Task.CompletedTask,
+            () => Task.FromResult(new string('c', 64)),
             () => throw new IOException("Save failed"), () => Assert.Fail("Unexpected close"));
         await Assert.ThrowsAsync<IOException>(handoff.PrepareAsync);
     }
@@ -126,7 +150,7 @@ public sealed class UpdateInstallGuardTests
         var current = work.Begin("Settings");
         Assert.True(old.IsCancellationRequested);
         var update = new WindowHandoff(HandoffTarget.Update, () => (0, 0), () => work.HasOtherOperations(current),
-            () => Task.CompletedTask,
+            () => Task.FromResult(new string('c', 64)),
             SavedWorkspace, () => Assert.Fail("Unexpected close"));
         Assert.NotNull(await update.PrepareAsync());
         work.Finish(old);
@@ -171,6 +195,7 @@ public sealed class UpdateInstallGuardTests
             await Task.Yield();
             if (++attempts is 1 or 4) throw new InvalidDataException("Bad transfer catalog");
             if (attempts == 2) queued++;
+            return new string('c', 64);
         }, () => { saves++; return SavedWorkspace(); }, () => closes++);
         Assert.Equal(UpdateTransferCheckpoint.Unavailable, await handoff.PrepareAsync());
         Assert.NotNull(await handoff.PrepareAsync());

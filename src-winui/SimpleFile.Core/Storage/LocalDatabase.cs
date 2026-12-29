@@ -15,6 +15,7 @@ internal sealed class LocalDatabase : SafeHandleZeroOrMinusOneIsInvalid
     private const int Row = 100;
     private const int Done = 101;
     private const string Library = "winsqlite3.dll";
+    private readonly bool _checkpoint;
     private readonly CancellationToken _token;
     private CancellationTokenRegistration _registration;
 
@@ -31,6 +32,7 @@ internal sealed class LocalDatabase : SafeHandleZeroOrMinusOneIsInvalid
         : base(true)
     {
         _token = token;
+        _checkpoint = immutable;
         token.ThrowIfCancellationRequested();
         if (!Path.IsPathFullyQualified(path)) throw new ArgumentException("Expected an absolute database path.", nameof(path));
         if (!readOnly) Directory.CreateDirectory(Path.GetDirectoryName(path)!);
@@ -161,7 +163,15 @@ internal sealed class LocalDatabase : SafeHandleZeroOrMinusOneIsInvalid
         }
         public long Long(int column) => sqlite3_column_int64(this, column);
         public int Int(int column) => checked((int)Long(column));
-        public string? String(int column) => Marshal.PtrToStringUni(sqlite3_column_text16(this, column));
+        public string? String(int column)
+        {
+            var value = Marshal.PtrToStringUni(sqlite3_column_text16(this, column));
+            // Matching only the prefix before a NUL could authorize a
+            // different filename, receipt or setting than the engine reads.
+            if (_db._checkpoint && value is not null && value.Length * 2 != sqlite3_column_bytes16(this, column))
+                throw new InvalidDataException("Embedded null in checkpoint text.");
+            return value;
+        }
         public string Text(int column) => String(column) ?? "";
     }
 
@@ -216,4 +226,7 @@ internal sealed class LocalDatabase : SafeHandleZeroOrMinusOneIsInvalid
     [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
     [DllImport(Library, CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
     private static extern IntPtr sqlite3_column_text16(Statement statement, int column);
+    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+    [DllImport(Library, CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
+    private static extern int sqlite3_column_bytes16(Statement statement, int column);
 }

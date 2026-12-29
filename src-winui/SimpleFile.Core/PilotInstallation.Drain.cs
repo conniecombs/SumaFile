@@ -116,7 +116,7 @@ internal sealed partial class PilotInstallation
         // Replay the bounded durable prefix without projecting receipts or
         // requiring a UI acknowledgement. Fail on gaps even across page boundaries.
         var operations = new Dictionary<string, string>(StringComparer.Ordinal);
-        var replay = new PilotReplayCheckpoint();
+        var replay = new TransferReplayCheckpoint();
         var receipts = replay.Receipts;
         // Bind the service's decoding of full and retained changes to the
         // exact bytes we will inspect after the owner exits.

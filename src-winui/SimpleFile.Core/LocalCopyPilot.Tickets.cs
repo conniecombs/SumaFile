@@ -181,7 +181,7 @@ internal static partial class LocalCopyPilot
         using var db = new LocalDatabase(prefix + ".queue", ct, readOnly: true);
         using var snapshot = db.BeginRead();
         var intent = ReadStoredIntent(db, profile, id);
-        if (receipt is not null) RequireTerminal(db, receipt, requireAcknowledged);
+        if (receipt is not null) RequireTerminal(db, receipt, requireAcknowledged ? true : null);
         snapshot.Commit();
         return intent;
     }
@@ -191,9 +191,14 @@ internal static partial class LocalCopyPilot
         var version = db.Scalar("PRAGMA user_version");
         if (!TransferStorage.Proposal.Supports(version) && !TransferStorage.Reviewed.Supports(version))
             throw new InvalidDataException("This queue record is not a local copy proposal.");
-        using var query = db.Prepare("SELECT id,source,destination,checksum,accepted FROM proposal");
+        using var query = db.Prepare("""
+            SELECT id,source,destination,checksum,accepted,
+                typeof(id)='text' AND typeof(source)='text' AND typeof(destination)='text'
+                AND typeof(checksum)='text' AND typeof(accepted)='integer' AND accepted IN (0,1)
+            FROM proposal
+            """);
         var operation = id.ToString("N");
-        if (!query.Read() || query.Text(0) != operation)
+        if (!query.Read() || query.Int(5) != 1 || query.Text(0) != operation)
             throw new InvalidDataException("Missing or mismatched local copy proposal.");
         var source = query.Text(1);
         var destination = query.Text(2);
@@ -232,22 +237,37 @@ internal static partial class LocalCopyPilot
         return new(source, destination, accepted == 1, digest, from, to, revision, version, version == 9 ? existing : null);
     }
 
+    internal static void RequirePendingAttempt(LocalDatabase db, string profile, Intent proposal, string digest)
+    {
+        using var row = db.Prepare("""
+            SELECT source_revision, intent_digest=?1 COLLATE BINARY AND status='accepted' COLLATE BINARY
+                AND reason='' AND revision IS NULL AND checksum=?2 COLLATE BINARY AND sequence=1 AND acknowledged=0
+                AND typeof(source_revision)='text' AND instr(source_revision,char(0))=0
+            FROM copy_attempt
+            """);
+        row.Bind(1, digest).Bind(2, Checksum(digest, "accepted", "", ""));
+        if (!row.Read() || row.Int(1) != 1 || row.Text(0) is not { Length: > 0 } revision
+            || proposal.Revision is not null && revision != proposal.Revision
+            || Checksum(Contract(proposal.Layout).Tag, profile, proposal.Digest, revision) != digest || row.Read())
+            throw new InvalidDataException("Transfer ticket and pending attempt disagree.");
+    }
+
     // The intent digest alone cannot establish the outcome. Bind the
     // projection to the terminal row in the same snapshot as the proposal.
     // An ACK may arrive after the page was frozen. It cannot disappear.
-    private static void RequireTerminal(LocalDatabase db, LocalCopyReceipt receipt, bool requireAcknowledged)
+    internal static void RequireTerminal(LocalDatabase db, LocalCopyReceipt receipt, bool? acknowledged)
     {
         using var row = db.Prepare("""
             SELECT source_revision=?1 COLLATE BINARY AND intent_digest=?2 COLLATE BINARY
                 AND status=?3 COLLATE BINARY AND reason=?4 COLLATE BINARY
                 AND revision IS ?5 COLLATE BINARY AND checksum=?6 COLLATE BINARY
-                AND sequence=2 AND acknowledged IN (0,1) AND acknowledged>=?7
+                AND sequence=2 AND acknowledged IN (0,1) AND (?7=-1 OR acknowledged=?7)
             FROM copy_attempt
             """);
         var checksum = Checksum(receipt.IntentDigest, receipt.Status, receipt.Reason, receipt.Revision ?? "");
         row.Bind(1, receipt.SourceRevision).Bind(2, receipt.IntentDigest).Bind(3, receipt.Status)
             .Bind(4, receipt.Reason).Bind(5, receipt.Revision).Bind(6, checksum)
-            .Bind(7, requireAcknowledged ? 1 : 0);
+            .Bind(7, acknowledged is null ? -1 : acknowledged.Value ? 1 : 0);
         if (!row.Read() || row.Int(0) != 1 || row.Read())
             throw new InvalidDataException("Transfer ticket and terminal receipt disagree.");
     }

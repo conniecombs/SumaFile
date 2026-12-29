@@ -150,6 +150,12 @@ export async function measureInstallerSelections(sources, target) {
   const ids = Object.keys(pin.versions).sort();
   const candidate = installerComponents(report.candidate.files, lists.at(-1), ids, { requireAll: true });
   const baselines = report.direct.map((row, i) => installerComponents(row.baseline.files, lists[i], ids));
+  return { ...report, format: 3, selections: projectSelections(ids, candidate, baselines) };
+}
+
+// Signed candidate checks use the same projection on the independently
+// replayed historical catalogs. Only already validated components enter here.
+export function projectSelections(ids, candidate, baselines) {
   const selections = [];
   for (let mask = 0; mask < 2 ** ids.length; mask++) {
     const selected = ids.filter((_, index) => mask & (1 << index));
@@ -166,7 +172,7 @@ export async function measureInstallerSelections(sources, target) {
     });
     selections.push({ selected, candidateSha256: next.sha256, full: next.bytes, files: next.files.length, direct });
   }
-  return { ...report, format: 3, selections };
+  return selections;
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {

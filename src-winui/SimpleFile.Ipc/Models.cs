@@ -1917,10 +1917,18 @@ public sealed record UpdateOffer(
     [property: JsonPropertyName("sha256")] string Sha256,
     [property: JsonPropertyName("size")] long Size)
 {
+    // Bound by the service when it checked the running Setup copy.
+    [JsonPropertyName("installationSha256")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? InstallationSha256 { get; init; }
+
     // Attached after the user accepts and the workspace is saved.
     [JsonPropertyName("profileSha256")]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public string? ProfileSha256 { get; init; }
+    [JsonPropertyName("transfersSha256")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? TransfersSha256 { get; init; }
 }
 
 public sealed class UpdateInfo
@@ -1929,6 +1937,7 @@ public sealed class UpdateInfo
     [JsonPropertyName("date")] public string? Date { get; set; }
     [JsonPropertyName("body")] public string? Body { get; set; }
     [JsonPropertyName("installable")] public bool Installable { get; set; }
+    [JsonPropertyName("installation_sha256")] public string? InstallationSha256 { get; set; }
     [JsonPropertyName("channel")] public string? Channel { get; set; }
     [JsonPropertyName("url")] public string? Url { get; set; }
     [JsonPropertyName("sha256")] public string? Sha256 { get; set; }

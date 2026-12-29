@@ -6,10 +6,13 @@ use windows_sys::Win32::System::Threading::{CreateEventExW, OpenEventW, CREATE_N
 fn explicit_paths_and_final_setup_directory_are_preserved() {
     let program = Path::new(r"C:\new setup\setup.exe");
     let folder = Path::new(r"C:\分 Windows\portable folder");
+    let checkpoint = "a1".repeat(96);
     let render = |line: Vec<u16>| String::from_utf16(&line[..line.len() - 1]).unwrap();
     assert_eq!(
-        render(command_line(program, &[], Some(folder)).unwrap()),
-        r#""C:\new setup\setup.exe" /S /SumaFileUpdate /D=C:\分 Windows\portable folder"#
+        render(command_line(program, &[], Some((folder, &checkpoint))).unwrap()),
+        format!(
+            r#""C:\new setup\setup.exe" /S /SumaFileUpdateV2={checkpoint} /D=C:\分 Windows\portable folder"#
+        )
     );
     assert_eq!(
         render(command_line(program, &[OsStr::new(r"C:\my & other\file.txt")], None).unwrap()),
@@ -19,8 +22,22 @@ fn explicit_paths_and_final_setup_directory_are_preserved() {
         assert!(command_line(program, &[OsStr::new(invalid)], None).is_err());
     }
     assert!(command_line(Path::new("viewer.exe"), &[], None).is_err());
-    assert!(command_line(program, &[], Some(Path::new("relative"))).is_err());
-    assert!(command_line(program, &[OsStr::new("/silent")], Some(folder)).is_err());
+    assert!(command_line(program, &[], Some((Path::new("relative"), &checkpoint))).is_err());
+    assert!(command_line(
+        program,
+        &[OsStr::new("/silent")],
+        Some((folder, &checkpoint))
+    )
+    .is_err());
+    for invalid in [
+        "",
+        &"a".repeat(128),
+        &"a".repeat(191),
+        &"A".repeat(192),
+        &format!("{} /S", "1".repeat(189)),
+    ] {
+        assert!(command_line(program, &[], Some((folder, invalid))).is_err());
+    }
 }
 
 const SYNC: u32 = 0x0010_0000;

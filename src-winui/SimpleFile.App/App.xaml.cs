@@ -1,4 +1,5 @@
 using Microsoft.UI.Xaml;
+using SimpleFile.Core;
 
 namespace SimpleFile.App;
 
@@ -7,6 +8,7 @@ public partial class App : Application
     private Window? _window;
     private string? _writerError;
     private readonly bool _background;
+    private readonly bool _setupTrial;
 
     [System.Runtime.InteropServices.DllImport("user32.dll", ExactSpelling = true,
         CharSet = System.Runtime.InteropServices.CharSet.Unicode)]
@@ -17,6 +19,20 @@ public partial class App : Application
         // Select the mode before logging, shell verbs, plugins, recovery
         // or the ordinary service can touch the user's settings or files.
         var arguments = Environment.GetCommandLineArgs();
+        if (arguments.Contains("--verify-setup-readers"))
+        {
+            // Never fall back to a normal launch, even for malformed arguments
+            // or a failed XAML load. No window, service, log or plugin starts.
+            _setupTrial = true;
+            Environment.ExitCode = 6;
+            try
+            {
+                WriterModeGate.ProtectProcess(engine: false);
+                InitializeComponent();
+            }
+            catch (Exception error) { _writerError = error.Message; }
+            return;
+        }
         var engine = arguments.Contains("--engine-explorer") || arguments.Contains("--copy-pilot") ||
             Environment.GetEnvironmentVariable("SUMAFILE_ENGINE_EXPLORER_SESSION") is not null;
         try { _background = BackgroundActivation.Select(arguments, engine); }
@@ -39,6 +55,22 @@ public partial class App : Application
 
     protected override void OnLaunched(LaunchActivatedEventArgs args)
     {
+        if (_setupTrial)
+        {
+            try
+            {
+                if (_writerError is null && Environment.GetCommandLineArgs() is [_, "--verify-setup-readers", var checkpoint]
+                    && Environment.GetEnvironmentVariable("SIMPLEFILE_METADATA_DB") is { Length: > 0 } database)
+                {
+                    using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(90));
+                    UpdateInstallGuard.VerifyStoppedProfile(database, checkpoint, timeout.Token);
+                    Environment.ExitCode = 42; // A normal application exit is not proof of readiness.
+                }
+            }
+            catch (Exception) { Environment.ExitCode = 6; }
+            Exit();
+            return;
+        }
         if (_writerError is not null)
         {
             System.Diagnostics.Debug.WriteLine(_writerError);

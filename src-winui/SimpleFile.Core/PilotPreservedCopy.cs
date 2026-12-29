@@ -75,11 +75,7 @@ internal sealed record PilotPreservedCopy(string Command, string Destination, st
             receipt is not null && (receipt.IntentDigest != intent || receipt.Reason != "interrupted" ||
                 receipt.Source != source || receipt.SourceRevision != accepted || receipt.Destination != Destination || receipt.UndoEligible))
             throw new InvalidDataException("The review does not identify the original interruption.");
-        using var stage = db.Prepare("SELECT intent_digest,path,file_id FROM copy_stage");
-        if (!stage.Read()) return null;
-        var publication = new PilotInterruptedPublication(source, accepted, Destination, stage.Text(1), stage.Text(2));
-        if (stage.Text(0) != intent || stage.Read())
-            throw new InvalidDataException("Unexpected staging evidence for this interrupted copy.");
-        return publication;
+        var stage = TransferStageEvidence.Read(db, intent, Destination, replace: false);
+        return stage is null ? null : new(source, accepted, Destination, stage.StagingPath, stage.Identity);
     }
 }

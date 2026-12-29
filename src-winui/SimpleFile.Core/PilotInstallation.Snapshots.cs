@@ -36,7 +36,7 @@ internal sealed partial class PilotInstallation
     }
 
     private static PilotEvidence ReadProfile(string profile, PilotEvidence owner, int selectionVersion, CancellationToken ct,
-        PilotReplayCheckpoint? replay = null, string? liveCatalog = null)
+        TransferReplayCheckpoint? replay = null, string? liveCatalog = null)
     {
         var receipts = replay?.Receipts;
         var queue = Path.Combine(profile, "transfer-queue");
@@ -176,7 +176,7 @@ internal sealed partial class PilotInstallation
     }
 
     private static void SealPassiveState(string profile, bool requireProjection,
-        PilotReplayCheckpoint? replay, List<string> stamps, ref long remaining, CancellationToken ct)
+        TransferReplayCheckpoint? replay, List<string> stamps, ref long remaining, CancellationToken ct)
     {
         // Preserve passive user state. No recovery, projection, schema writes
         // or backup restoration are permitted while testing a generation.
@@ -196,7 +196,7 @@ internal sealed partial class PilotInstallation
                 using var db = TransferStorage.OpenSnapshot(path, file, ct);
                 replay.Verify(db, requireProjection);
             }
-            if (name == "metadata.db") PilotSettingsCheckpoint.Verify(path, ct);
+            if (name == "metadata.db") UpdateSettingsCheckpoint.Verify(path, ct);
             if (name is PilotWorkspaceCheckpoint.FileName or PilotWorkspaceCheckpoint.BackupFileName)
             {
                 hasWorkspace = true;
@@ -227,62 +227,6 @@ internal sealed partial class PilotInstallation
                          : compacted != 0 || retained != 0)
             throw new InvalidDataException("Incompatible retention ledger.");
 
-        var tables = db.Scalar("SELECT count(*) FROM sqlite_master WHERE type='table' AND name IN ('history_heads','history_actions')");
-        if (version is 1 or 3)
-        {
-            if (tables != 0) throw new InvalidDataException("Unexpected history ledger.");
-            return;
-        }
-        if (tables != 2 || db.Scalar("SELECT count(*) FROM history_heads") is < 1 or > 4096 ||
-            db.Scalar("""
-                SELECT EXISTS(SELECT 1 FROM history_heads h LEFT JOIN history_actions a
-                ON a.operation=h.operation AND a.version=h.version
-                WHERE h.pending IS NOT 0 OR h.version NOT BETWEEN 1 AND 64 OR a.checksum IS NOT h.checksum
-                OR (SELECT count(*) FROM history_actions WHERE operation=h.operation)<>h.version)
-                """) != 0)
-            throw new InvalidDataException("Incomplete history transition.");
-        using var rows = db.Prepare("""
-            SELECT a.operation,a.id,a.version,a.digest,a.revision,a.checksum,h.version
-            FROM history_actions a LEFT JOIN history_heads h ON h.operation=a.operation
-            ORDER BY a.operation,a.version
-            """);
-        string? last = null;
-        long previous = 0;
-        while (rows.Read())
-        {
-            var operation = rows.Text(0);
-            var command = rows.Text(1);
-            var step = rows.Long(2);
-            var revision = rows.String(4);
-            if (step != (operation == last ? previous + 1 : 1) || step > rows.Long(6) ||
-                !Guid.TryParseExact(command, "N", out var id) || command != id.ToString("N") || revision is null)
-                throw new InvalidDataException("Incomplete history action.");
-            previous = step;
-            last = operation;
-            if (receipts is not null)
-            {
-                if (!receipts.TryGetValue(operation, out var r) || !r.UndoEligible || r.Revision is null ||
-                    rows.Text(3) != r.IntentDigest || !(r.Reason == "moved"
-                        ? LocalCopyPilot.SameMovedFile(r.Revision, revision)
-                        : SamePublication(r.Revision, revision)))
-                    throw new InvalidDataException("History no longer matches the publication.");
-                var checksum = LocalCopyPilot.Checksum("copy-history-v1", r.ReceiptId, r.IntentDigest, command,
-                    step.ToString(System.Globalization.CultureInfo.InvariantCulture), revision);
-                if (rows.Text(5) != checksum)
-                    throw new InvalidDataException("Invalid history action checksum.");
-            }
-            if (step == 1) history.Add(operation, []);
-            history[operation].Add(revision);
-        }
-    }
-
-    // A rename may advance ChangeTime but cannot change any other field.
-    private static bool SamePublication(string original, string current)
-    {
-        var fields = current.Split('.');
-        var end = original.LastIndexOf('.');
-        return fields.Length == 6 && fields.All(f => f.Length is > 0 and <= 32 && f.All(char.IsAsciiHexDigit))
-            && end == current.LastIndexOf('.')
-            && original.AsSpan(0, end).SequenceEqual(current.AsSpan(0, end));
+        TransferHistoryLedger.Verify(db, version, receipts, history);
     }
 }

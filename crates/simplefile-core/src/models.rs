@@ -485,6 +485,8 @@ pub struct UpdateInfo {
     pub date: Option<String>,
     pub body: Option<String>,
     pub installable: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub installation_sha256: Option<String>,
     pub channel: Option<String>,
     pub url: Option<String>,
     pub sha256: Option<String>,

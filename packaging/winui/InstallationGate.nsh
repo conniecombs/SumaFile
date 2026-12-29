@@ -5,19 +5,6 @@ Var InstallationLease
 Var InstallationDirectory
 Var UpdateRequested
 
-!macro ParseUpdateHandoff
-  StrCpy $UpdateRequested 0
-  ${If} ${Silent}
-    ClearErrors
-    ${GetOptions} $R0 "/SumaFileUpdate" $R1
-    ${IfNot} ${Errors}
-    ${AndIf} $R1 == ""
-      StrCpy $UpdateRequested 1
-    ${EndIf}
-    ClearErrors
-  ${EndIf}
-!macroend
-
 !macro DefineInstallationGate PREFIX
 Function ${PREFIX}EnterMaintenance
   ; The caller checks ownership first and repeats it under the gate.

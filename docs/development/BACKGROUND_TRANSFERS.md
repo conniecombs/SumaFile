@@ -353,8 +353,12 @@ and any transfer measurements. The report binds each option to completed
 checks in the corresponding test, records the result counts and lists
 SHA-256 hashes for the runtime, tests and reports. The runtime and test
 files must match before and after the run. Omitting **-InstallationGate**
-skips the installation probe. Omitting **-DesktopSmoke** skips the active
-close and live desktop interruption tests. Missing or repeated tests, unexpected skips or
+skips the installation probe, including stale settings and transfer
+checkpoints. With **-DesktopSmoke** the saved move exercise stops the
+engine after Undo and Redo. It runs the staged service and WinUI readers
+against the stopped profile. Removing the acknowledged receipt must block
+readiness even with a matching file digest. Omitting **-DesktopSmoke** skips
+this exercise and the desktop interruption tests. Missing or repeated tests, unexpected skips or
 a requested branch without evidence fail the run.
 This report alone cannot qualify a release.
 

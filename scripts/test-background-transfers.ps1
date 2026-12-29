@@ -82,7 +82,7 @@ Get-ChildItem -LiteralPath $Tests -Force | Where-Object Name -ne 'testhost.exe' 
 Copy-Item -Path "$Desktop\*" -Destination $stage -Recurse -Force
 if ($InstallationGate) {
     $compiler = Join-Path ${env:ProgramFiles(x86)} 'NSIS\makensis.exe'
-    & $compiler /V2 /WX /NOCONFIG "/DPROBE=$stage\installation-probe.exe" "$PSScriptRoot\..\tools\InstallationGateProbe.nsi"
+    & $compiler /V2 /WX /NOCONFIG "/DPROBE=$stage\installation-probe.exe" "/DCHECK_SERVICE=$stage\simplefile-service.exe" "$PSScriptRoot\..\tools\InstallationGateProbe.nsi"
     if ($LASTEXITCODE) { throw 'Could not compile the read-only NSIS installation gate probe.' }
     $env:SUMAFILE_BACKGROUND_GATE_PROBE = '1'
 }

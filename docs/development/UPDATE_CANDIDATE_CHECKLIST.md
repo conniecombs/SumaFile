@@ -65,7 +65,7 @@ and run the following commands. Use a separate new directory for the
 
 ~~~powershell
 node scripts/transfer-validation/run.mjs --profile release --modules candidate --seed 4031 --out $transferResults
-./scripts/verify-winui-packages.ps1 -RequireUpdaterSignature -BackgroundResults $backgroundResults -PilotResults $pilotResults -TransferResults $transferResults -CandidateReport $reportPath
+./scripts/verify-winui-packages.ps1 -RequireUpdaterSignature -TestSetupGate -BackgroundResults $backgroundResults -PilotResults $pilotResults -TransferResults $transferResults -CandidateReport $reportPath
 ~~~
 
 The verifier compares the Git revision, number of source files and digest
@@ -89,7 +89,14 @@ packaged Release desktop has a separate runtime inventory.
 With **-MenuManifests**, the three plugin manifests and bundled approval
 list must match the packaged payload byte for byte. With **-BridgePackages**,
 the verifier rebuilds each historical catalog from its recorded inventory
-and the two saved plugin lists, then checks all 96 component choices.
+and the two saved plugin lists, then checks all 96 historical component choices.
+It also compares 64 current selections directly with each predecessor.
+The `runs.delivery` rows bind each comparison to the signed Setup inventory
+and source hashes. They count reusable and replacement bytes before
+compression. Generated uninstallers, Setup internals and inventory signatures
+are outside the measured payload. Keep source rebuilds labeled as rehearsals.
+`setupGate` records whether all four startup cases ran through the NSIS
+probe. Run this check after the engine and pilot have exited.
 You can remove the extracted predecessor trees after saving the evidence.
 Keep the original verified installers for any new run.
 The verifier checks the required test cases and
