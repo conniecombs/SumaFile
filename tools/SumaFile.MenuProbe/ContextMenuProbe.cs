@@ -43,6 +43,19 @@ internal static class ContextMenuProbe
             await ExpandAsync(anchor, menu, clipboard, clipboard.Items.Single(item => item.Name == "ctx-copy-path"));
         }
 
+        populate(menu, PaneId.Primary, ContextMenuLayout.Sample(ContextMenuLayout.File, [
+            new("mix", "Inspect", [new("plugin:mix:summary", "Summarize file types", "")]),
+            new("tags", "Inspect", [
+                new("plugin:tags:suggest", "Suggest image labels", ""),
+                new("plugin:tags:apply", "Auto-tag selected images", ""),
+            ]),
+            new("text", "Inspect", [new("plugin:text:format", "Inspect text format", "singleFile")]),
+        ]));
+        var inspect = Group(menu, "Inspect");
+        Require(inspect.Items.Select(item => (item.Tag as ContextMenuEntry)?.Id).SequenceEqual(
+            ["plugin:mix:summary", "plugin:tags:suggest", "plugin:tags:apply", "plugin:text:format"]), "Inspect commands");
+        await ExpandAsync(anchor, menu, inspect, inspect.Items[^1]);
+
         var regular = header(PaneId.Primary, "date");
         Count("header", regular, 11);
         CheckColumns(regular.Items, layout);

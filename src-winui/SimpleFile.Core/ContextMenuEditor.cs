@@ -143,7 +143,8 @@ public sealed class ContextMenuEditor
         if (entry.Is(ContextMenuLayoutEntry.PluginGroupKind))
         {
             var group = _plugins.FirstOrDefault(candidate => candidate.PluginId == id);
-            return new(entry, depth, group?.Label ?? id, group is null ? "Plugin not loaded" : "Plugin menu", ContextMenuIconCatalog.Folder);
+            var detail = group is null ? "Plugin not loaded" : PluginMenuDetail(group);
+            return new(entry, depth, group?.Label ?? id, detail, ContextMenuIconCatalog.Folder);
         }
 
         if (entry.Is(ContextMenuLayoutEntry.PluginCommandKind))
@@ -430,7 +431,8 @@ public sealed class ContextMenuEditor
             {
                 if (!present.Contains(ContextMenuLayout.PluginGroupPrefix + group.PluginId))
                 {
-                    choices.Add(new ContextMenuChoice(ContextMenuLayoutEntry.PluginGroup(group.PluginId), group.Label, "Plugin menu"));
+                    choices.Add(new ContextMenuChoice(
+                        ContextMenuLayoutEntry.PluginGroup(group.PluginId), group.Label, PluginMenuDetail(group)));
                 }
 
                 choices.AddRange(group.Items
@@ -444,6 +446,11 @@ public sealed class ContextMenuEditor
 
         return choices;
     }
+
+    private string PluginMenuDetail(PluginContextMenuGroup group) =>
+        _plugins.Any(other => other.Label == group.Label && other.PluginId != group.PluginId)
+            ? $"Plugin menu · {group.PluginName}"
+            : "Plugin menu";
 
     /// <summary>What the menu is shown for in <see cref="Preview"/>.</summary>
     public string PreviewCaption => Menu switch

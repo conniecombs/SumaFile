@@ -63,9 +63,14 @@ When another pane or an upload destination is available, look under **Send to**.
 | A selection | **Clipboard** for Copy path, Paste as file and link options |
 | A folder | **Organize** to bookmark it, create a shortcut or edit labels |
 | An archive | **Archive** to inspect or extract its contents |
+| A selection | **Inspect** for file type summaries, image labels and text format, depending on your enabled plugins |
 | A selection | **More actions** for checksums, the Windows context menu and Delete permanently |
 | Empty space | **Storage** for a disk map or duplicates, **Tools** for workflows and terminals |
 | A column header in Details | **Presets**, **Move column** or **Size to fit** |
+
+Plugins that contribute to **Inspect** share one submenu at the position of
+the first visible plugin in each menu. In **Settings → Context menus**, you
+can still move or remove each plugin by name. Preview shows the combined menu.
 
 Customized right-click menus keep their saved order. To use the new layout
 for one menu, open **Settings → Context menus**, select it and choose

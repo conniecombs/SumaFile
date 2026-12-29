@@ -18,7 +18,8 @@ public static class PluginContributionAdapter
                 m.Id,
                 group.Group,
                 [.. group.Items.Select(item => new PluginContextMenuItem(
-                    PluginManager.HostCommandId(m.Id, item.Command), item.Label, item.When))])))];
+                    PluginManager.HostCommandId(m.Id, item.Command), item.Label, item.When))])
+            { PluginName = m.Name }))];
 
     public static IReadOnlyList<ToolbarAction> ToolbarActions(IEnumerable<PluginRecord> enabled) =>
         [.. Manifests(enabled).SelectMany(m => m.Contributions.Toolbar.Select(spec =>

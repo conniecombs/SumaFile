@@ -254,10 +254,13 @@ public async Task ExecuteAsync(PluginCommandContext context, CancellationToken c
 ]
 ```
 
-Each entry is a submenu, titled `group`, appended after SumaFile's own entries. `items[].command` names a command the
-plugin declares in `commands` (the reader checks only its grammar; an undeclared command fails when it runs);
-`items[].label` is required. An item whose `when` is false is hidden, and a submenu whose items are all hidden is
-hidden too. Without `when` the item always shows.
+Each entry contributes a submenu titled `group`. Plugins with `"group": "Inspect"` share one submenu under the same
+parent. SumaFile combines their visible commands in layout order at the first visible group's position. Each plugin
+keeps its own layout entry and command IDs. A user-created submenu named Inspect stays separate.
+
+`items[].command` names a command the plugin declares in `commands`. The reader checks only its grammar, so an
+undeclared command fails when it runs. `items[].label` is required. An item whose `when` is false is hidden, and a
+submenu whose items are all hidden is hidden too. Without `when` the item always shows.
 
 #### `when` expressions
 
