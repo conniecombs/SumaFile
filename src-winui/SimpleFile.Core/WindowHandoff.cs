@@ -1,3 +1,5 @@
+using SimpleFile.Ipc;
+
 namespace SimpleFile.Core;
 
 internal enum HandoffTarget { Update, BackgroundTransfers }
@@ -6,8 +8,11 @@ internal enum HandoffTarget { Update, BackgroundTransfers }
 // must never authorize closing a window after a save or a download.
 internal sealed class WindowHandoff(
     HandoffTarget target,
-    Func<(int Active, int Queued)> counts, Func<bool> otherWork, Func<Task> save, Action close)
+    Func<(int Active, int Queued)> counts, Func<bool> otherWork,
+    Func<Task> verifyTransfers, Func<Task<UpdateWorkspaceCheckpoint?>> save, Action close)
 {
+    private UpdateWorkspaceCheckpoint? _checkpoint;
+
     internal string? Blocked()
     {
         var (active, queued) = counts();
@@ -21,16 +26,40 @@ internal sealed class WindowHandoff(
             ? "Finish other SumaFile operations before installing the update." : null);
     }
 
-    internal async Task<string?> PrepareAsync()
+    private async Task<string?> CheckIdleAsync()
     {
-        if (Blocked() is { } reason) return reason;
-        await save();
+        var reason = Blocked();
+        if (reason is not null || target != HandoffTarget.Update) return reason;
+        try { await verifyTransfers(); }
+        catch (Exception e) when (e is IOException or InvalidDataException or UnauthorizedAccessException
+            or System.Text.Json.JsonException or ArgumentException or OperationCanceledException)
+        {
+            return UpdateTransferCheckpoint.Unavailable;
+        }
         return Blocked();
     }
 
-    internal string? CloseAfterLaunch()
+    internal async Task<string?> PrepareAsync()
     {
-        if (Blocked() is { } reason) return reason;
+        _checkpoint = null;
+        if (await CheckIdleAsync() is { } reason) return reason;
+        var saved = await save();
+        if (Blocked() is { } pending) return pending;
+        if (target == HandoffTarget.Update && saved?.IsCurrent() != true)
+            return UpdateWorkspaceCheckpoint.Changed;
+        _checkpoint = saved;
+        return null;
+    }
+
+    internal UpdateOffer ForInstallation(UpdateOffer offer) => target == HandoffTarget.Update && _checkpoint is { } saved
+        ? offer with { ProfileSha256 = saved.ProfileSha256 }
+        : throw new InvalidOperationException("Save the workspace before installing the update.");
+
+    internal async Task<string?> CloseAfterLaunchAsync()
+    {
+        if (await CheckIdleAsync() is { } reason) return reason;
+        if (target == HandoffTarget.Update && _checkpoint?.IsCurrent() != true)
+            return "The workspace changed during download. Review your changes before closing SumaFile.";
         close();
         return null;
     }

@@ -4,7 +4,7 @@ import { existsSync, readFileSync, statSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { parseArgs } from 'node:util';
 import { readReleaseVersion } from './lib/release-version.mjs';
-import { maxManifestBytes, updaterTarget, verifySetup } from './lib/updater-artifacts.mjs';
+import { maxManifestBytes, updaterTarget, verifyGeneration, verifySetup } from './lib/updater-artifacts.mjs';
 
 const digest = bytes => createHash('sha256').update(bytes).digest('hex');
 
@@ -35,10 +35,13 @@ export function checkUpdaterFiles(directory, release, { key, requireSignature = 
   }
   const verified = verifySetup(setup, platform, key);
   if (metadata.install_ready !== verified) throw new Error('Unexpected updater install_ready value.');
+  if (!verified && metadata.generation !== undefined) throw new Error('Unexpected unsigned Setup generation.');
+  const generationSha256 = verified ? verifyGeneration(release, platform, metadata.generation, key) : null;
   return {
     version: release.display, channel: target.channel, installReady: verified,
     setup: target.setup, size: platform.size, sha256: platform.sha256, manifestSha256: digest(manifest),
     publicKeySha256: verified ? digest(Buffer.from(key, 'base64')) : null,
+    generationSha256,
   };
 }
 

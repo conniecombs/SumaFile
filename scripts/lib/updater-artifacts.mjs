@@ -5,6 +5,24 @@ import { readFileSync, statSync } from 'node:fs';
 export const maxInstallerBytes = 512 * 1024 * 1024;
 export const maxManifestBytes = 256 * 1024;
 
+// Ordered [format, oldest readable version, newest readable version].
+// Zero denotes the original unversioned format. The installed service
+// independently checks this table, including the order, before downloading.
+export const setupReaders = [
+  ['workspace-layout', 1, 2], ['workspace-profiles', 1, 1], ['workspace-layouts', 1, 1],
+  ['shortcutOverrides', 0, 1], ['commandSurface.layout', 1, 2], ['lastPath', 0, 0],
+  ['saved-transfer', 1, 3], ['transfer-catalog', 1, 8],
+  ['copy-proposal', 4, 5], ['reviewed-transfer', 7, 12],
+];
+
+// Fixed-order JSON arrays avoid depending on object property order. The
+// generation signature is separate from the legacy signature on Setup.
+export function generationBytes(release, { size, sha256 }) {
+  const { channel, url } = updaterTarget(release);
+  return Buffer.from(JSON.stringify(['SumaFile.Setup', 1, 'windows-x86_64', release.display,
+    channel, url, size, sha256, setupReaders]));
+}
+
 export function updaterTarget({ display, prerelease, tag }) {
   const setup = `SumaFile_${display}_x64-winui-setup.exe`;
   const channel = prerelease ? 'prerelease' : display.startsWith('0.') ? 'beta' : 'stable';
@@ -36,8 +54,23 @@ export function verifySetup(path, { size, sha256, signature }, key) {
   if (signature === '') return false;
   const sig = decodeBase64(signature, 64, '--signature');
   if (!key) return false;
-  const x = decodeBase64(key, 32, 'SIMPLEFILE_UPDATER_PUBLIC_KEY').toString('base64url');
-  const publicKey = createPublicKey({ key: { kty: 'OKP', crv: 'Ed25519', x }, format: 'jwk' });
-  if (!verify(null, bytes, publicKey, sig)) throw new Error('The setup signature did not verify.');
+  if (!verify(null, bytes, publicKey(key), sig)) throw new Error('The setup signature did not verify.');
   return true;
+}
+
+function publicKey(key) {
+  const x = decodeBase64(key, 32, 'SIMPLEFILE_UPDATER_PUBLIC_KEY').toString('base64url');
+  return createPublicKey({ key: { kty: 'OKP', crv: 'Ed25519', x }, format: 'jwk' });
+}
+
+export function verifyGeneration(release, platform, generation, key) {
+  if (generation?.schema !== 1 || Object.keys(generation).length !== 3 ||
+      JSON.stringify(generation.readers) !== JSON.stringify(setupReaders) ||
+      typeof generation.signature !== 'string') {
+    throw new Error('Missing or incompatible signed Setup generation.');
+  }
+  const bytes = generationBytes(release, platform);
+  const signature = decodeBase64(generation.signature, 64, '--generation-signature');
+  if (!verify(null, bytes, publicKey(key), signature)) throw new Error('Setup generation signature did not verify.');
+  return createHash('sha256').update(bytes).digest('hex');
 }

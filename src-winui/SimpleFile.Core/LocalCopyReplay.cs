@@ -10,7 +10,7 @@ namespace SimpleFile.Core;
 internal static class LocalCopyReplay
 {
     // Compacted receipts keep their sequence slots. Mirrors retention::MAX_IDENTITIES.
-    private const long MaxSequence = 16_384 * 3;
+    private const long MaxSequence = TransferStorage.MaxIdentities * 3;
 
     internal static async Task<long> CatchUpAsync(NamedPipeJsonClient client, string profile, int limit,
         CancellationToken ct = default)

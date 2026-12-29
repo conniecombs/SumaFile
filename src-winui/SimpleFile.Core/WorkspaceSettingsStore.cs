@@ -77,18 +77,25 @@ internal static class WorkspaceSettingsStore
         RecentPathsSettingsKey,
     ];
 
-    /// <summary>Every key <see cref="LoadAsync"/> reads, in the one batch it reads them in.</summary>
-    public static IReadOnlyList<string> LoadedKeys => LoadSettingKeys;
+    // Home and custom starts do not apply the previous layout. An update still
+    // needs its original value to distinguish it from a later edit. Reloading
+    // unrelated preferences must not advance the window's layout snapshot.
+    private static readonly string[] StartupKeys = [.. LoadSettingKeys, WorkspaceLayout.SettingsKey];
+
+    /// <summary>All keys the main window can read in its startup batch.</summary>
+    public static IReadOnlyList<string> LoadedKeys => StartupKeys;
 
     public static async Task<WorkspaceSettingsState> LoadAsync(
         ISettingsBackend fileOps,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        bool rememberInitialLayout = false)
     {
         var timer = new StartupTimer("WorkspaceSettingsStore.Load");
         timer.Mark("begin");
-        var values = await fileOps.GetSettingsAsync(LoadSettingKeys, cancellationToken).ConfigureAwait(false);
-        RecordSnapshot(fileOps, values);
-        timer.Mark("settings-batch", $"keys={LoadSettingKeys.Length} returned={values.Count}");
+        var keys = rememberInitialLayout ? StartupKeys : LoadSettingKeys;
+        var values = await fileOps.GetSettingsAsync(keys, cancellationToken).ConfigureAwait(false);
+        RecordSnapshot(fileOps, keys, values);
+        timer.Mark("settings-batch", $"keys={keys.Length} returned={values.Count}");
 
         var settings = UiSettings.CreateDefault();
         settings.Theme = UiSettings.NormalizeTheme(ReadSetting(values, "theme"));
@@ -188,6 +195,44 @@ internal static class WorkspaceSettingsStore
         IReadOnlyList<string> recentPaths,
         CancellationToken cancellationToken)
     {
+        var values = Capture(settings, primaryColumns, secondaryColumns, showHidden, bookmarks, recentPaths);
+        var snapshot = LastPersistedByBackend.GetOrCreateValue(fileOps);
+        List<(string Key, string Value)> dirty;
+        lock (snapshot)
+            dirty = values.Where(item => snapshot.GetValueOrDefault(item.Key) != item.Value).ToList();
+
+        if (dirty.Count > 1 && fileOps is IAtomicSettingsBackend atomic)
+        {
+            var updates = dirty.ToDictionary(item => item.Key, item => (string?)item.Value, StringComparer.Ordinal);
+            if (!await atomic.TryUpdateSettingsAsync(new Dictionary<string, string?>(), updates, cancellationToken).ConfigureAwait(false))
+                throw new IOException("The settings could not be saved. Reopen Settings and try again.");
+            RecordSaved(fileOps, dirty);
+            return;
+        }
+        foreach (var (key, value) in dirty)
+        {
+            await fileOps.SetSettingAsync(key, value, cancellationToken).ConfigureAwait(false);
+            lock (snapshot) snapshot[key] = value;
+        }
+    }
+
+    internal static Dictionary<string, string> LastSaved(ISettingsBackend fileOps)
+    {
+        var snapshot = LastPersistedByBackend.GetOrCreateValue(fileOps);
+        lock (snapshot) return new(snapshot, StringComparer.Ordinal);
+    }
+
+    internal static void RecordSaved(ISettingsBackend fileOps, IEnumerable<(string Key, string Value)> changes)
+    {
+        var snapshot = LastPersistedByBackend.GetOrCreateValue(fileOps);
+        lock (snapshot)
+            foreach (var (key, value) in changes) snapshot[key] = value;
+    }
+
+    internal static (string Key, string Value)[] Capture(UiSettings settings,
+        ColumnLayout primaryColumns, ColumnLayout secondaryColumns, bool showHidden,
+        IReadOnlyList<BookmarkItem> bookmarks, IReadOnlyList<string> recentPaths)
+    {
         settings.ShowHidden = showHidden;
         settings.Theme = UiSettings.NormalizeTheme(settings.Theme);
         settings.DefaultView = UiSettings.NormalizeDefaultView(settings.DefaultView);
@@ -212,7 +257,7 @@ internal static class WorkspaceSettingsStore
         settings.SizeFormat = UiSettings.NormalizeSizeFormat(settings.SizeFormat);
         settings.DateFormat = UiSettings.NormalizeDateFormat(settings.DateFormat);
 
-        (string Key, string Value)[] values =
+        return
         [
             ("theme", settings.Theme),
             ("defaultView", settings.DefaultView),
@@ -277,50 +322,14 @@ internal static class WorkspaceSettingsStore
             (BookmarksSettingsKey, JsonSerializer.Serialize(bookmarks)),
             (RecentPathsSettingsKey, JsonSerializer.Serialize(recentPaths)),
         ];
-
-        // Only now the writes: nothing below reads settings again, and unchanged keys are skipped.
-        var snapshot = LastPersistedByBackend.GetOrCreateValue(fileOps);
-        List<(string Key, string Value)> dirty;
-        lock (snapshot)
-        {
-            dirty = new List<(string Key, string Value)>(values.Length);
-            foreach (var (key, value) in values)
-            {
-                if (!snapshot.TryGetValue(key, out var previous)
-                    || !string.Equals(previous, value, StringComparison.Ordinal))
-                {
-                    dirty.Add((key, value));
-                }
-            }
-        }
-
-        if (dirty.Count > 1 && fileOps is IAtomicSettingsBackend atomic)
-        {
-            var updates = dirty.ToDictionary(item => item.Key, item => (string?)item.Value, StringComparer.Ordinal);
-            if (!await atomic.TryUpdateSettingsAsync(new Dictionary<string, string?>(), updates, cancellationToken).ConfigureAwait(false))
-                throw new IOException("The settings could not be saved. Reopen Settings and try again.");
-            lock (snapshot)
-            {
-                foreach (var (key, value) in dirty) snapshot[key] = value;
-            }
-            return;
-        }
-        foreach (var (key, value) in dirty)
-        {
-            await fileOps.SetSettingAsync(key, value, cancellationToken).ConfigureAwait(false);
-            lock (snapshot)
-            {
-                snapshot[key] = value;
-            }
-        }
     }
 
-    private static void RecordSnapshot(ISettingsBackend fileOps, IReadOnlyDictionary<string, string?> loaded)
+    private static void RecordSnapshot(ISettingsBackend fileOps, string[] keys, IReadOnlyDictionary<string, string?> loaded)
     {
         var snapshot = LastPersistedByBackend.GetOrCreateValue(fileOps);
         lock (snapshot)
         {
-            foreach (var key in LoadSettingKeys)
+            foreach (var key in keys)
             {
                 if (loaded.TryGetValue(key, out var value) && value is not null)
                 {

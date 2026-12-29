@@ -298,7 +298,18 @@ use in-memory HTTP responses, disposable keys and two local trial builds.
 The [activation tests](../../tools/SumaFile.PilotTests/ManagedFeedActivationTests.cs)
 include concurrent responses, withdrawals after consent and replay across
 rollback. The feed has no production endpoint or release trust root.
-The regular desktop still uses the [Setup updater](UPDATER_RELEASE.md).
+The regular desktop uses the [Setup updater](UPDATER_RELEASE.md).
+Both paths use the same [profile reader](../../src-winui/SimpleFile.Core/UpdateProfileSettings.cs)
+for workspace layouts, profiles, shortcuts and command menus. The pilot
+reads an already closed database. The regular desktop reads through its
+service, compares the settings when saving and binds installation to
+the resulting profile digest. Each path keeps its own publisher and
+installation checks. A pilot key cannot authorize a production update.
+Both paths share the [checkpoint reader](../../src-winui/SimpleFile.Core/TransferStorage.cs)
+for unlinked, pinned transfer databases. Ordinary Setup checks saved
+formats and accepted job membership. The trial also requires the
+coordinator's freeze, compatible selection, complete receipt evidence
+and rollback checks.
 
 ### Select a verified generation
 

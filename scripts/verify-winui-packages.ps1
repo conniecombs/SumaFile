@@ -204,6 +204,7 @@ foreach ($required in Get-TransferRuntimeFiles) {
 if ($PSBoundParameters.ContainsKey('BackgroundResults')) {
     . "$PSScriptRoot\lib\background-evidence.ps1"
     if ($candidate) {
+        $plugins = Read-CandidatePlugins $payload
         $runs = Read-CandidateRuns $BackgroundResults $PilotResults $source $expected
         if ($TransferResults) { $runs.transfer = Read-CandidateTransfer $TransferResults }
     } else {
@@ -264,6 +265,7 @@ try {
         [ordered]@{ name=[IO.Path]::GetFileName($file); sha256=$inputs[$file]; bytes=(Get-Item -LiteralPath $file).Length }
     }
     if ($candidate) {
+        Assert-CandidatePlugins $payload $plugins
         $finalUpdater = & node @verifyArgs
         if ($LASTEXITCODE -or $finalUpdater -cne $verifiedUpdater) { throw 'The updater inputs changed during verification.' }
         Assert-QualificationSource $source (Get-QualificationSource)
@@ -271,6 +273,7 @@ try {
         $record = [ordered]@{
             schema=1; scope='Local candidate cross-check'; releaseQualified=$false
             utc=[DateTime]::UtcNow.ToString('o'); testSource=$source; runs=$runs; packages=$packages; updater=$updater
+            plugins=$plugins.results
             launcher=[bool]($TestLauncher -or $TestCommands); commands=[bool]$TestCommands
         }
         $record | ConvertTo-Json -Depth 12 | Out-File -LiteralPath $CandidateReport -Encoding utf8 -NoClobber

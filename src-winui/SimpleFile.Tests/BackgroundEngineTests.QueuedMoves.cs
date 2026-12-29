@@ -133,5 +133,7 @@ public sealed partial class BackgroundEngineTests
         Assert.Equal(hash, Fingerprint(archive));
         Assert.True(await BackgroundRuntime.StopAsync(ct));
         Assert.Empty(store.Available());
+        UpdateTransferCheckpoint.Verify(SumaFilePaths.DataDirectory, ct);
+        Assert.Equal(hash, Fingerprint(archive));
     }
 }

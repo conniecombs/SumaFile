@@ -180,8 +180,16 @@ internal static partial class LocalCopyPilot
         SyncPaths.RequireDirectory(Path.GetDirectoryName(prefix)!);
         using var db = new LocalDatabase(prefix + ".queue", ct, readOnly: true);
         using var snapshot = db.BeginRead();
+        var intent = ReadStoredIntent(db, profile, id);
+        if (receipt is not null) RequireTerminal(db, receipt, requireAcknowledged);
+        snapshot.Commit();
+        return intent;
+    }
+
+    internal static Intent ReadStoredIntent(LocalDatabase db, string profile, Guid id)
+    {
         var version = db.Scalar("PRAGMA user_version");
-        if (version is not (4 or 5 or 7 or 8 or 9 or 10 or 11 or 12))
+        if (!TransferStorage.Proposal.Supports(version) && !TransferStorage.Reviewed.Supports(version))
             throw new InvalidDataException("This queue record is not a local copy proposal.");
         using var query = db.Prepare("SELECT id,source,destination,checksum,accepted FROM proposal");
         var operation = id.ToString("N");
@@ -221,8 +229,6 @@ internal static partial class LocalCopyPilot
             : Checksum(operation, source, destination);
         if (accepted is not (0 or 1) || query.Text(3) != digest || query.Read())
             throw new InvalidDataException("The local copy proposal is inconsistent.");
-        if (receipt is not null) RequireTerminal(db, receipt, requireAcknowledged);
-        snapshot.Commit();
         return new(source, destination, accepted == 1, digest, from, to, revision, version, version == 9 ? existing : null);
     }
 

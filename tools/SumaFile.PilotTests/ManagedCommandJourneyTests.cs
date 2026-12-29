@@ -1,3 +1,4 @@
+using System.Text.Json;
 using SimpleFile.Core;
 using SimpleFile.Core.Storage;
 using Xunit;
@@ -35,6 +36,14 @@ public sealed partial class LocalCopyPilotTests
                 set.Bind(1, CommandSurfaceLayout.SettingsKey).Bind(2, layout.ToJson()).Run();
                 set.Bind(1, KeyboardShortcutMap.SettingsKey).Bind(2, KeyboardShortcutMap.WriteOverridesJson(
                     new Dictionary<string, List<string>> { ["file.rename"] = ["Ctrl+R"] })).Run();
+                var workspace = new WorkspaceLayout { Primary = new() { Path = f.Profile } };
+                set.Bind(1, WorkspaceLayout.SettingsKey).Bind(2, JsonSerializer.Serialize(workspace)).Run();
+                var profiles = new WorkspaceProfilesDocument
+                    { Profiles = [new() { Id = "local", Name = "Local", Layout = workspace }] };
+                set.Bind(1, WorkspaceProfilesDocument.SettingsKey).Bind(2, profiles.ToJson()).Run();
+                var legacy = new SavedWorkspaceLayoutsDocument
+                    { Layouts = [new() { Id = "saved", Name = "Saved", Layout = workspace }] };
+                set.Bind(1, SavedWorkspaceLayoutsDocument.SettingsKey).Bind(2, legacy.ToJson()).Run();
             }
             _hash = Hash(Database);
             Check();
@@ -107,6 +116,9 @@ public sealed partial class LocalCopyPilotTests
 
     [Theory]
     [InlineData("future")]
+    [InlineData("workspace")]
+    [InlineData("profiles")]
+    [InlineData("legacy")]
     [InlineData("shortcuts")]
     [InlineData("toolbar")]
     [InlineData("entry")]
@@ -133,6 +145,9 @@ public sealed partial class LocalCopyPilotTests
         var invalid = fault switch
         {
             "future" => """{"version":99}""",
+            "workspace" => """{"version":3,"primary":{"path":"test"}}""",
+            "profiles" => """{"version":1,"profiles":[{"id":"a","name":"x","layout":{"version":3,"primary":{"path":"test"}}}]}""",
+            "legacy" => """{"version":1,"layouts":[null]}""",
             "toolbar" => """{"version":2,"primaryToolbar":null}""",
             "entry" => """{"version":2,"primaryToolbar":[null]}""",
             "submenu" => """{"version":2,"contextMenus":{"file":[{"kind":"submenu","children":[null]}]}}""",
@@ -144,8 +159,15 @@ public sealed partial class LocalCopyPilotTests
         {
             using var db = new LocalDatabase(database);
             using var update = db.Prepare("UPDATE settings SET value=? WHERE key=?");
-            update.Bind(1, invalid)
-                .Bind(2, fault == "shortcuts" ? KeyboardShortcutMap.SettingsKey : CommandSurfaceLayout.SettingsKey).Run();
+            var key = fault switch
+            {
+                "shortcuts" => KeyboardShortcutMap.SettingsKey,
+                "workspace" => WorkspaceLayout.SettingsKey,
+                "profiles" => WorkspaceProfilesDocument.SettingsKey,
+                "legacy" => SavedWorkspaceLayoutsDocument.SettingsKey,
+                _ => CommandSurfaceLayout.SettingsKey,
+            };
+            update.Bind(1, invalid).Bind(2, key).Run();
         }
         if (fault == "sidecar") File.WriteAllText(unexpected, "unresolved journal");
         bool during = fault is "trial" or "committed" or "backup";

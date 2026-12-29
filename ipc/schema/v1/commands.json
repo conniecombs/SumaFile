@@ -357,9 +357,9 @@
     "get_app_about_info": { "params": null, "result": "AppAboutInfo" },
     "check_for_update": { "params": null, "result": "UpdateInfo?" },
     "install_checked_update": {
-      "params": { "version": "string", "channel": "string?", "url": "string", "sha256": "string", "size": "number" },
+      "params": { "version": "string", "channel": "string?", "url": "string", "sha256": "string", "size": "number", "profileSha256": "string?" },
       "result": "null",
-      "notes": "Match the installer offered by check_for_update before download and again before launch. Never fall back to the parameterless legacy command."
+      "notes": "Match the installer offered by check_for_update and the saved profile digest before download and again at launch. A missing profileSha256 from an older caller requires a new handoff. Never fall back to the parameterless legacy command."
     },
     "show_main_window": {
       "params": null,

@@ -9,11 +9,13 @@ use std::collections::HashMap;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 
+mod generation;
 #[cfg(all(test, windows))]
 mod handoff_tests;
 mod offer;
 #[cfg(any(windows, test))]
 mod ownership;
+mod profile;
 mod transport;
 
 pub use offer::UpdateOffer;
@@ -29,6 +31,7 @@ const SIGNATURE_BYTES: usize = 64;
 #[derive(Debug, Deserialize)]
 struct LatestManifest {
     version: String,
+    generation: Option<generation::SetupGeneration>,
     // Older releases did not include this field. An explicit false
     // must stop both the offer and a later install after the manifest changes.
     install_ready: Option<bool>,
@@ -128,8 +131,7 @@ pub fn check_for_update() -> Result<Option<UpdateInfo>, String> {
     }
 
     let platform = manifest.platforms.get(current_platform_key());
-    let installable = manifest.update_package().is_ok()
-        && configured_public_key().is_some_and(|key| decode_public_key(key).is_ok())
+    let installable = configured_public_key().is_some_and(|key| manifest.verify_generation(key).is_ok())
         // The update is the setup, run where this copy is. Only a copy the
         // setup itself installed is upgraded by that: an MSI install would
         // get a second, unregistered copy beside its own, and a portable
@@ -158,6 +160,7 @@ where
     }
 
     let package = offer.confirm(&manifest)?;
+    let profile = profile::CheckedProfile::confirm(offer.profile_sha256.as_deref())?;
     let public_key = configured_public_key().ok_or_else(|| {
         concat!(
             "Automatic update installation is not configured for this build. ",
@@ -166,7 +169,7 @@ where
         )
         .to_string()
     })?;
-    decode_public_key(public_key)?;
+    manifest.verify_generation(public_key)?;
     let folder = installed_by_setup_in().ok_or_else(|| {
         concat!(
             "SumaFile could not confirm that Setup owns this copy. ",
@@ -182,9 +185,13 @@ where
             signature: package.signature,
             folder: &folder,
         },
-        load_manifest,
+        || {
+            let latest = load_manifest()?;
+            latest.verify_generation(public_key)?;
+            Ok(latest)
+        },
         installed_by_setup_in,
-        launch_installer,
+        |path, folder| profile.launch(|| launch_installer(path, folder)),
     )
 }
 
@@ -759,6 +766,7 @@ mod tests {
         };
         let mut last = (0, 0);
         let key = super::configured_public_key().expect("set SIMPLEFILE_UPDATER_PUBLIC_KEY");
+        manifest.verify_generation(key).unwrap();
         let downloaded =
             super::download_verified_update(&local, key, |n, total| last = (n, total)).unwrap();
         assert_eq!(last, (local.size, local.size));

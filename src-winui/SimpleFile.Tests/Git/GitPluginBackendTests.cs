@@ -206,7 +206,7 @@ public class GitPluginBackendTests
     [Fact]
     public async Task FetchCancelledFromItsRow_StopsGitAndFailsTheRow()
     {
-        await using var harness = await GitBackendHarness.StartAsync();
+        await using var harness = await GitBackendHarness.StartAsync(loopbackFetch: true);
         var repo = harness.Repo;
         repo.Write("a.txt", "one\n");
         repo.CommitAll("initial");

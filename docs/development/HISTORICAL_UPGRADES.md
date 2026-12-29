@@ -182,7 +182,7 @@ $pair = @{
     CandidateZip = $newPortablePath
     CandidateSha256 = $newPortableDigest
 }
-$run = & .\scripts\test-historical-profile.ps1 @pair
+$run = & .\scripts\test-historical-profile.ps1 @pair -CheckUpdater
 Get-Content -LiteralPath "$($run.Directory)\profile-evidence.json"
 ```
 
@@ -194,6 +194,12 @@ reader then reads the changed state, followed by two fresh candidate
 processes. Compare the ticket, paths, source bytes, queue hashes and one
 merged history row across all seven processes. For 0.8.0 a separate move
 awaiting destination review must reject replay without changing its database.
+
+With `-CheckUpdater`, the candidate's ordinary Setup guard must refuse
+the previous process's live lease, read the released ticket before handoff
+and read it again on both restarts. Each check must leave the ticket
+hash unchanged. For older libraries without this guard, omit the switch
+to exercise the queue alone. The evidence identifies untested phases.
 
 Retain `profile-evidence.json` and record whether these were source builds.
 This checks the saved transfer queue and operation journal. It leaves

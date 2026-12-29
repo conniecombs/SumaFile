@@ -1,6 +1,8 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
+import { parseVersion } from './lib/release-version.mjs';
+import { generationBytes, updaterTarget } from './lib/updater-artifacts.mjs';
 
 function fail(message) {
   console.error(`Updater signing failed: ${message}`);
@@ -85,6 +87,13 @@ if (configuredPublicKey && configuredPublicKey !== derivedPublicKey) {
 
 const payload = fs.readFileSync(file);
 const signature = crypto.sign(null, payload, privateKey).toString('base64');
+let generationSignature;
+if (args['setup-version'] !== undefined) {
+  const release = parseVersion(args['setup-version']);
+  if (path.basename(file) !== updaterTarget(release).setup) fail('Setup name does not match --setup-version.');
+  const target = { size: payload.length, sha256: crypto.createHash('sha256').update(payload).digest('hex') };
+  generationSignature = crypto.sign(null, generationBytes(release, target), privateKey).toString('base64');
+}
 fs.mkdirSync(path.dirname(out), { recursive: true });
 fs.writeFileSync(out, `${signature}\n`, 'utf8');
-console.log(JSON.stringify({ signatureFile: out, publicKey: derivedPublicKey }));
+console.log(JSON.stringify({ signatureFile: out, publicKey: derivedPublicKey, generationSignature }));

@@ -224,7 +224,7 @@ public sealed class TransferTicket : IDisposable
             if (exact is not null && !PathRules.PathsEqual(source, exact[i].Source))
                 throw new InvalidDataException("Inconsistent source list.");
             CheckPaths(source, target, prefix);
-            add.Bind(1, i).Bind(2, source).Bind(3, target).Bind(4, Checksum(hash, i, source, target)).Run();
+            add.Bind(1, i).Bind(2, source).Bind(3, target).Bind(4, Checksum(hash, _id, i, source, target)).Run();
         }
         using var header = db.Prepare("INSERT INTO job VALUES(?,?,?,?,?,?,?,?,?)");
         header.Bind(1, created.ToUnixTimeMilliseconds()).Bind(2, move ? 1 : 0).Bind(3, destination)
@@ -253,10 +253,10 @@ public sealed class TransferTicket : IDisposable
     // move. Bind each row to its job and position so review can verify a page
     // independently. Keep the first 64 bits of SHA-256 in one SQLite integer.
     // This detects damage. It does not authenticate a database from elsewhere.
-    private long Checksum(IncrementalHash hash, int position, string source, string target)
+    private static long Checksum(IncrementalHash hash, Guid id, int position, string source, string target)
     {
         Span<byte> prefix = stackalloc byte[24];
-        _id.TryWriteBytes(prefix);
+        id.TryWriteBytes(prefix);
         BinaryPrimitives.WriteInt32LittleEndian(prefix[16..], position);
         BinaryPrimitives.WriteInt32LittleEndian(prefix[20..], source.Length);
         hash.AppendData(prefix);
@@ -269,12 +269,12 @@ public sealed class TransferTicket : IDisposable
 
     // State and policy change while a job is running, including in builds
     // that predate the optional checksum columns. Only the request is fixed.
-    private long HeaderChecksum(IncrementalHash hash, SavedTransfer job)
+    private static long HeaderChecksum(IncrementalHash hash, SavedTransfer job)
     {
         var fields = FormattableString.Invariant(
             $"{job.Created.ToUnixTimeMilliseconds()}\0{job.Move}\0{job.Count}\0{job.Exact}\0{job.Destination}\0{job.ChosenFolder?.Resolved}\0{job.ChosenFolder?.Identity}");
         if (job.State == SavedTransferState.SyncReview) fields += "\0sync-review-only";
-        return Checksum(hash, -1, job.FirstSource, fields);
+        return Checksum(hash, job.Id, -1, job.FirstSource, fields);
     }
 
     private static string DestinationPrefix(string destination)
@@ -297,18 +297,22 @@ public sealed class TransferTicket : IDisposable
         ReadHeader(db);
     }
 
-    internal void ReadHeader(LocalDatabase db)
+    internal void ReadHeader(LocalDatabase db) =>
+        (Header, _hasChecksums) = ReadStoredHeader(db, _id);
+
+    // A read-only update check must not create or remove a .busy lease.
+    internal static (SavedTransfer Job, bool Checksums) ReadStoredHeader(LocalDatabase db, Guid id)
     {
         var version = db.Scalar("PRAGMA user_version");
-        if (version is not (1 or 2 or 3)) throw new InvalidDataException("Unknown transfer queue version.");
+        if (!TransferStorage.Saved.Supports(version)) throw new InvalidDataException("Unknown transfer queue version.");
         // Older jobs have neither column. A partial schema is never a legacy job.
         var columns = db.Scalar("""
             SELECT (SELECT count(*) FROM pragma_table_info('job') WHERE name='checksum')
                  + (SELECT count(*) FROM pragma_table_info('items') WHERE name='checksum')
             """);
         if (columns == 1) throw new InvalidDataException("Incomplete saved transfer checksums.");
-        _hasChecksums = columns == 2;
-        var check = _hasChecksums ? ", checksum, typeof(checksum)='integer'" : "";
+        var hasChecksums = columns == 2;
+        var check = hasChecksums ? ", checksum, typeof(checksum)='integer'" : "";
         using var read = db.Prepare($"""
             SELECT move,destination,total,example,created,state,exact,policy,
                 typeof(move)='integer' AND typeof(total)='integer' AND typeof(created)='integer'
@@ -322,29 +326,30 @@ public sealed class TransferTicket : IDisposable
             || read.Long(0) is not (0 or 1) || read.Long(6) is not (0 or 1))
             throw new InvalidDataException("Incomplete transfer queue entry.");
         var policy = read.String(7) is { } json ? TransferPolicy.Parse(json) with { Inplace = false } : null;
-        Header = new(_id, read.Int(0) != 0, read.Text(1), read.Long(2), read.Text(3),
+        var job = new SavedTransfer(id, read.Int(0) != 0, read.Text(1), read.Long(2), read.Text(3),
             DateTimeOffset.FromUnixTimeMilliseconds(read.Long(4)), (SavedTransferState)read.Int(5), read.Int(6) != 0, policy);
-        if ((version == 3) != (Header.State == SavedTransferState.SyncReview)
-            || version == 3 && (Header.Move || !Header.Exact || !_hasChecksums || policy is not null))
+        if ((version == 3) != (job.State == SavedTransferState.SyncReview)
+            || version == 3 && (job.Move || !job.Exact || !hasChecksums || policy is not null))
             throw new InvalidDataException("Invalid Sync review record.");
-        long? checksum = _hasChecksums && read.Int(10) == 1 ? read.Long(9) : null;
+        long? checksum = hasChecksums && read.Int(10) == 1 ? read.Long(9) : null;
         if (read.Read()) throw new InvalidDataException("More than one job was found in this transfer record.");
         if (version == 2)
         {
             using var folder = db.Prepare("SELECT path,resolved,identity FROM folder");
-            if (!folder.Read() || folder.Text(0) != Header.Destination || !Path.IsPathFullyQualified(folder.Text(1))
+            if (!folder.Read() || folder.Text(0) != job.Destination || !Path.IsPathFullyQualified(folder.Text(1))
                 || folder.String(2) is not { Length: <= 128 } identity)
                 throw new InvalidDataException("The saved folder does not match this transfer.");
             var chosen = new TransferTarget(folder.Text(0), folder.Text(1), identity);
             if (folder.Read()) throw new InvalidDataException("Multiple destinations in one queue record.");
-            Header = Header with { ChosenFolder = chosen };
+            job = job with { ChosenFolder = chosen };
         }
-        if (_hasChecksums)
+        if (hasChecksums)
         {
             using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
-            if (HeaderChecksum(hash, Header) != checksum)
+            if (HeaderChecksum(hash, job) != checksum)
                 throw new InvalidDataException("The saved transfer details changed. No files were changed.");
         }
+        return (job, hasChecksums);
     }
 
     private LocalDatabase Open()
@@ -375,7 +380,7 @@ public sealed class TransferTicket : IDisposable
         + " FROM items " + range;
 
     private bool ChecksumMatches(LocalDatabase.Statement row, IncrementalHash? hash, int position, string source, string target) =>
-        hash is null || row.Int(4) == 1 && row.Long(3) == Checksum(hash, position, source, target);
+        hash is null || row.Int(4) == 1 && row.Long(3) == Checksum(hash, _id, position, source, target);
 
     /// <summary>Never replay an old Replace, stream loss or in-place permission after a restart.</summary>
     public TransferItemRequest[] ReadItems(int offset = 0, int? limit = null, CancellationToken token = default)

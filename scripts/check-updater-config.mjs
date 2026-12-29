@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { setupReaders } from './lib/updater-artifacts.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -30,6 +31,36 @@ const serviceCargo = readText('crates/simplefile-service/Cargo.toml');
 const coreLib = readText('crates/simplefile-core/src/lib.rs');
 const updater = readText('crates/simplefile-core/src/updater.rs');
 
+// The signer describes the actual profile formats shipped by the desktop.
+// A format bump must update both the declaration and the service reader.
+const profile = readText('crates/simplefile-core/src/updater/profile.rs');
+const transfers = readText('src-winui/SimpleFile.Core/TransferStorage.cs');
+const generation = readText('crates/simplefile-core/src/updater/generation.rs');
+const retention = readText('crates/simplefile-service/src/local_copy/retention.rs');
+const engineLimit = retention.match(/const MAX_IDENTITIES: i64 = ([\d_]+);/u)?.[1];
+const desktopLimit = transfers.match(/const int MaxIdentities = ([\d_]+);/u)?.[1];
+if (!engineLimit || engineLimit.replaceAll('_', '') !== desktopLimit?.replaceAll('_', '')) {
+  fail('The updater must support the full transfer identity limit, including compacted receipts.');
+}
+const formats = ['WorkspaceLayout', 'WorkspaceProfile', 'SavedWorkspaceLayout', 'KeyboardShortcutMap', 'CommandSurfaceLayout'];
+const desktopReaders = formats.map(name => {
+  const source = readText(`src-winui/SimpleFile.Core/${name}.cs`);
+  const key = source.match(/public const string SettingsKey = "([^"]+)";/u)?.[1];
+  const version = Number(source.match(/public const int CurrentVersion = (\d+);/u)?.[1]);
+  return [key, name === 'KeyboardShortcutMap' ? 0 : 1, version];
+});
+desktopReaders.push(['lastPath', 0, 0]);
+for (const [, name, first, last] of transfers.matchAll(/Format \w+ = new\("([^"]+)", (\d+), (\d+)\);/gu)) {
+  desktopReaders.push([name, Number(first), Number(last)]);
+}
+const serviceReaders = Array.from((profile + '\n' + generation).matchAll(/^\s*\("([^"]+)", (\d+), (\d+)\),$/gmu),
+  ([, key, first, last]) => [key, Number(first), Number(last)]);
+for (const readers of [desktopReaders, serviceReaders]) {
+  if (JSON.stringify(readers) !== JSON.stringify(setupReaders)) {
+    fail('The signed Setup reader declaration must match both the desktop and the updater.');
+  }
+}
+
 const expectedEndpoint =
   'https://github.com/conniecombs/SumaFile/releases/latest/download/';
 
@@ -39,7 +70,7 @@ if (!writer.includes('latest-winui.json')) {
 if (!artifacts.includes(expectedEndpoint) || !writer.includes('updaterTarget(release)')) {
   fail(`The updater target must publish under ${expectedEndpoint}.`);
 }
-if (!writer.includes('verifySetup(') || !verifier.includes('verifySetup(') ||
+if (![writer, verifier].every(source => source.includes('verifySetup(') && source.includes('verifyGeneration(')) ||
     !verifier.includes('readReleaseVersion(root)') || !packages.includes('check-winui-updater.mjs')) {
   fail('Build and package checks must verify the same versioned Setup payload.');
 }
@@ -55,6 +86,7 @@ for (const snippet of [
   'SIMPLEFILE_SIGNING_PRIVATE_KEY',
   'SIMPLEFILE_UPDATER_PUBLIC_KEY',
   'crypto.sign(null, payload, privateKey)',
+  'generationBytes(release, target)',
   "asymmetricKeyType !== 'ed25519'",
 ]) {
   if (!signer.includes(snippet)) {
@@ -64,6 +96,8 @@ for (const snippet of [
 for (const snippet of [
   'RequireUpdaterSignature',
   'sign-update-payload.mjs',
+  '--setup-version=$version',
+  '--generation-signature=$generationSignature',
   '"scripts/check-winui-updater.mjs", "--require-signature"',
   'Get-Sha256Hash',
   'SIMPLEFILE_UPDATER_PUBLIC_KEY',
@@ -77,6 +111,7 @@ for (const snippet of [
 for (const snippet of [
   'ed25519_dalek',
   'verify_payload_signature',
+  'verify_generation(',
   'validate_update_url',
   'TRUSTED_ASSET_PREFIX',
   'SIMPLEFILE_UPDATER_PUBLIC_KEY',

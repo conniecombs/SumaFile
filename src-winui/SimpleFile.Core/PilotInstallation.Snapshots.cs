@@ -25,6 +25,7 @@ internal sealed partial class PilotInstallation
     }
 
     private const long SnapshotBudget = 128L * 1024 * 1024;
+    private const int SnapshotJobs = 4096;
 
     private static string CatalogDigest(string profile)
     {
@@ -34,32 +35,16 @@ internal sealed partial class PilotInstallation
         return Convert.ToHexString(SHA256.HashData(file));
     }
 
-    private static LocalDatabase OpenSnapshot(string path, FileStream file, CancellationToken ct)
-    {
-        Span<byte> header = stackalloc byte[20];
-        file.ReadExactly(header);
-        file.Position = 0;
-        if (!header[..16].SequenceEqual("SQLite format 3\0"u8) || header[18] != 1 || header[19] != 1)
-            throw new InvalidDataException("Unrecognized or uncheckpointed database.");
-        return LocalDatabase.OpenCheckpoint(path, ct);
-    }
-
-    private static long QueueVersion(LocalDatabase db)
-    {
-        // Match the engine's write transactions. A readable ticket or catalog
-        // with a persistent trigger cannot be reopened safely for new work.
-        if (db.Scalar("SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='trigger')") != 0)
-            throw new InvalidDataException("Unsupported trigger in transfer storage.");
-        return db.Scalar("PRAGMA user_version");
-    }
-
     private static PilotEvidence ReadProfile(string profile, PilotEvidence owner, int selectionVersion, CancellationToken ct,
         PilotReplayCheckpoint? replay = null, string? liveCatalog = null)
     {
         var receipts = replay?.Receipts;
         var queue = Path.Combine(profile, "transfer-queue");
         using var pin = FileRevision.HoldCopyFolder(queue);
-        var files = CheckpointedQueue(profile, queue);
+        var files = TransferStorage.CheckpointedQueue(queue, SnapshotJobs);
+        if (Directory.EnumerateFileSystemEntries(profile, "copy-history.db-*").Any() ||
+            Directory.EnumerateFileSystemEntries(profile, "metadata.db-*").Any())
+            throw new InvalidDataException("A database checkpoint is incomplete.");
         var tickets = files.ToHashSet(StringComparer.Ordinal);
         var identities = new List<string>();
         var stamps = new List<string> { "explorer." + owner.ExplorerFence };
@@ -82,10 +67,10 @@ internal sealed partial class PilotInstallation
                 throw new InvalidDataException("Unsupported ticket file.");
             if (name == "copy-index.db")
             {
-                using var db = OpenSnapshot(path, file, ct);
-                var version = QueueVersion(db);
+                using var db = TransferStorage.OpenSnapshot(path, file, ct);
+                var version = TransferStorage.QueueVersion(db);
                 jobs = db.Scalar("SELECT jobs FROM profile WHERE id=1");
-                if (version is < 1 or > 8 || jobs is < 0 or > 4096 ||
+                if (!TransferStorage.Catalog.Supports(version) || jobs is < 0 or > SnapshotJobs ||
                     db.Scalar("SELECT high_water FROM profile WHERE id=1") != owner.CatalogWatermark ||
                     db.Scalar("SELECT version FROM profile WHERE id=1") != owner.AdmissionVersion ||
                     db.Scalar("SELECT frozen FROM profile WHERE id=1") != 1)
@@ -103,8 +88,8 @@ internal sealed partial class PilotInstallation
             else if (name.EndsWith(".queue", StringComparison.Ordinal) &&
                 Guid.TryParseExact(name[..^6], "N", out var id) && name == $"{id:N}.queue")
             {
-                using var db = OpenSnapshot(path, file, ct);
-                var version = QueueVersion(db);
+                using var db = TransferStorage.OpenSnapshot(path, file, ct);
+                var version = TransferStorage.QueueVersion(db);
                 var operation = id.ToString("N");
                 if (selectionVersion < PilotSelection.MinimumVersion(version))
                     throw new InvalidDataException("Unknown ticket layout.");
@@ -172,21 +157,6 @@ internal sealed partial class PilotInstallation
         return owner with { StateDigest = Fingerprint(stamps) };
     }
 
-    private static string[] CheckpointedQueue(string profile, string queue)
-    {
-        var files = Directory.EnumerateFileSystemEntries(queue).Take(8194).Order(StringComparer.Ordinal).ToArray();
-        if (files.Length > 8193) throw new InvalidDataException("Unbounded queue.");
-        // Opening a WAL database can create shared memory even with a read-only
-        // connection. Require a clean checkpoint before opening any database.
-        if (files.Any(path => path.EndsWith("-wal", StringComparison.OrdinalIgnoreCase) ||
-                path.EndsWith("-shm", StringComparison.OrdinalIgnoreCase) ||
-                path.EndsWith("-journal", StringComparison.OrdinalIgnoreCase)) ||
-            Directory.EnumerateFileSystemEntries(profile, "copy-history.db-*").Any() ||
-            Directory.EnumerateFileSystemEntries(profile, "metadata.db-*").Any())
-            throw new InvalidDataException("A database checkpoint is incomplete.");
-        return files;
-    }
-
     private static void SealRetainedFiles(string profile, Dictionary<string, string> kept,
         List<string> stamps, ref long remaining, CancellationToken ct)
     {
@@ -223,7 +193,7 @@ internal sealed partial class PilotInstallation
                 throw new InvalidDataException("Unsupported state file.");
             if (name == "copy-history.db" && replay is not null)
             {
-                using var db = OpenSnapshot(path, file, ct);
+                using var db = TransferStorage.OpenSnapshot(path, file, ct);
                 replay.Verify(db, requireProjection);
             }
             if (name == "metadata.db") PilotSettingsCheckpoint.Verify(path, ct);

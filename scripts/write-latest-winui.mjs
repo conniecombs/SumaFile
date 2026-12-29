@@ -2,7 +2,9 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseVersion, releaseLabel } from './lib/release-version.mjs';
-import { maxInstallerBytes, maxManifestBytes, updaterTarget, verifySetup } from './lib/updater-artifacts.mjs';
+import {
+  maxInstallerBytes, maxManifestBytes, setupReaders, updaterTarget, verifyGeneration, verifySetup,
+} from './lib/updater-artifacts.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const repoRoot = path.resolve(__dirname, '..');
@@ -34,6 +36,7 @@ const target = updaterTarget(release);
 const setupName = named.setup?.trim();
 const outDir = named.out ? path.resolve(named.out) : path.join(repoRoot, 'dist', 'winui');
 const signature = (named.signature ?? '').trim();
+const generationSignature = (named['generation-signature'] ?? '').trim();
 const sha256 = (named.sha256 ?? '').trim().toLowerCase();
 const size = Number(named.size ?? '0');
 const defaultChannel = target.channel;
@@ -78,12 +81,26 @@ if (signature || sha256 || size) {
   }
 }
 
+let generation;
+if (installReady) {
+  if (!generationSignature) fail('An installable release requires --generation-signature.');
+  generation = { schema: 1, readers: setupReaders, signature: generationSignature };
+  try {
+    verifyGeneration(release, { size, sha256 }, generation, process.env.SIMPLEFILE_UPDATER_PUBLIC_KEY.trim());
+  } catch (error) {
+    fail(error.message);
+  }
+} else if (generationSignature && !signature) {
+  fail('A Setup generation requires a signed installer.');
+}
+
 const payload = {
   version,
   notes,
   pub_date: new Date().toISOString(),
   channel,
   install_ready: installReady,
+  generation,
   platforms: {
     'windows-x86_64': {
       signature,

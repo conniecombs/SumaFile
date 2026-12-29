@@ -7,6 +7,18 @@ namespace SimpleFile.Core;
 /// </summary>
 public static class UpdateInstallGuard
 {
+    // Called by the ordinary desktop and by the isolated legacy profile
+    // rehearsal. Neither entry point accepts an arbitrary queue path.
+    public static Task VerifySavedTransfersAsync(CancellationToken ct) => Task.Run(() =>
+    {
+        var data = Path.TrimEndingDirectorySeparator(SumaFilePaths.DataDirectory);
+        if (data.Length < 3 || !char.IsAsciiLetter(data[0]) || data[1] != ':' || data[2] != '\\'
+            || new System.IO.DriveInfo(data[..3]).DriveType is not (DriveType.Fixed or DriveType.Removable))
+            throw new InvalidDataException(UpdateTransferCheckpoint.Unavailable);
+        BackgroundRelease.RequireOrdinary();
+        UpdateTransferCheckpoint.Verify(data, ct);
+    }, ct);
+
     // Snapshot the exact values from the check. Older manifests can omit
     // the channel. The service revalidates the package and its signature.
     public static UpdateOffer? Capture(UpdateInfo update)

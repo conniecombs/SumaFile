@@ -70,6 +70,13 @@ node scripts/transfer-validation/run.mjs --profile release --modules candidate -
 
 The verifier compares the Git revision, number of source files and digest
 of their relative paths and actual bytes before accepting the runs.
+Keep the two pinned ZIPs under `target/plugin-archives` and their Debug
+and Release stages under `target/plugin-stage` until verification finishes.
+The combined check imports both ZIPs offline before and after extraction,
+checks both stages and compares the shipped plugins with the Release archive.
+The `plugins` rows include the archive, metadata and receipt hashes. Missing
+inputs, mismatches or changes block the combined report. Standalone package
+and transfer checks still work independently.
 With **-TransferResults**, the verifier also checks the core and IPC cases
 and records both driver hashes, the report and TRX hashes, coverage and
 seed under `runs.transfer`. Omitting that option leaves this comparison open.

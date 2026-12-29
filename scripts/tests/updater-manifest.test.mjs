@@ -7,6 +7,7 @@ import { join, resolve } from 'node:path';
 import test from 'node:test';
 import { checkUpdaterFiles } from '../check-winui-updater.mjs';
 import { parseVersion } from '../lib/release-version.mjs';
+import { generationBytes, setupReaders } from '../lib/updater-artifacts.mjs';
 
 const writer = resolve(import.meta.dirname, '../write-latest-winui.mjs');
 const version = '3.0.0';
@@ -16,7 +17,11 @@ const sha256 = createHash('sha256').update(bytes).digest('hex');
 const { privateKey, publicKey } = generateKeyPairSync('ed25519');
 const key = Buffer.from(publicKey.export({ format: 'jwk' }).x, 'base64url').toString('base64');
 const signature = sign(null, bytes, privateKey).toString('base64');
-const signed = { signature, sha256, size: bytes.length, 'require-installable': true };
+const signedFor = label => ({
+  signature, sha256, size: bytes.length, 'require-installable': true,
+  'generation-signature': sign(null, generationBytes(parseVersion(label), { sha256, size: bytes.length }), privateKey).toString('base64'),
+});
+const signed = signedFor(version);
 
 function write(t, overrides, publicKey = key, content = bytes, fixture = setup) {
   const out = mkdtempSync(join(tmpdir(), 'sumafile-manifest-'));
@@ -44,7 +49,7 @@ test('the public beta feed identifies itself and keeps the numeric package versi
 test('signed release candidates refer to their own tag and leave the Public Beta feed alone', t => {
   for (const label of ['0.8.5', '0.8.6-rc.1', '1.0.0-rc.1']) {
     const name = `SumaFile_${label}_x64-winui-setup.exe`;
-    const result = write(t, { ...signed, version: label, setup: name }, key, bytes, name);
+    const result = write(t, { ...signedFor(label), version: label, setup: name }, key, bytes, name);
     const beta = label === '0.8.5';
     const path = beta ? 'latest/download' : `download/v${label}`;
     assert.equal(result.status, 0, result.stderr);
@@ -65,10 +70,34 @@ test('only a setup verified against the updater public key is marked installable
   assert.equal(result.status, 0, result.stderr);
   assert.equal(result.manifest.install_ready, true);
   assert.equal(result.manifest.channel, 'stable');
+  assert.deepEqual(result.manifest.generation.readers, setupReaders);
   assert.deepEqual(result.manifest.platforms['windows-x86_64'], {
     signature, sha256, size: bytes.length,
     url: 'https://github.com/conniecombs/SumaFile/releases/latest/download/' + setup,
   });
+});
+
+test('the release signer binds the generation to the exact Setup version and bytes', t => {
+  const dir = mkdtempSync(join(tmpdir(), 'sumafile-sign-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const file = join(dir, setup);
+  const out = file + '.sig';
+  writeFileSync(file, bytes);
+  const run = (label) => spawnSync(process.execPath, [
+    resolve(import.meta.dirname, '../sign-update-payload.mjs'), '--file=' + file, '--out=' + out,
+    '--setup-version=' + label, '--require-public-key=true',
+  ], { encoding: 'utf8', env: {
+    ...process.env, SIMPLEFILE_UPDATER_PUBLIC_KEY: key, SIMPLEFILE_SIGNING_PRIVATE_KEY_PASSWORD: '',
+    SIMPLEFILE_SIGNING_PRIVATE_KEY: privateKey.export({ format: 'pem', type: 'pkcs8' }),
+  } });
+  assert.notEqual(run('3.0.1').status, 0);
+  assert(!existsSync(out));
+  const result = run(version);
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(readFileSync(out, 'utf8').trim(), signature);
+  assert.equal(JSON.parse(result.stdout).generationSignature, signed['generation-signature']);
+  writeFileSync(file, Buffer.alloc(bytes.length));
+  assert.notEqual(JSON.parse(run(version).stdout).generationSignature, signed['generation-signature']);
 });
 
 test('local and nightly manifests stay non-installable without a verified signature', t => {
@@ -96,6 +125,8 @@ test('bad release metadata cannot produce a manifest', t => {
     [{ signature: '' }, /--signature/],
     [{ signature: signature + '=' }, /base64/],
     [{ signature: Buffer.alloc(64).toString('base64') }, /did not verify/],
+    [{ 'generation-signature': '' }, /--generation-signature/],
+    [{ 'generation-signature': signature }, /generation signature did not verify/],
     [{ 'require-installable': 'yes' }, /true or false/],
   ]) {
     const result = write(t, { ...signed, ...overrides });
@@ -153,7 +184,13 @@ test('the package check rejects stale release fields before extraction', t => {
   writeFileSync(join(out, setup + '.sig'), signature);
   const path = join(out, 'latest-winui.json');
   const platform = manifest.platforms['windows-x86_64'];
+  const generation = manifest.generation;
   for (const [fields, windows, reason] of [
+    [{ generation: undefined }, {}, /incompatible signed Setup generation/],
+    [{ generation: { ...generation, schema: 2 } }, {}, /incompatible signed Setup generation/],
+    [{ generation: { ...generation, readers: setupReaders.slice(1) } }, {}, /incompatible signed Setup generation/],
+    [{ generation: { ...generation, readers: setupReaders.slice(0, 6) } }, {}, /incompatible signed Setup generation/],
+    [{ generation: { ...generation, signature } }, {}, /generation signature did not verify/],
     [{ version: '3.0.1' }, {}, /version/],
     [{ channel: 'prerelease' }, {}, /channel/],
     [{ install_ready: false }, {}, /install_ready/],

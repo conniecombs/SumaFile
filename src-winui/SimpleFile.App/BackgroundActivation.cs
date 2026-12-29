@@ -64,6 +64,6 @@ internal static class BackgroundActivation
         start.Environment.Remove("SUMAFILE_BACKGROUND_OUTPUT");
         if (workspace.DualPaneEnabled) start.Environment["SUMAFILE_BACKGROUND_OUTPUT"] = workspace.Secondary.Path;
         using var child = Process.Start(start) ?? throw new IOException("Cannot start background transfers.");
-        if (handoff.CloseAfterLaunch() is { } deferred) throw new InvalidOperationException(deferred);
+        if (await handoff.CloseAfterLaunchAsync() is { } deferred) throw new InvalidOperationException(deferred);
     }
 }

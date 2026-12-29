@@ -186,7 +186,7 @@ const pilotTrx = `
 
 // Pin the expected counts once for both the TRX reader and the saved report.
 const expectedPilotScenarios = {
-  DesktopSmoke: 21, Journey: 42, Settings: 29, Replay: 48, Preservation: 43, CrashRecovery: 55,
+  DesktopSmoke: 21, Journey: 50, Settings: 29, Replay: 48, Preservation: 43, CrashRecovery: 55,
   Publication: 38,
 };
 
@@ -211,6 +211,8 @@ test('pilot evidence requires distinct passing rows for every requested suite', 
       'ManagedTransactionJourneyProtectsReadableWorkspaceCopies'
       'ManagedTransactionJourneyReturnsToOldCodeWithNewData'
       'ManagedTransactionJourneyFencesSettingsAndWorkspaceBackup'
+      'CheckedUpdateOfferRefusesDriftOverTheOrdinaryPipe'
+      'CheckedUpdateOfferBindsTheSavedProfileOverTheOrdinaryPipe'
       'ManagedTransactionJourneyLeavesLegacyCommandsUnchanged'
       'ManagedTransactionJourneyKeepsPausedCopyBeyondRecentHistory'
       'ManagedTransactionFolderRequiresTheCandidateReaderBeforeTrial'

@@ -5,9 +5,10 @@ namespace SimpleFile.Core;
 public sealed class WorkspaceLayout
 {
     public const string SettingsKey = "workspace-layout";
+    public const int CurrentVersion = 2;
 
     [JsonPropertyName("version")]
-    public int Version { get; set; } = 2;
+    public int Version { get; set; } = CurrentVersion;
 
     [JsonPropertyName("dualPaneEnabled")]
     public bool DualPaneEnabled { get; set; }

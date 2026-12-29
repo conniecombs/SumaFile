@@ -58,6 +58,21 @@ try {
     $id = [guid]::ParseExact($saved.Id, 'N')
     $queueFile = "$data\transfer-queue\$($id.ToString('N')).queue"
     $busy = $Phase -in 'CandidateBlocked','PreviousBlocked'
+    $updater = 'Not tested'
+    if ($role -eq 'Candidate' -and $plan.CheckUpdater) {
+        $before = Get-HistoricalDigest $queueFile
+        try {
+            $check = [SimpleFile.Core.UpdateInstallGuard]::VerifySavedTransfersAsync([Threading.CancellationToken]::None)
+            $check.GetAwaiter().GetResult() | Out-Null
+            if ($busy) { throw 'Setup accepted a live job.' }
+            $updater = 'Readable'
+        } catch {
+            $cause = $_.Exception.GetBaseException()
+            if (!$busy -or $cause -isnot [ComponentModel.Win32Exception] -or $cause.NativeErrorCode -notin 32,5) { throw }
+            $updater = 'Blocked'
+        }
+        Assert-HistoricalDigest $queueFile $before
+    }
     if ($busy) {
         if ($store.Available().Count) { throw 'A competing reader offered a live job.' }
         try {
@@ -102,7 +117,7 @@ try {
     }
     [ordered]@{
         Phase = $Phase; Version = $package.Version; Process = $PID; Ticket = $saved.Id
-        State = $observed; LegacyMove = $legacyMove; QueueSha256 = Get-HistoricalDigest $queueFile
+        State = $observed; LegacyMove = $legacyMove; Updater = $updater; QueueSha256 = Get-HistoricalDigest $queueFile
         JournalSha256 = Get-HistoricalDigest "$data\operations.jsonl"
     } | ConvertTo-Json | Out-File -LiteralPath "$Run\$Phase.json" -NoClobber
 } finally {

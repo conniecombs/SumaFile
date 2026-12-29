@@ -12,6 +12,8 @@ pub struct UpdateOffer {
     url: String,
     sha256: String,
     size: u64,
+    #[serde(rename = "profileSha256")]
+    pub(super) profile_sha256: Option<String>,
 }
 
 const CHANGED: &str = "The update changed. Check for updates again before installing.";

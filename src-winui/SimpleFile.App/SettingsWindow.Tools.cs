@@ -219,10 +219,11 @@ public sealed partial class SettingsWindow
                 var handoff = UpdateHandoff ?? throw new InvalidOperationException("The update handoff is unavailable.");
                 if (handoff.Blocked() is { } blocked) { UpdateStatusText.Text = blocked; return; }
                 if (!await ConfirmUpdateAsync(offer) || IsClosed) return;
-                UpdateStatusText.Text = "Saving your workspace…";
+                UpdateStatusText.Text = "Checking and saving your workspace…";
                 var reason = await handoff.PrepareAsync();
                 if (IsClosed) return;
                 if (reason is not null) { UpdateStatusText.Text = reason; return; }
+                offer = handoff.ForInstallation(offer);
                 UpdateStatusText.Text = "Downloading and verifying the installer…";
                 var progress = new Progress<long[]>(values =>
                 {
@@ -240,7 +241,9 @@ public sealed partial class SettingsWindow
                 await fileOps.InstallUpdateAsync(offer, progress).ConfigureAwait(true);
                 installerStarted = true;
                 downloading = false;
-                if (!IsClosed && handoff.CloseAfterLaunch() is { } deferred)
+                if (IsClosed) return;
+                var deferred = await handoff.CloseAfterLaunchAsync();
+                if (deferred is not null && !IsClosed)
                     UpdateStatusText.Text = deferred + " Setup will wait up to 30 seconds for SumaFile to close. " +
                         "If it times out, restart SumaFile before checking again.";
             }

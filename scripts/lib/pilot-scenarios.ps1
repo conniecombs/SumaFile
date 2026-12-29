@@ -18,7 +18,9 @@ function Get-PilotScenarioRequirements($Modes) {
             ManagedTransactionJourneyRequiresAReadableWorkspaceBeforeTrial = 7
             ManagedTransactionJourneyProtectsReadableWorkspaceCopies = 3
             ManagedTransactionJourneyReturnsToOldCodeWithNewData = 2
-            ManagedTransactionJourneyFencesSettingsAndWorkspaceBackup = 10
+            ManagedTransactionJourneyFencesSettingsAndWorkspaceBackup = 13
+            CheckedUpdateOfferRefusesDriftOverTheOrdinaryPipe = 2
+            CheckedUpdateOfferBindsTheSavedProfileOverTheOrdinaryPipe = 3
             ManagedTransactionJourneyLeavesLegacyCommandsUnchanged = 1
             ManagedTransactionJourneyKeepsPausedCopyBeyondRecentHistory = 1
             ManagedTransactionFolderRequiresTheCandidateReaderBeforeTrial = 1

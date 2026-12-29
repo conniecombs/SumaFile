@@ -87,7 +87,8 @@ public sealed class UpdateInstallGuardTests
         using var work = new UtilityOperationRegistry();
         var settings = work.Begin("Settings");
         var handoff = new WindowHandoff(HandoffTarget.Update, () => (0, queued), () => work.HasOtherOperations(settings),
-            () => { if (++saved == 1) queued++; return Task.CompletedTask; }, () => closed++);
+            () => Task.CompletedTask,
+            () => { if (++saved == 1) queued++; return SavedWorkspace(); }, () => closed++);
         Assert.NotNull(await handoff.PrepareAsync());
         Assert.Equal(0, saved);
         queued = 0;
@@ -96,14 +97,14 @@ public sealed class UpdateInstallGuardTests
         queued = 0;
         Assert.Null(await handoff.PrepareAsync());
         queued = 1;
-        Assert.NotNull(handoff.CloseAfterLaunch());
+        Assert.NotNull(await handoff.CloseAfterLaunchAsync());
         queued = 0;
         var activity = work.Begin("Checksum");
         activity.Cancel();
-        Assert.NotNull(handoff.CloseAfterLaunch());
+        Assert.NotNull(await handoff.CloseAfterLaunchAsync());
         Assert.Equal(0, closed);
         work.Finish(activity);
-        Assert.Null(handoff.CloseAfterLaunch());
+        Assert.Null(await handoff.CloseAfterLaunchAsync());
         Assert.Equal(1, closed);
         work.Finish(settings);
     }
@@ -112,6 +113,7 @@ public sealed class UpdateInstallGuardTests
     public async Task FailedSaveStopsTheUpdateBeforeLaunch()
     {
         var handoff = new WindowHandoff(HandoffTarget.Update, () => (0, 0), () => false,
+            () => Task.CompletedTask,
             () => throw new IOException("Save failed"), () => Assert.Fail("Unexpected close"));
         await Assert.ThrowsAsync<IOException>(handoff.PrepareAsync);
     }
@@ -124,7 +126,8 @@ public sealed class UpdateInstallGuardTests
         var current = work.Begin("Settings");
         Assert.True(old.IsCancellationRequested);
         var update = new WindowHandoff(HandoffTarget.Update, () => (0, 0), () => work.HasOtherOperations(current),
-            () => Task.CompletedTask, () => Assert.Fail("Unexpected close"));
+            () => Task.CompletedTask,
+            SavedWorkspace, () => Assert.Fail("Unexpected close"));
         Assert.NotNull(await update.PrepareAsync());
         work.Finish(old);
         Assert.Null(await update.PrepareAsync());
@@ -139,7 +142,8 @@ public sealed class UpdateInstallGuardTests
         int active = -1, queued = 0, saved = 0, closed = 0;
         bool reconnected = false;
         var handoff = new WindowHandoff(HandoffTarget.BackgroundTransfers, () => (active, queued), () => reconnected,
-            async () => { await Task.Yield(); reconnected = ++saved == 1; }, () => closed++);
+            () => throw new InvalidOperationException("Background activation must not run the Setup check."),
+            async () => { await Task.Yield(); reconnected = ++saved == 1; return null; }, () => closed++);
         Assert.NotNull(await handoff.PrepareAsync());
         active = 0;
         queued = 1;
@@ -151,10 +155,33 @@ public sealed class UpdateInstallGuardTests
         reconnected = false;
         Assert.Null(await handoff.PrepareAsync());
         active = 1;
-        Assert.NotNull(handoff.CloseAfterLaunch());
+        Assert.NotNull(await handoff.CloseAfterLaunchAsync());
         Assert.Equal(0, closed);
         active = 0;
-        Assert.Null(handoff.CloseAfterLaunch());
+        Assert.Null(await handoff.CloseAfterLaunchAsync());
         Assert.Equal(1, closed);
     }
+
+    [Fact]
+    public async Task TransferReadinessIsRequiredBeforeSavingAndClosingAndMayChangeDuringInspection()
+    {
+        int attempts = 0, saves = 0, closes = 0, queued = 0;
+        var handoff = new WindowHandoff(HandoffTarget.Update, () => (0, queued), () => false, async () =>
+        {
+            await Task.Yield();
+            if (++attempts is 1 or 4) throw new InvalidDataException("Bad transfer catalog");
+            if (attempts == 2) queued++;
+        }, () => { saves++; return SavedWorkspace(); }, () => closes++);
+        Assert.Equal(UpdateTransferCheckpoint.Unavailable, await handoff.PrepareAsync());
+        Assert.NotNull(await handoff.PrepareAsync());
+        Assert.Equal(0, saves);
+        queued = 0;
+        Assert.Null(await handoff.PrepareAsync());
+        Assert.Equal(1, saves);
+        Assert.Equal(UpdateTransferCheckpoint.Unavailable, await handoff.CloseAfterLaunchAsync());
+        Assert.Equal(0, closes);
+    }
+
+    private static Task<UpdateWorkspaceCheckpoint?> SavedWorkspace() =>
+        Task.FromResult<UpdateWorkspaceCheckpoint?>(new(new string('a', 64), () => true));
 }

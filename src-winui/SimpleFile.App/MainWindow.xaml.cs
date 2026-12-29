@@ -1381,6 +1381,8 @@ public sealed partial class MainWindow : Window
             : [path, parent];
     }
 
+    private bool _closingForUpdate;
+
     private WindowHandoff CreateHandoff(HandoffTarget target, CancellationTokenSource? settings = null)
     {
         var workspace = _workspace;
@@ -1392,17 +1394,27 @@ public sealed partial class MainWindow : Window
                 || !ReferenceEquals(client, _wiredBackendClient) || !ReferenceEquals(transfers, _transfer)
                 || _pluginIntegration.IsClosing || _engineRoute is not null || settings?.IsCancellationRequested == true
                 || _archiveCts is not null || _queueWrites.Count != 0 || _utilityOperations.HasOtherOperations(settings),
-            SaveBeforeHandoffAsync, Close);
+            () => UpdateInstallGuard.VerifySavedTransfersAsync(settings?.Token ?? default),
+            () => SaveBeforeHandoffAsync(target, settings?.Token ?? default),
+            () =>
+            {
+                _closingForUpdate = target == HandoffTarget.Update;
+                try { Close(); }
+                catch { _closingForUpdate = false; throw; }
+            });
     }
 
-    private async Task SaveBeforeHandoffAsync()
+    private async Task<UpdateWorkspaceCheckpoint?> SaveBeforeHandoffAsync(HandoffTarget target, CancellationToken ct)
     {
         if (_engineRoute is null) SaveWindowPlacement();
+        if (target == HandoffTarget.Update && _workspace is { } owner)
+            return await UpdateWorkspaceCheckpoint.SaveAsync(owner, ct);
         if (_workspace is { IsIndependentWindow: false } workspace)
         {
             await workspace.SaveWorkspaceLayoutAsync();
             await workspace.SaveUiSettingsAsync();
         }
+        return null;
     }
 
     private async void OnClosed(object sender, WindowEventArgs args)
@@ -1447,7 +1459,7 @@ public sealed partial class MainWindow : Window
         _watchedPath = null;
 
         await RunUiActionAsync("Close SumaFile", async () =>
-            await CleanupSessionAsync(saveWorkspace: _engineRoute is null, unwatchDirectory: _engineRoute is null));
+            await CleanupSessionAsync(saveWorkspace: _engineRoute is null && !_closingForUpdate, unwatchDirectory: _engineRoute is null));
     }
 
     private async Task CleanupSessionAsync(bool saveWorkspace, bool unwatchDirectory)

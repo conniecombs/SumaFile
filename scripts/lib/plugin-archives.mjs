@@ -106,6 +106,7 @@ export async function verifyOfflineArchive(configuration, { archiveDir, stageRoo
     if (missing.length) throw new MissingPluginInput('Missing plugin directories: ' + missing.join(', '));
     return {
       archiveSha256: archive.sha256, metadataSha256: metadataHash(build),
+      ...(stage && { receiptSha256: await hashFile(join(reference, 'receipt.json')) }),
       sourceCommit: index.sourceCommit, sdkCommit: index.sdkCommit, plugins: index.plugins.length,
       stageVerified: stageRoot !== undefined, payloadVerified: payload !== undefined,
     };

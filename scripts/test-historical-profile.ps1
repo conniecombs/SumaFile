@@ -7,7 +7,8 @@ param(
     [Parameter(Mandatory)][string]$PreviousZip,
     [Parameter(Mandatory)][string]$PreviousSha256,
     [Parameter(Mandatory)][string]$CandidateZip,
-    [Parameter(Mandatory)][string]$CandidateSha256
+    [Parameter(Mandatory)][string]$CandidateSha256,
+    [switch]$CheckUpdater
 )
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version 3
@@ -54,7 +55,7 @@ $run = Join-Path $WorkRoot ('profile-' + [guid]::NewGuid().ToString('N'))
 New-Item -ItemType Directory -Path $run, "$run\data", "$run\tmp" | Out-Null
 $previous = Export-ProfileLibraries $PreviousZip $PreviousSha256 "$run\previous" @('0.8.0','0.8.2','0.8.5')
 $candidate = Export-ProfileLibraries $CandidateZip $CandidateSha256 "$run\candidate" @('0.8.6')
-$plan = [ordered]@{ Previous = $previous; Candidate = $candidate }
+$plan = [ordered]@{ Previous = $previous; Candidate = $candidate; CheckUpdater = [bool]$CheckUpdater }
 $plan | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath "$run\plan.json"
 
 $worker = Join-Path $PSScriptRoot 'lib\historical-profile-worker.ps1'
@@ -72,8 +73,11 @@ $states = [ordered]@{
 $rows = [ordered]@{}
 foreach ($phase in $states.Keys) {
     $row = Get-Content -LiteralPath "$run\$phase.json" -Raw | ConvertFrom-Json -NoEnumerate
-    Assert-HistoricalTextFields $row @('Phase','Ticket','Version','State','QueueSha256','JournalSha256','LegacyMove')
+    Assert-HistoricalTextFields $row @('Phase','Ticket','Version','State','QueueSha256','JournalSha256','LegacyMove','Updater')
     $role = if ($phase -in 'Seed','PreviousBlocked','PreviousRead') { $previous } else { $candidate }
+    $expected = if (!$CheckUpdater -or $role.Version -cne $candidate.Version) { 'Not tested' }
+        elseif ($phase -eq 'CandidateBlocked') { 'Blocked' } else { 'Readable' }
+    if ($row.Updater -cne $expected) { throw "Unexpected updater result for $phase." }
     if ($row.Phase -cne $phase -or $row.Version -cne $role.Version -or $row.State -cne $states[$phase]) {
         throw "Unexpected reader or state for $phase."
     }

@@ -1915,7 +1915,13 @@ public sealed record UpdateOffer(
     [property: JsonPropertyName("channel")] string? Channel,
     [property: JsonPropertyName("url")] string Url,
     [property: JsonPropertyName("sha256")] string Sha256,
-    [property: JsonPropertyName("size")] long Size);
+    [property: JsonPropertyName("size")] long Size)
+{
+    // Attached after the user accepts and the workspace is saved.
+    [JsonPropertyName("profileSha256")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? ProfileSha256 { get; init; }
+}
 
 public sealed class UpdateInfo
 {

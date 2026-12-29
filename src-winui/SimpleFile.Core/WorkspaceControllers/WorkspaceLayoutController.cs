@@ -394,8 +394,10 @@ internal sealed class WorkspaceLayoutController
 
         var json = JsonSerializer.Serialize(layout);
         await fileOps.SetSettingAsync(WorkspaceLayout.SettingsKey, json, cancellationToken).ConfigureAwait(false);
+        WorkspaceSettingsStore.RecordSaved(fileOps, [(WorkspaceLayout.SettingsKey, json)]);
         settings.LastPath = activePath;
-        await fileOps.SetSettingAsync("lastPath", settings.LastPath, cancellationToken).ConfigureAwait(false);
+        await fileOps.SetSettingAsync("lastPath", activePath, cancellationToken).ConfigureAwait(false);
+        WorkspaceSettingsStore.RecordSaved(fileOps, [("lastPath", activePath)]);
     }
 
     public async Task<WorkspaceLayout?> LoadAsync(
@@ -416,6 +418,7 @@ internal sealed class WorkspaceLayoutController
             }
 
             var layout = JsonSerializer.Deserialize<WorkspaceLayout>(json);
+            WorkspaceSettingsStore.RecordSaved(fileOps, [(WorkspaceLayout.SettingsKey, json)]);
             return layout is null || string.IsNullOrWhiteSpace(layout.Primary.Path)
                 ? null
                 : layout;

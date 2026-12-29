@@ -514,6 +514,7 @@ finally {
 }
 
 $signature = ""
+$generationSignature = ""
 $setupSha256 = ""
 $setupSize = 0
 if ($builtSetup) {
@@ -530,10 +531,12 @@ if ($builtSetup -and $signingKey) {
         $signArgs = @(
             "scripts/sign-update-payload.mjs",
             "--file=$setupPath",
+            "--setup-version=$version",
             "--out=$sigPath",
             "--require-public-key=$requireUpdaterSignatureValue"
         )
-        Invoke-Native node $signArgs
+        $signed = Invoke-Native node $signArgs | ConvertFrom-Json
+        $generationSignature = $signed.generationSignature
         $signature = (Get-Content -LiteralPath $sigPath -Raw).Trim()
     }
     catch {
@@ -551,6 +554,7 @@ $latestArgs = @(
     "--setup=$setupName",
     "--out=$distRoot",
     "--signature=$signature",
+    "--generation-signature=$generationSignature",
     "--sha256=$setupSha256",
     "--size=$setupSize",
     "--require-installable=$requireUpdaterSignatureValue"

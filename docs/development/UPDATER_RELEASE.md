@@ -14,9 +14,10 @@ what the app verifies, and how to test it.
 
 ## One-time signing setup
 
-The updater uses one Ed25519 key pair. The private key signs the NSIS setup
-executable when a release is built. The public key is compiled into
-`simplefile-service` and verifies the download.
+The updater uses one Ed25519 key pair. The private key signs the NSIS Setup
+executable and a separate declaration of its release identity and supported
+settings and transfer formats. The public key is compiled into `simplefile-service` and
+verifies both signatures.
 
 The private key must be an Ed25519 key in PEM/PKCS#8 form. Any tool that
 writes one works; with Node.js:
@@ -64,7 +65,10 @@ signed with the private key that matches the key it was built with.
 2. It takes the size and SHA-256 of the NSIS setup executable.
 3. When `SIMPLEFILE_SIGNING_PRIVATE_KEY` is set, it signs the setup with
    `scripts/sign-update-payload.mjs`: an Ed25519 signature over the file's
-   bytes, base64-encoded, written beside the setup as a `.sig` file.
+   bytes, base64-encoded, written beside the setup as a `.sig` file. With
+   `--setup-version` the signer also returns a generation signature for the
+   manifest writer. Both signatures use the same bytes read from disk to
+   identify Setup.
 4. It writes `latest-winui.json` with `scripts/write-latest-winui.mjs`. The
    manifest holds the version (`<InformationalVersion>` from
    `src-winui/Directory.Build.props`; the release tag is `v` followed by it),
@@ -75,6 +79,28 @@ signed with the private key that matches the key it was built with.
    Versions with a suffix use `prerelease` and link directly to
    `releases/download/v<version>/`. The nightly workflow publishes no
    updater manifest.
+
+### Signed Setup generation
+
+An installable manifest includes `generation.schema` (currently 1), an
+ordered `readers` list and a separate Ed25519 `signature`. Each row names
+a format and the first and last versions the desktop can read. Zero
+means unversioned text or the original shortcut map. The
+[release writer](../../scripts/lib/updater-artifacts.mjs) signs a compact
+UTF-8 JSON array in this order.
+
+```json
+["SumaFile.Setup",1,"windows-x86_64","<version>","<channel>","<url>",123,"<sha256>",[["workspace-layout",1,2],["workspace-profiles",1,1],["workspace-layouts",1,1],["shortcutOverrides",0,1],["commandSurface.layout",1,2],["lastPath",0,0],["saved-transfer",1,3],["transfer-catalog",1,8],["copy-proposal",4,5],["reviewed-transfer",7,12]]]
+```
+
+The number after the URL is the exact Setup byte count. The
+[service](../../crates/simplefile-core/src/updater/generation.rs) requires
+the complete supported list, an explicit `install_ready=true` and a valid
+signature before offering an automatic update. A new format needs a
+reader review and a release compatibility test. The manifest writer
+continues to supply the detached Setup signature for older clients.
+This declaration covers the ordinary Setup handoff only. The managed
+pilot's generation selection, rollback and rescue remain separate.
 
 The release workflow passes `-RequireUpdaterSignature`. The build then fails
 when the private or public key is missing, when they do not match, or when the
@@ -102,7 +128,8 @@ The first command checks the version, channel and Windows URL against the
 checkout, then verifies the actual Setup size, SHA-256 and signature.
 The detached `.exe.sig` must match the manifest and `install_ready` must
 be true. Keep the JSON output with the release record. It includes the
-manifest digest and a SHA-256 fingerprint of the raw public key.
+manifest digest, the signed generation digest and a SHA-256 fingerprint of
+the raw public key.
 
 The second command also compares the ZIP, Setup and administrative MSI
 image with the staged files. The MSI image must contain the rewritten
@@ -130,33 +157,64 @@ Settings reports that the latest version is installed.
 When it is newer, the service also reports whether the update is installable
 in the app. It is installable only when the manifest's entry for this platform
 has a trusted URL, a signature, a 64-character hex SHA-256 and a non-zero
-size up to 512 MiB, this build has a public key and Setup owns the running
-copy. Settings then offers **Download and
-install**. Otherwise it offers **Open download page**, which opens the
-repository's releases page.
+size up to 512 MiB, the signed generation verifies against the compiled
+public key and Setup owns the running copy. Settings offers **Download and
+install** when these checks pass. Otherwise it offers **Open download page**,
+including for older releases without a generation declaration.
 
-**Download and install** calls `install_checked_update` with the version,
-channel, URL, SHA-256 and byte count captured when the check succeeded.
-The old parameterless command is retired. A mixed client and service
-cannot silently fall back to installing a different package.
+**Download and install** first checks [saved transfers](../../src-winui/SimpleFile.Core/UpdateTransferCheckpoint.cs)
+while ordinary mode excludes the background engine. It repeats the check
+before closing voluntarily. It reads the job headers, any archived
+handoff originals and the background proposals in place, then compares
+accepted operation IDs with the catalog. It never opens saved source
+or destination paths or takes over a job. An active lease, an incomplete
+checkpoint, an unknown format or inconsistent membership blocks the
+handoff. Ticket 6 requires the engine to finish a skip. Production can
+read cross-volume folder tickets (12) that the managed trial rejects.
+Production allows up to 16,384 tickets per queue and as many archived
+jobs, including IDs whose receipts were compacted. It checks up to
+128 MiB per database and 4 GiB in total. The pilot retains its own
+4,096-job trial limit. Setup checks compatibility without replaying receipts or
+holding a queue lock during the download.
 
-1. It reads the manifest again and requires the same offer and a newer
-   version. A withdrawn offer stops installation.
+The desktop then checks the saved workspace, named profiles,
+legacy layouts, shortcuts and command menus before saving. The main
+window remembers the previous layout in its startup settings request,
+even when it opens Home or a custom folder. This lets it detect edits
+from another window without restoring old tabs. It compares the settings
+snapshot and commits the layout, last path and changed preferences in
+one transaction. Independent windows only check the shared snapshot.
+A concurrent edit, an unreadable document or an unsupported version
+stops the handoff.
+
+The desktop calls `install_checked_update` with the version, channel, URL,
+SHA-256 and byte count captured at check time plus `profileSha256`. This
+digest binds the first six rows (the settings) in reader order using the prefix
+`SumaFile update profile v1` followed by a zero byte. Each key and value
+uses a four-byte signed little-endian length followed by UTF-8 bytes.
+Length −1 means a missing value. The install request contains no saved
+paths or commands. A missing digest stops automatic installation.
+
+1. The service reads the manifest again and requires the same offer, a
+   newer version and a matching profile digest. A withdrawn offer stops
+   installation.
 2. It requires the package URL to start with
    `https://github.com/conniecombs/SumaFile/releases/`, to end with
    `_x64-winui-setup.exe`, and to contain no backslash or space.
-3. It requires the signature, SHA-256 and size from the manifest, and a public
-   key compiled into this build.
+3. It authenticates the generation and requires the installer signature,
+   SHA-256 and size from the manifest.
 4. It downloads the setup into the temporary folder and stops as soon as more
    bytes arrive than the manifest declares.
 5. It compares the byte count and the SHA-256 with the manifest.
 6. It opens the downloaded file for read sharing only, checks its length
    and digest again, verifies the Ed25519 signature against the compiled-in
    public key and checks the executable version.
-7. It fetches the manifest once more and checks the offer, signature and
-   installation ownership. It holds the verified file open through process
-   creation. Setup starts silently (`/S /SumaFileUpdate`) with the registered
-   installation folder last.
+7. It fetches the manifest once more and checks the offer, signed generation,
+   installer signature and installation ownership. It rechecks the profile
+   in an immediate SQLite transaction and holds that transaction and the
+   verified file through process creation. Network waits finish before the
+   transaction begins. Setup starts silently (`/S /SumaFileUpdate`) with
+   the registered installation folder last.
 
 The [transport](../../crates/simplefile-core/src/updater/transport.rs)
 limits decoded UTF-8 manifests to 256 KiB, including local overrides.
@@ -177,7 +235,9 @@ Setup and Uninstall check ownership again under an exclusive installation
 gate. A first install needs an empty or missing local folder. A new folder
 cannot take over another NSIS registration. The desktop hands off only
 after checking active work and saving its workspace. It closes voluntarily
-if still idle after verification. An in-app update waits up to 30 seconds
+if still idle, the workspace is unchanged and the queues pass again.
+Automatic close skips a second workspace save.
+An in-app update waits up to 30 seconds
 for shared launch handles to close. An incomplete process scan, a live
 participant of a transfer-capable installation or an observed relaunch
 blocks replacement. Legacy installs retain their separate shutdown path.
@@ -239,8 +299,10 @@ and the [release runbook](../../.github/RELEASE.md#local-packaging) lists what
 each needs.
 
 The [ordinary service test](../../src-winui/SimpleFile.Tests/LocalCopyUpdateOfferTests.cs)
-checks a changed or withdrawn offer over the named pipe with a local
-manifest. It stops before download. The Windows
+saves a workspace through the production settings transaction. It checks
+all six documents, changed and withdrawn offers, and missing, stale and
+matching profile digests over the named pipe with a local manifest.
+It stops before download. The Windows
 [handoff tests](../../crates/simplefile-core/src/updater/handoff_tests.rs)
 check the pinned file, refreshed offer, installation owner and cleanup on
 both sides of process creation. They simulate the launch. The opt-in

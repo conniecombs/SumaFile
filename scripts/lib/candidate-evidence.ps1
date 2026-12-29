@@ -3,6 +3,32 @@
 . (Join-Path $PSScriptRoot 'pilot-evidence.ps1')
 . (Join-Path $PSScriptRoot 'plugin-staging.ps1')
 
+# Rebuild the reference stages from both pinned ZIPs. A previous PASS or
+# a copy of the bundled menu manifests cannot qualify the plugin binaries.
+function Read-CandidatePlugins([string] $Payload) {
+    $data = & node "$PSScriptRoot/../check-plugin-archives.mjs" --payload $Payload
+    if ($LASTEXITCODE) { throw "Offline plugin verification failed. $($data -join ' ')" }
+    $proof = $data | ConvertFrom-Json
+    if ($proof.status -cne 'PASS' -or $proof.archivesOnly -or !$proof.payloadRequested -or
+        $proof.results.Count -ne 2 -or $proof.results[0].configuration -cne 'Debug' -or
+        $proof.results[1].configuration -cne 'Release') { throw 'Incomplete plugin qualification.' }
+    foreach ($row in $proof.results) {
+        if ($row.status -cne 'PASS' -or !$row.stageVerified -or
+            $row.payloadVerified -ne ($row.configuration -ceq 'Release') -or
+            $row.receiptSha256 -cnotmatch '^[a-f0-9]{64}$') {
+            throw "Incomplete plugin evidence for $($row.configuration)."
+        }
+    }
+    $proof
+}
+
+function Assert-CandidatePlugins([string] $Payload, $Previous) {
+    $current = Read-CandidatePlugins $Payload
+    if (($current | ConvertTo-Json -Depth 4 -Compress) -cne ($Previous | ConvertTo-Json -Depth 4 -Compress)) {
+        throw 'Plugin evidence changed during package verification.'
+    }
+}
+
 function Assert-CandidateTransferFiles([string] $Results, $Proof) {
     if ((Get-QualificationHash (Join-Path $Results 'Report.json')) -cne $Proof.sha256.ToUpperInvariant() -or
         (Get-QualificationHash (Join-Path $Results 'transfers.trx')) -cne $Proof.ipc.trxSha256.ToUpperInvariant()) {

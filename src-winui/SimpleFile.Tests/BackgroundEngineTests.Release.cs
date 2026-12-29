@@ -99,6 +99,7 @@ public sealed partial class BackgroundEngineTests
             }
             using (WriterModeGate.EnterOrdinary())
             {
+                await UpdateInstallGuard.VerifySavedTransfersAsync(ct);
                 await using var service = new BackendSession { PreloadShellLocations = false };
                 await service.StartAsync(ct);
                 Assert.NotNull(service.Handshake);
