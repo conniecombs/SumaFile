@@ -73,6 +73,13 @@ node scripts/transfer-validation/run.mjs --profile release --modules candidate -
 ./scripts/verify-winui-packages.ps1 -RequireUpdaterSignature -TestSetupGate -BackgroundResults $backgroundResults -PilotResults $pilotResults -TransferResults $transferResults -CandidateReport $reportPath
 ~~~
 
+For a run with three verified bridge predecessors, optionally add
+`-ReconstructionResults $measurementDirectory`. This attaches the
+[whole-file and delta comparison](SETUP_DELIVERY.md) to `runs.delivery`.
+The verifier checks the reconstructed files against this signed Setup
+and the original bridge catalogs. The resulting costs exclude network
+overhead. Keep the measurement directory with the other evidence.
+
 The verifier compares the Git revision, number of source files and digest
 of their relative paths and actual bytes before accepting the runs.
 Keep the two pinned ZIPs under `target/plugin-archives` and their Debug

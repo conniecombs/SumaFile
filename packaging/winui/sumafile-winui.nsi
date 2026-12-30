@@ -83,6 +83,7 @@ VIAddVersionKey /LANG=1033 "LegalCopyright" "SumaFile Team"
 Var WasRunning
 !ifdef SETUP_INVENTORY
   Var UpdateContinuity
+  Var UpdateActivation
 !endif
 !define PluginKey "Software\Microsoft\Windows\CurrentVersion\Uninstall\SumaFile-WinUI"
 !define MsiKey "Software\SumaFile\WinUI"
@@ -99,6 +100,10 @@ Var WasRunning
 Function .onInstSuccess
   !insertmacro ReleaseInstallationDirectory
   !insertmacro ReleaseInstallationGate
+  ${If} $UpdateCheckpoint != ""
+    !insertmacro ActivateCheckedSetup
+    Return
+  ${EndIf}
   StrCmp $UpdateRequested 1 0 +2
   StrCpy $WasRunning 1
   ${If} ${Silent}
@@ -241,7 +246,9 @@ FunctionEnd
 !macro SavePlugin NAME
   SectionGetFlags ${${NAME}} $0
   IntOp $0 $0 & ${SF_SELECTED}
+  ClearErrors
   WriteRegDWORD HKCU "${PluginKey}" "Plugin${NAME}" $0
+  IfErrors registrationFailed
 !macroend
 
 ; A checked update has no component switches. A missing or changed choice
@@ -276,6 +283,17 @@ Function RequireUpdateChoices
   ${EndIf}
 FunctionEnd
 
+; Only publish the new version after the required values round-trip exactly.
+; A failed write must not reach .onInstSuccess and relaunch the desktop.
+!macro SaveSetupString NAME VALUE
+  ClearErrors
+  WriteRegStr HKCU "${PluginKey}" "${NAME}" "${VALUE}"
+  IfErrors registrationFailed
+  ReadRegStr $0 HKCU "${PluginKey}" "${NAME}"
+  IfErrors registrationFailed
+  StrCmpS $0 "${VALUE}" 0 registrationFailed
+!macroend
+
 Section -Register
   !insertmacro VerifyUpdateTarget
   SetOutPath "$INSTDIR"
@@ -286,27 +304,49 @@ Section -Register
   !insertmacro SavePlugin FileMix
   !insertmacro SavePlugin IntelligentAutoTagger
 
-  CreateDirectory "$SMPROGRAMS"
-  Delete "$SMPROGRAMS\SimpleFile (WinUI).lnk"
-  Delete "$DESKTOP\SimpleFile (WinUI).lnk"
-  CreateShortCut "$SMPROGRAMS\SumaFile.lnk" "$INSTDIR\SumaFile.exe" "" "$INSTDIR\SumaFile.exe" 0
-  CreateShortCut "$DESKTOP\SumaFile.lnk" "$INSTDIR\SumaFile.exe" "" "$INSTDIR\SumaFile.exe" 0
+  Call UpdateChoicesMatch
+  StrCmp $0 "1" 0 registrationFailed
 
+  ; The extracted package and installed ownership check both require
+  ; uninstall.exe at the root. Do not publish a version on write failure.
+  ClearErrors
   WriteUninstaller "$INSTDIR\uninstall.exe"
+  IfErrors registrationFailed
 
-  WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\SumaFile-WinUI" "DisplayName" "SumaFile"
-  WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\SumaFile-WinUI" "DisplayVersion" "${VERSION}"
-  WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\SumaFile-WinUI" "Publisher" "SumaFile Team"
-  WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\SumaFile-WinUI" "InstallLocation" "$INSTDIR"
-  WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\SumaFile-WinUI" "DisplayIcon" "$INSTDIR\SumaFile.exe"
-  WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\SumaFile-WinUI" "UninstallString" "$\"$INSTDIR\uninstall.exe$\""
-  WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\SumaFile-WinUI" "QuietUninstallString" "$\"$INSTDIR\uninstall.exe$\" /S"
-  WriteRegDWORD HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\SumaFile-WinUI" "NoModify" 1
-  WriteRegDWORD HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\SumaFile-WinUI" "NoRepair" 1
+  !insertmacro SaveSetupString DisplayName "SumaFile"
+  !insertmacro SaveSetupString Publisher "SumaFile Team"
+  !insertmacro SaveSetupString InstallLocation "$INSTDIR"
+  !insertmacro SaveSetupString DisplayIcon "$INSTDIR\SumaFile.exe"
+  !insertmacro SaveSetupString UninstallString "$\"$INSTDIR\uninstall.exe$\""
+  !insertmacro SaveSetupString QuietUninstallString "$\"$INSTDIR\uninstall.exe$\" /S"
+  WriteRegDWORD HKCU "${PluginKey}" "NoModify" 1
+  IfErrors registrationFailed
+  WriteRegDWORD HKCU "${PluginKey}" "NoRepair" 1
+  IfErrors registrationFailed
 
   ${GetSize} "$INSTDIR" "/S=0K" $0 $1 $2
   IntFmt $0 "0x%08X" $0
-  WriteRegDWORD HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\SumaFile-WinUI" "EstimatedSize" "$0"
+  ClearErrors
+  WriteRegDWORD HKCU "${PluginKey}" "EstimatedSize" "$0"
+  IfErrors registrationFailed
+  Call SetupOwnership
+  StrCmp $0 "registered" 0 registrationFailed
+  !insertmacro SaveSetupString DisplayVersion "${VERSION}"
+
+  ; A checked upgrade keeps the executable at the same path. Preserve
+  ; removed or customized shortcuts, including redirected desktop folders.
+  ${If} $UpdateCheckpoint == ""
+    CreateDirectory "$SMPROGRAMS"
+    Delete "$SMPROGRAMS\SimpleFile (WinUI).lnk"
+    Delete "$DESKTOP\SimpleFile (WinUI).lnk"
+    CreateShortCut "$SMPROGRAMS\SumaFile.lnk" "$INSTDIR\SumaFile.exe" "" "$INSTDIR\SumaFile.exe" 0
+    CreateShortCut "$DESKTOP\SumaFile.lnk" "$INSTDIR\SumaFile.exe" "" "$INSTDIR\SumaFile.exe" 0
+  ${EndIf}
+  Goto registered
+  registrationFailed:
+    SetErrorLevel 9
+    Abort "SumaFile could not finish registering the installation. Run Setup again to repair it before starting SumaFile."
+  registered:
 SectionEnd
 
 Section "Uninstall"

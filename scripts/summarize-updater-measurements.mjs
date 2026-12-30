@@ -6,7 +6,7 @@ import { readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { compare, inventoryOf } from './measure-updater-inventories.mjs';
-import { costs, validateMeasurements } from './lib/updater-measurement-costs.mjs';
+import { costs, selectionCosts, validateMeasurements } from './lib/updater-measurement-costs.mjs';
 
 // Per-pass wall time, CPU time and peak memory naturally vary.
 function inventory({ scan, ...contents }) {
@@ -47,7 +47,7 @@ function selections(scan, measured, installer, maps) {
   const prior = scan.direct.map((row, i) => featureInventory(row.baseline, maps[i]));
   const next = featureInventory(scan.candidate, maps[3]);
   assert.equal(selections.length, 2 ** next.ids.length, 'Incomplete feature matrix');
-  const fullCosts = new Map(measured.full.map(file => [file.path, file.wholeCost]));
+  const price = selectionCosts(measured);
   const matrix = selections.map((row, mask) => {
     const selected = next.ids.filter((_, i) => mask & (1 << i));
     assert.deepEqual(row.selected, selected, 'Unexpected feature selection');
@@ -65,15 +65,9 @@ function selections(scan, measured, installer, maps) {
         reusedFiles: diff.reused.length, changedFiles: diff.changed.length,
         addedFiles: diff.added.length, removedFiles: diff.removed.length,
       }, 'Selected MSI predecessor differs');
-      const changes = new Set([...diff.changed, ...diff.added]);
-      const files = measured.direct[i].files.filter(file => changes.has(file.path));
-      assert.equal(files.length, changes.size, 'Selection needs unmeasured file costs');
-      const result = costs(files);
-      assert.equal(result.wholeFile, diff.wholeFile);
-      return { baseline: baseline.sha256, ...result };
+      return { baseline: baseline.sha256, ...price.direct(i, diff) };
     });
-    const fullCost = target.files.reduce((sum, file) => sum + fullCosts.get(file.path), 0);
-    return { selected, candidate: target.sha256, fullCost, direct };
+    return { selected, candidate: target.sha256, fullCost: price.fullCost(target), direct };
   });
   return { packages: maps.map(({ Version, Sha256 }) => ({ version: Version, sha256: Sha256 })), selections: matrix };
 }

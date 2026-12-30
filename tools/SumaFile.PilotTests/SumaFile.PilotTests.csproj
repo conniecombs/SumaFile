@@ -16,6 +16,7 @@
     <Compile Remove="Measurements/**/*.cs" Condition="'$(SumaFileDeltaMeasurements)' != 'true'" />
     <ProjectReference Include="../../src-winui/SimpleFile.Core/SimpleFile.Core.csproj" />
     <Compile Include="../../src-winui/SimpleFile.Tests/LocalCopy*Tests.cs" />
+    <Compile Include="../../src-winui/SimpleFile.Tests/UpdateActivationTests.cs" />
     <Compile Include="../../src-winui/SimpleFile.Tests/NtfsTestFile.cs" />
     <Compile Include="../../src-winui/SimpleFile.Tests/PowerShellTestHost.cs" />
     <Compile Include="../../src-winui/SimpleFile.Tests/FakeExplorerBackend.cs" />

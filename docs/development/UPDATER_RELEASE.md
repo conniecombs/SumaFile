@@ -293,8 +293,36 @@ the saved workspace and transfer checkpoint, and the earlier digest. If
 this check fails, Setup exits with code 8 and requests a repair. Files
 may already have changed. Rerun Setup manually to repair the installation
 before opening SumaFile. There is no automatic rollback at this point.
-Silent success relaunches the app for the in-app handoff or a stopped
-legacy window. This launch does not confirm startup health.
+
+### Checked startup after registration
+
+For a checked V2 handoff, Setup carries a separate digest across the
+registration write. It binds the installation directory, signed manifest,
+selected components and physical identities of the verified files. The
+generated uninstaller changes during registration and is excluded only
+from this digest. Setup checks each component flag, the uninstaller write,
+the registration strings and ownership before publishing the new version.
+Registration failure stops the update with exit code 9.
+
+Once maintenance ends, the [private service](../../crates/simplefile-core/src/updater/ownership/activation.rs)
+opens the registered installation again. It requires the new version, the
+same signed selection and the same file identities. It runs the installed
+desktop reader against the stopped checkpoint before starting a writable
+session. Transfer handles close before startup. The verified application
+files stay open through the readiness check.
+
+The ordinary desktop gets one fresh challenge in its environment. It
+clears the challenge before starting children. A successful response
+requires the installed service connection, an initialized workspace and
+the first UI synchronization. Deferred folder navigation can still be
+pending. Early exit, startup failure, a changed installation or a missing
+response within 90 seconds of launch returns code 10. Check for a running
+desktop before starting another copy. Setup leaves a slow process alone,
+never retries the launch and never restores an earlier workspace.
+
+The portable `-TestLauncher` check also requires this startup response.
+Legacy silent updates keep their existing launch behavior. The managed
+pilot still owns the experiments for version selection, rollback and rescue.
 See the [managed bridge preflight](MANAGED_BRIDGE_PREFLIGHT.md) for the
 remaining ownership and shutdown checks.
 

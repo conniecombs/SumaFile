@@ -119,6 +119,12 @@ function checkPlan(i, plan, sample, scan, costs, evidence) {
 }
 
 export async function checkReconstruction(dir, pending = false) {
+  return (await readVerifiedReconstruction(dir, pending)).report;
+}
+
+// Consumers that price a component selection need the exact verified inputs.
+// Do not reopen a potentially different measurement after checking the trees.
+export async function readVerifiedReconstruction(dir, pending = false) {
   assert.ok(dir && !/^[\\/]{2}/u.test(dir), 'Expected a local rehearsal folder');
   const root = path.resolve(dir);
   assert.notEqual(root, path.dirname(root), 'Refusing a volume root');
@@ -162,11 +168,12 @@ export async function checkReconstruction(dir, pending = false) {
   for (const [i, tree] of trees.entries())
     assert.deepEqual(tree, scan.candidate, 'Reconstructed tree ' + i + ' differs');
   for (const [file, stat] of observed) unchanged(stat, await lstat(file, { bigint: true }));
-  return {
+  const report = {
     format: 1, releaseQualified: false, scope: 'Local rehearsal with an ephemeral key',
     key: digest(keyBytes), index: digest(raw), candidate: scan.candidate.sha256,
     files: scan.candidate.files.length, metadata, results,
   };
+  return { report, scan, measurements: costs };
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {

@@ -25,6 +25,7 @@ public sealed partial class MainWindow : Window
     private const int ViewportReportDelayMilliseconds = 120;
 
     private BackendSession? _backend;
+    internal UpdateActivation? SetupActivation { get; init; }
     private ExplorerWorkspace? _workspace;
     private readonly PreviewPresenter _previewPresenter;
     private readonly SettingsWindowHost _settingsHost;
@@ -344,6 +345,8 @@ public sealed partial class MainWindow : Window
             if (await RunUiSmokeIfRequestedAsync()) return;
 #endif
             QueueDeferredStartupNavigation(_workspace);
+            SetupActivation?.Connected(backend.ServicePath, !_pluginIntegration.IsClosing &&
+                backend.Client is { IsConnected: true } live && ReferenceEquals(live, _wiredBackendClient));
         }
         catch (Exception exception) when (_pluginIntegration.IsClosing)
         {
@@ -353,6 +356,7 @@ public sealed partial class MainWindow : Window
         }
         catch (Exception exception)
         {
+            SetupActivation?.Failed();
             var failure = StartupFailure.Describe(exception, serviceStarted);
             timer.Mark("failed", failure.Details);
             await CleanupSessionAsync(saveWorkspace: false, unwatchDirectory: true);
@@ -1419,6 +1423,7 @@ public sealed partial class MainWindow : Window
 
     private async void OnClosed(object sender, WindowEventArgs args)
     {
+        SetupActivation?.Failed();
         ClassicMenuHost.Child = null;
         _classicMenu = null;
         _uiActions.Close();

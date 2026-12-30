@@ -6,6 +6,13 @@ use std::path::Path;
 mod tests;
 
 #[cfg(windows)]
+mod activation;
+#[cfg(windows)]
+pub use activation::activate_setup;
+#[cfg(windows)]
+pub(super) use activation::ACTIVATION_ENV;
+
+#[cfg(windows)]
 use super::{configured_public_key, inventory, InstalledSetup};
 
 #[cfg(windows)]
@@ -130,7 +137,13 @@ fn check_transition(
     // A new file can still have appeared while hashing the private host.
     check_workspace().ok()?;
     checked.installed.verify_membership().ok()?;
-    (Registration::read()? == registration).then_some(checked.proof)
+    if Registration::read()? != registration {
+        return None;
+    }
+    match phase {
+        inventory::Phase::Original => Some(checked.proof),
+        inventory::Phase::Replaced => checked.installed.activation_proof().ok(),
+    }
 }
 
 /// The destination's embedded helper runs under the Setup maintenance
@@ -144,11 +157,10 @@ pub fn verify_setup_source(expected: &str) -> Result<String, String> {
 
 /// Only for a checked update, after extraction and before registration.
 #[cfg(windows)]
-pub fn verify_setup_target(checkpoint: &str, proof: &str) -> Result<(), String> {
+pub fn verify_setup_target(checkpoint: &str, proof: &str) -> Result<String, String> {
     let workspace = super::checkpoint::StoppedWorkspace::open(checkpoint)?;
     check_transition(inventory::Phase::Replaced, proof, || workspace.verify())
-        .ok_or("Could not verify the installed Setup target.")?;
-    Ok(())
+        .ok_or_else(|| "Could not verify the installed Setup target.".into())
 }
 
 /// Qualify the signed, fully selected package in an extracted directory.

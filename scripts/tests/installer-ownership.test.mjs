@@ -112,7 +112,8 @@ test('checked updates run the new readers from private staging and refuse a fail
   assert.match(checkpoint, /!insertmacro RequireUpdateHex \$UpdateContinuity 64 sourceFailed\s+Goto sourcePassed\s+sourceFailed:\s+!endif\s+SetErrorLevel 6\s+Abort /u);
   assert.match(checkpoint, /SetOutPath "\$PLUGINSDIR\\checkpoint"\s+IfErrors targetFailed\s+nsExec::ExecToStack .*"\$PLUGINSDIR\\checkpoint\\simplefile-service\.exe" --verify-setup-target \$UpdateCheckpoint \$UpdateContinuity'/u);
   assert.match(nsis, /Section -Register\s+!insertmacro VerifyUpdateTarget\s+SetOutPath "\$INSTDIR"\s+!insertmacro SavePlugin/u);
-  assert.match(nsis, /Function \.onInstSuccess\s+!insertmacro ReleaseInstallationDirectory\s+!insertmacro ReleaseInstallationGate/u);
+  assert.match(nsis, /Function \.onInstSuccess\s+!insertmacro ReleaseInstallationDirectory\s+!insertmacro ReleaseInstallationGate\s+\$\{If\} \$UpdateCheckpoint != ""\s+!insertmacro ActivateCheckedSetup\s+Return\s+\$\{EndIf\}/u);
+  assert.match(checkpoint, /--activate-setup \$UpdateCheckpoint \$UpdateActivation'/u);
 });
 
 test('the compiled V2 gate requires a continuity proof and a verified target before registration', t => {
@@ -123,11 +124,14 @@ test('the compiled V2 gate requires a continuity proof and a verified target bef
     .replace(/nsExec::ExecToStack .*--verify-setup-source .*/u,
       'ReadEnvStr $0 SF_PROOF\nPush $0\nReadEnvStr $0 SF_SOURCE\nPush $0')
     .replace(/nsExec::ExecToStack .*--verify-setup-target .*/u,
-      'Push "fixture"\nReadEnvStr $0 SF_TARGET\nPush $0')
-    .replace('SetOutPath "$PLUGINSDIR\\checkpoint"', 'ClearErrors');
+      'ReadEnvStr $0 SF_ACTIVATION_PROOF\nPush $0\nReadEnvStr $0 SF_TARGET\nPush $0')
+    .replace(/nsExec::ExecToStack .*--activate-setup .*/u,
+      'Push "fixture"\nReadEnvStr $0 SF_STARTUP\nPush $0')
+    .replaceAll('SetOutPath "$PLUGINSDIR\\checkpoint"', 'ClearErrors');
   const probe = compileNsisProbe(t, `
     !define SETUP_INVENTORY fixture
     Var UpdateContinuity
+    Var UpdateActivation
     Var UpdateRequested
     ${handoff}
     ${guards}
@@ -145,15 +149,21 @@ test('the compiled V2 gate requires a continuity proof and a verified target bef
       \${EndIf}
       !insertmacro VerifyUpdateTarget
       SetErrorLevel 0
+      \${If} $UpdateCheckpoint != ""
+        !insertmacro ActivateCheckedSetup
+      \${EndIf}
     SectionEnd
   `);
   if (!probe) return;
   const args = ['/S', '/SumaFileUpdateV2=' + 'a'.repeat(192)];
-  const good = { SF_SOURCE: '0', SF_PROOF: 'b'.repeat(64), SF_OWNER: 'registered', SF_CHOICES: '1', SF_TARGET: '0' };
+  const good = { SF_SOURCE: '0', SF_PROOF: 'b'.repeat(64), SF_OWNER: 'registered', SF_CHOICES: '1', SF_TARGET: '0',
+    SF_ACTIVATION_PROOF: 'c'.repeat(64), SF_STARTUP: '0' };
   probe.check(0, good, args);
   for (const proof of ['', 'a'.repeat(63), 'A'.repeat(64), good.SF_PROOF + ' ', 'a'.repeat(63) + '"']) {
     probe.check(6, { ...good, SF_PROOF: proof }, args);
+    probe.check(8, { ...good, SF_ACTIVATION_PROOF: proof }, args);
   }
+  for (const status of ['1', 'error', 'timeout', '']) probe.check(10, { ...good, SF_STARTUP: status }, args);
   probe.check(6, { ...good, SF_SOURCE: '1' }, args);
   probe.check(6, good, ['/S', '/SumaFileUpdateV2=' + 'A'.repeat(192)]);
   for (const changed of [{ SF_OWNER: 'fresh' }, { SF_CHOICES: '0' }, { SF_TARGET: '1' }, { SF_TARGET: 'timeout' }]) {

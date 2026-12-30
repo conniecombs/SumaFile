@@ -62,6 +62,29 @@ export function costs(rows) {
   };
 }
 
+// Call only after validateMeasurements. Changes for a component subset
+// must still be represented by this predecessor's measured files. A newly
+// selected file cannot borrow a dictionary from an uninstalled component.
+export function selectionCosts(measured) {
+  const full = byPath(measured.full);
+  return {
+    fullCost(target) {
+      return sum(target.files.map(file => full.get(file.path)), 'wholeCost');
+    },
+    direct(index, diff) {
+      const added = new Set(diff.added);
+      const changes = new Set([...diff.changed, ...added]);
+      const files = measured.direct[index].files.filter(file => changes.has(file.path));
+      assert.equal(files.length, changes.size, 'Selection needs unmeasured file costs');
+      assert.ok(files.every(file => !added.has(file.path) || file.patchCost === null),
+        'Selection cannot use an uninstalled patch base');
+      const result = costs(files);
+      assert.equal(result.wholeFile, diff.wholeFile);
+      return result;
+    },
+  };
+}
+
 export function validateMeasurements(scan, measurements) {
   assert.equal(scan.format, 2);
   assert.equal(scan.direct.length, 3);

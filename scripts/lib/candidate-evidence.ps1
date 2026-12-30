@@ -159,13 +159,23 @@ function Read-CandidatePilot([string] $Results, $Source, $Payload) {
 }
 
 function Read-CandidateDelivery($Pilot, [string]$Results, [string]$Version,
-    [string]$Portable, [string]$Plugins, [string]$Setup) {
-    if (!$Pilot.modes.bridgePackages) { return $null }
+    [string]$Portable, [string]$Plugins, [string]$Setup, [string]$Reconstruction) {
+    if (!$Pilot.modes.bridgePackages) {
+        if ($Reconstruction) { throw 'Reconstruction requires three verified bridge packages.' }
+        return $null
+    }
     $path = Join-Path $Results 'pilot-evidence.json'
     if ($Pilot.sha256 -cne (Get-QualificationHash $path)) { throw 'Changed predecessor evidence.' }
-    $raw = node "$PSScriptRoot/../compare-setup-delivery.mjs" $Version $Portable $Plugins $Setup $Results
+    $options = @()
+    if ($Reconstruction) { $options = @('--reconstruction', $Reconstruction) }
+    $raw = node "$PSScriptRoot/../compare-setup-delivery.mjs" $Version $Portable $Plugins $Setup $Results @options
     if ($LASTEXITCODE -or $Pilot.sha256 -cne (Get-QualificationHash $path)) { throw 'Could not reconcile Setup with its predecessors.' }
     $delivery = $raw | ConvertFrom-Json
+    if ($Reconstruction -and ($delivery.format -ne 2 -or $delivery.releaseQualified -isnot [bool] -or
+        $delivery.releaseQualified -or $delivery.reconstruction.candidate -cnotmatch '^[0-9a-f]{64}$' -or
+        $delivery.reconstruction.index -cnotmatch '^[0-9a-f]{64}$' -or $delivery.reconstruction.key -cnotmatch '^[0-9a-f]{64}$')) {
+        throw 'Missing or invalid Setup reconstruction evidence.'
+    }
     if ($delivery.version -cne $Version -or $delivery.inventorySha256 -cne (Get-QualificationHash "$Setup\SumaFile.Setup.inventory.json").ToLowerInvariant() -or
         $delivery.selections.Count -ne 64 -or $delivery.predecessors.Count -ne 3) {
         throw 'Incomplete Setup delivery comparison.'

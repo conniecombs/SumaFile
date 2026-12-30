@@ -55,6 +55,8 @@ const handoff = '/SumaFileUpdateV' + setupSchema + '=';
 if (serviceSchema !== setupSchema || ![gate, commandLine].every(file => file.includes(handoff)) ||
     !setup.includes('!insertmacro VerifyUpdateCheckpoint ') || !setup.includes('!insertmacro VerifyUpdateSource') ||
     !/Section -Register\s+!insertmacro VerifyUpdateTarget/u.test(setup) ||
+    !/!insertmacro ReleaseInstallationGate\s+\$\{If\} \$UpdateCheckpoint != ""\s+!insertmacro ActivateCheckedSetup\s+Return/u.test(setup) ||
+    ![serviceReader, checkpoint].every(file => file.includes('--activate-setup')) ||
     !['checkpoint', 'source', 'trial', 'target'].every(role =>
       [serviceReader, checkpoint].every(file => file.includes('--verify-setup-' + role))) ||
     ![serviceReader, readiness].every(file => file.includes('--verify-setup-inventory')) ||

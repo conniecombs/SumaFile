@@ -212,10 +212,13 @@ impl Pinned<'_> {
         Ok(())
     }
 
-    // Stable path order binds every selected file and directory, including
-    // the manifest pair and generated uninstaller, to its physical identity.
-    fn bind_identities(&self, digest: &mut Sha256) -> io::Result<()> {
+    // Both checks bind every selected file and directory in stable path
+    // order. Only the generated uninstaller changes during registration.
+    fn bind_identities(&self, digest: &mut Sha256, except: Option<&Path>) -> io::Result<()> {
         for (path, file) in self.dirs.iter().chain(&self.files) {
+            if Some(path.as_path()) == except {
+                continue;
+            }
             let id = sumafile_transfer::staging::open_file_identity(file).ok_or_else(invalid)?;
             digest.update(path.as_os_str().as_encoded_bytes());
             digest.update([0]);

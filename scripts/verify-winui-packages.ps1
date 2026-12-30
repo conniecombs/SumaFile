@@ -6,14 +6,15 @@
 # -TestCommands uses Windows UI Automation with that copy and disposable folders.
 param([string]$SevenZip = '7z.exe', [switch]$WriteHashes, [switch]$TestLauncher,
     [switch]$TestCommands, [switch]$TestSetupGate, [switch]$RequireUpdaterSignature, [string]$BackgroundResults,
-    [string]$PilotResults, [string]$CandidateReport, [ValidateNotNullOrEmpty()][string]$TransferResults)
+    [string]$PilotResults, [string]$CandidateReport, [ValidateNotNullOrEmpty()][string]$TransferResults,
+    [ValidateNotNullOrEmpty()][string]$ReconstructionResults)
 
 Set-StrictMode -Version 3.0
 $ErrorActionPreference = 'Stop'
 . "$PSScriptRoot\lib\payload-ownership.ps1"
 . "$PSScriptRoot\lib\transfer-runtime.ps1"
 $candidate = $PSBoundParameters.ContainsKey('PilotResults') -or $PSBoundParameters.ContainsKey('CandidateReport') -or
-    $PSBoundParameters.ContainsKey('TransferResults')
+    $PSBoundParameters.ContainsKey('TransferResults') -or $PSBoundParameters.ContainsKey('ReconstructionResults')
 if ($candidate) {
     if (!$PilotResults -or !$CandidateReport -or !$BackgroundResults -or !$RequireUpdaterSignature) {
         throw 'Use -CandidateReport with -PilotResults, -BackgroundResults and -RequireUpdaterSignature.'
@@ -91,7 +92,7 @@ function New-PortableProcessInfo([string]$File, [string]$Arguments, [string]$Fol
     return $info
 }
 
-function Test-LocalLauncher([string]$Project) {
+function Test-LocalLauncher([string]$Project, $Expected) {
     . "$PSScriptRoot\lib\smoke-processes.ps1"
     Copy-Item -LiteralPath "$root\Run SumaFile.cmd" -Destination $Project
     $folder = "$Project\dist\winui\payload"
@@ -99,9 +100,19 @@ function Test-LocalLauncher([string]$Project) {
     $data = "$Project\.sumafile-local"
     $profile = "$data\profile"
     $app = $null
+    $ready = $failed = $null
     try {
-        # No profile overrides here. The launcher must set all its own paths.
+        # Exercise the same one-shot response as checked Setup, without
+        # changing registration or supplying any launcher profile paths.
         $info = New-PortableProcessInfo $env:ComSpec '/d /c "Run SumaFile.cmd"' $Project
+        $token = [guid]::NewGuid().ToString('N')
+        $prefix = "Local\SumaFile.SetupActivation.v1.$token"
+        $created = $false
+        $ready = [Threading.EventWaitHandle]::new($false, 'ManualReset', "$prefix.Ready", [ref]$created)
+        if (!$created) { throw 'Unexpected existing Setup readiness event.' }
+        $failed = [Threading.EventWaitHandle]::new($false, 'ManualReset', "$prefix.Failed", [ref]$created)
+        if (!$created) { throw 'Unexpected existing Setup failure event.' }
+        $info.Environment['SUMAFILE_SETUP_ACTIVATION'] = $token
         $child = [Diagnostics.Process]::Start($info)
         try {
             if (-not $child.WaitForExit(10000)) { $child.Kill(); throw 'The local launcher stalled.' }
@@ -121,7 +132,8 @@ function Test-LocalLauncher([string]$Project) {
             if ($app -and $app.HasExited) {
                 throw "The local copy exited before it was ready ($(Get-SumaFileLaunchStatus $app $profile))."
             }
-            if ($app -and $app.MainWindowHandle -ne [IntPtr]::Zero -and
+            if ($failed.WaitOne(0)) { throw 'The portable app reported a Setup startup failure.' }
+            if ($app -and $ready.WaitOne(0) -and $app.MainWindowHandle -ne [IntPtr]::Zero -and
                 (Test-Path -LiteralPath "$profile\metadata.db") -and
                 (Test-Path -LiteralPath "$data\plugins.log") -and
                 (Test-Path -LiteralPath "$profile\startup-timing.log") -and
@@ -154,9 +166,13 @@ function Test-LocalLauncher([string]$Project) {
                     if ($app.ExitCode -ne 0) { throw "The portable app returned $($app.ExitCode) on close." }
                 } finally { Stop-SumaFileSmokeChildren -Children $helpers }
             }
-        } finally { if ($app) { $app.Dispose() } }
+        } finally {
+            if ($app) { $app.Dispose() }
+            if ($ready) { $ready.Dispose() }
+            if ($failed) { $failed.Dispose() }
+        }
     }
-    Assert-PayloadMatches 'Portable files after closing' $folder
+    Assert-PayloadMatches 'Portable files after closing' $folder $Expected
     if ($TestCommands) { Test-MissingService $Project $folder }
 }
 
@@ -239,7 +255,7 @@ try {
     $archiveHash = Get-PackageDigest $archive
     [IO.Compression.ZipFile]::ExtractToDirectory($archive, $portable)
     Assert-PayloadMatches 'Portable ZIP' $portable $expected
-    if ($TestLauncher -or $TestCommands) { Test-LocalLauncher $project }
+    if ($TestLauncher -or $TestCommands) { Test-LocalLauncher $project $expected }
     # Rebuild the installer-only plugin files from the verified portable
     # marketplace packages so both installers have an independent reference.
     . "$PSScriptRoot\lib\plugin-staging.ps1"
@@ -257,9 +273,9 @@ try {
     if ($updater.installReady) {
         . "$PSScriptRoot\lib\setup-readiness.ps1"
         Test-SetupInventory "$work\setup" $work $portable $extraPlugins -TestGate:$TestSetupGate
-        if ($candidate) {
-            $runs.delivery = Read-CandidateDelivery $runs.pilot $PilotResults $updater.version $portable $extraPlugins "$work\setup"
-        }
+        if ($candidate) { $inventoryHash = Get-QualificationHash "$work\setup\SumaFile.Setup.inventory.json" }
+    } elseif ($candidate) {
+        throw 'A candidate report requires a signed, installable Setup.'
     }
     . "$PSScriptRoot\lib\msi-image.ps1"
     # An administrative image always contains every feature. Check the
@@ -285,6 +301,12 @@ try {
         [ordered]@{ name=[IO.Path]::GetFileName($file); sha256=$inputs[$file]; bytes=(Get-Item -LiteralPath $file).Length }
     }
     if ($candidate) {
+        # Inspect reconstruction only once, after the potentially slow MSI
+        # extraction. Bind it to the Setup inventory that passed its trial.
+        $runs.delivery = Read-CandidateDelivery $runs.pilot $PilotResults $updater.version $portable $extraPlugins "$work\setup" $ReconstructionResults
+        if ($inventoryHash -cne (Get-QualificationHash "$work\setup\SumaFile.Setup.inventory.json")) {
+            throw 'The checked Setup inventory changed before candidate reporting.'
+        }
         Assert-CandidatePlugins $payload $plugins
         $finalUpdater = & node @verifyArgs
         if ($LASTEXITCODE -or $finalUpdater -cne $verifiedUpdater) { throw 'The updater inputs changed during verification.' }

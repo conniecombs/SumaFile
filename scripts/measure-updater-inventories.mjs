@@ -155,12 +155,12 @@ export async function measureInstallerSelections(sources, target) {
 
 // Signed candidate checks use the same projection on the independently
 // replayed historical catalogs. Only already validated components enter here.
-export function projectSelections(ids, candidate, baselines) {
+export function projectSelections(ids, candidate, baselines, price) {
   const selections = [];
   for (let mask = 0; mask < 2 ** ids.length; mask++) {
     const selected = ids.filter((_, index) => mask & (1 << index));
     const next = inventoryOf(candidate.filesFor(selected));
-    const direct = baselines.map(previous => {
+    const direct = baselines.map((previous, i) => {
       const base = inventoryOf(previous.filesFor(selected));
       const change = compare(base, next);
       return {
@@ -168,9 +168,12 @@ export function projectSelections(ids, candidate, baselines) {
         identical: change.identical, wholeFile: change.wholeFile,
         reusedFiles: change.reused.length, changedFiles: change.changed.length,
         addedFiles: change.added.length, removedFiles: change.removed.length,
+        ...price?.direct(i, change),
       };
     });
-    selections.push({ selected, candidateSha256: next.sha256, full: next.bytes, files: next.files.length, direct });
+    const entry = { selected, candidateSha256: next.sha256, full: next.bytes, files: next.files.length, direct };
+    if (price) entry.fullCost = price.fullCost(next);
+    selections.push(entry);
   }
   return selections;
 }

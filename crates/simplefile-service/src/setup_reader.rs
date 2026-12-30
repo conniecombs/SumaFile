@@ -1,10 +1,19 @@
-//! Read-only roles for the service extracted into Setup's private directory.
+//! Verification and activation for the service in Setup's private directory.
 //! No caller-supplied installation path or commands are accepted.
 use simplefile_core::updater;
 use std::ffi::{OsStr, OsString};
 use std::io::{self, Write};
 
-pub(super) fn verify(mode: &OsStr, mut args: impl Iterator<Item = OsString>) -> Result<(), String> {
+fn send_proof(proof: String) -> Result<(), String> {
+    // NSIS accepts exactly one lowercase digest without a line ending.
+    let mut output = io::stdout().lock();
+    output
+        .write_all(proof.as_bytes())
+        .and_then(|()| output.flush())
+        .map_err(|_| "Could not return the Setup proof.".into())
+}
+
+pub(super) fn run(mode: &OsStr, mut args: impl Iterator<Item = OsString>) -> Result<(), String> {
     let first = args.next();
     let second = args.next();
     if args.next().is_some() {
@@ -18,20 +27,20 @@ pub(super) fn verify(mode: &OsStr, mut args: impl Iterator<Item = OsString>) -> 
             updater::verify_setup_trial(v.to_str().ok_or("Invalid Setup checkpoint.")?)
         }
         (Some("--verify-setup-source"), Some(v), None) => {
-            let proof = updater::verify_setup_source(v.to_str().ok_or("Invalid Setup source.")?)?;
-            // NSIS accepts exactly one lowercase digest without a line ending.
-            let mut output = io::stdout().lock();
-            output
-                .write_all(proof.as_bytes())
-                .and_then(|()| output.flush())
-                .map_err(|_| "Could not return the Setup continuity proof.".into())
+            updater::verify_setup_source(v.to_str().ok_or("Invalid Setup source.")?)
+                .and_then(send_proof)
         }
         (Some("--verify-setup-target"), Some(checkpoint), Some(proof)) => {
             updater::verify_setup_target(
                 checkpoint.to_str().ok_or("Invalid Setup checkpoint.")?,
                 proof.to_str().ok_or("Invalid Setup continuity proof.")?,
             )
+            .and_then(send_proof)
         }
+        (Some("--activate-setup"), Some(checkpoint), Some(proof)) => updater::activate_setup(
+            checkpoint.to_str().ok_or("Invalid Setup checkpoint.")?,
+            proof.to_str().ok_or("Invalid Setup activation proof.")?,
+        ),
         (Some("--verify-setup-inventory"), None, None) => updater::verify_setup_inventory(),
         _ => Err("Invalid Setup verification arguments.".into()),
     }
@@ -45,11 +54,12 @@ fn rejects_missing_or_extra_arguments_before_reading_any_installation() {
         ("--verify-setup-trial", 1),
         ("--verify-setup-source", 1),
         ("--verify-setup-target", 2),
+        ("--activate-setup", 2),
     ] {
         for count in (0..=3).filter(|&count| count != required) {
             let args = (0..count).map(|_| OsString::from("unused"));
             assert_eq!(
-                verify(OsStr::new(mode), args),
+                run(OsStr::new(mode), args),
                 Err("Invalid Setup verification arguments.".into()),
                 "{mode} with {count} arguments"
             );

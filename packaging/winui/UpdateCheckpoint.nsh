@@ -61,8 +61,10 @@
       IfErrors targetFailed
       nsExec::ExecToStack /TIMEOUT=240000 '"$PLUGINSDIR\checkpoint\simplefile-service.exe" --verify-setup-target $UpdateCheckpoint $UpdateContinuity'
       Pop $0
-      Pop $1
-      StrCmp $0 "0" targetPassed
+      Pop $UpdateActivation
+      StrCmp $0 "0" 0 targetFailed
+      !insertmacro RequireUpdateHex $UpdateActivation 64 targetFailed
+      Goto targetPassed
       targetFailed:
     !endif
     SetErrorLevel 8
@@ -71,4 +73,25 @@
       targetPassed:
     !endif
   ${EndIf}
+!macroend
+
+; Registration is complete and maintenance has ended. The private helper
+; verifies the installed readers and starts the desktop at most once.
+; A late or missing response must never cause a second ordinary launch.
+!macro ActivateCheckedSetup
+  !ifdef SETUP_INVENTORY
+    ClearErrors
+    SetOutPath "$PLUGINSDIR\checkpoint"
+    IfErrors activationFailed
+    nsExec::ExecToStack /TIMEOUT=360000 '"$PLUGINSDIR\checkpoint\simplefile-service.exe" --activate-setup $UpdateCheckpoint $UpdateActivation'
+    Pop $0
+    Pop $1
+    StrCmp $0 "0" activationPassed
+    activationFailed:
+  !endif
+  SetErrorLevel 10
+  DetailPrint "SumaFile was installed but startup was not confirmed. Check the desktop before reopening the app."
+  !ifdef SETUP_INVENTORY
+    activationPassed:
+  !endif
 !macroend

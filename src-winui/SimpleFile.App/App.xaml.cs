@@ -9,6 +9,7 @@ public partial class App : Application
     private string? _writerError;
     private readonly bool _background;
     private readonly bool _setupTrial;
+    private readonly UpdateActivation? _activation;
 
     [System.Runtime.InteropServices.DllImport("user32.dll", ExactSpelling = true,
         CharSet = System.Runtime.InteropServices.CharSet.Unicode)]
@@ -19,6 +20,7 @@ public partial class App : Application
         // Select the mode before logging, shell verbs, plugins, recovery
         // or the ordinary service can touch the user's settings or files.
         var arguments = Environment.GetCommandLineArgs();
+        _activation = UpdateActivation.Take(arguments);
         if (arguments.Contains("--verify-setup-readers"))
         {
             // Never fall back to a normal launch, even for malformed arguments
@@ -35,12 +37,17 @@ public partial class App : Application
         }
         var engine = arguments.Contains("--engine-explorer") || arguments.Contains("--copy-pilot") ||
             Environment.GetEnvironmentVariable("SUMAFILE_ENGINE_EXPLORER_SESSION") is not null;
+#if DEBUG || SUMAFILE_PILOT_DESKTOP
+        _activation?.Failed();
+#endif
         try { _background = BackgroundActivation.Select(arguments, engine); }
         catch (Exception error)
         {
+            _activation?.Failed();
             _writerError = error.Message;
             return;
         }
+        if (_background || engine) _activation?.Failed();
         UnhandledException += OnUnhandledException;
         try
         {
@@ -48,6 +55,7 @@ public partial class App : Application
         }
         catch (Exception exception)
         {
+            _activation?.Failed();
             LogCrash("App.InitializeComponent", exception);
             throw;
         }
@@ -154,12 +162,13 @@ public partial class App : Application
                 return;
             }
             LogCrash("OnLaunched", null);
-            _window = new MainWindow();
+            _window = new MainWindow { SetupActivation = _activation };
             _window.Activate();
 #endif
         }
         catch (Exception exception)
         {
+            _activation?.Failed();
             LogCrash("OnLaunched", exception);
             throw;
         }

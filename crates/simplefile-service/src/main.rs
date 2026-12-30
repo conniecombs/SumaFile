@@ -14,15 +14,15 @@ async fn main() {
 
 async fn run() -> Result<(), String> {
     let startup = Instant::now();
-    // A Setup reader never starts a service, opens a pipe, logs to the
-    // profile or initializes metadata.
+    // Private Setup roles never initialize the ordinary service. Only the
+    // final activation role may launch the verified installed desktop.
     #[cfg(windows)]
     if let Some(mode) = std::env::args_os().nth(1).filter(|arg| {
         arg.to_str()
-            .is_some_and(|s| s.starts_with("--verify-setup-"))
+            .is_some_and(|s| s.starts_with("--verify-setup-") || s == "--activate-setup")
     }) {
         simplefile_service::writer_mode::protect_process(false)?;
-        return setup_reader::verify(&mode, std::env::args_os().skip(2));
+        return setup_reader::run(&mode, std::env::args_os().skip(2));
     }
     let args = Args::parse(std::env::args().skip(1))?;
     // Both restricted roles still have to pass their independent profile

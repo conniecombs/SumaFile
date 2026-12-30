@@ -66,12 +66,20 @@ pub fn verify_setup_trial(checkpoint: &str) -> Result<(), String> {
     })
 }
 
+// Repeat the reader trial from the installed location. The caller keeps
+// the signed installed files pinned. Release the stopped transfer handles
+// before the ordinary desktop starts taking ownership of the profile.
+pub(super) fn verify_installed_readers(app: &Path, checkpoint: &str) -> Result<(), String> {
+    StoppedWorkspace::open(checkpoint)?.trial(|database| run_reader(app, database, checkpoint))
+}
+
 fn run_reader(app: &Path, database: &Path, checkpoint: &str) -> io::Result<()> {
     use std::process::{Command, Stdio};
     use std::time::{Duration, Instant};
     let mut child = Command::new(app)
         .arg("--verify-setup-readers")
         .arg(checkpoint)
+        .env_remove(super::ownership::ACTIVATION_ENV)
         .current_dir(app.parent().ok_or_else(files::invalid)?)
         .env("SIMPLEFILE_METADATA_DB", database)
         .stdin(Stdio::null())

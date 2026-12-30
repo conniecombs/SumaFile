@@ -8,6 +8,7 @@ import { pin } from '../lib/plugin-inputs.mjs';
 import { installerLists } from '../lib/updater-components.mjs';
 import { compareSetupDelivery } from '../compare-setup-delivery.mjs';
 import { inventoryName, setupInventory, verifyInventory } from '../setup-inventory.mjs';
+import { setupRehearsal } from './setup-reconstruction-fixture.mjs';
 
 const sha = bytes => createHash('sha256').update(bytes).digest('hex');
 const version = '1.2.3';
@@ -116,4 +117,47 @@ test('the signed target is compared directly with three independent five-plugin 
   // Keep the length identical so the check must compare file digests.
   await writeFile(join(payload, 'SumaFile.exe'), 'sumafile.exe');
   await assert.rejects(run, /sha256/u);
+});
+
+test('Setup delivery binds every reconstructed whole and delta path to the signed target and archived bases', async t => {
+  const setup = await fixture(t);
+  const { root, payload, extra, build } = setup;
+  const app = join(payload, 'SumaFile.exe');
+  await writeFile(app, Buffer.alloc(128 * 1024, 7));
+  const { publicKey, privateKey } = generateKeyPairSync('ed25519');
+  const key = Buffer.from(publicKey.export({ format: 'jwk' }).x, 'base64url').toString('base64');
+  async function publish() {
+    const bytes = await build();
+    await writeFile(join(root, inventoryName), bytes);
+    await writeFile(join(root, inventoryName + '.sig'), sign(null, bytes, privateKey).toString('base64'));
+  }
+  await publish();
+  const { sources, dir, fullCost, index } = await setupRehearsal(setup);
+  const run = () => compareSetupDelivery(version, payload, extra, root, key, sources, dir);
+  const report = await run();
+  assert.equal(report.format, 2);
+  assert.equal(report.releaseQualified, false);
+  assert.equal(report.reconstruction.index, index);
+  assert.equal(report.selections.length, 64);
+  assert.equal(report.selections.at(-1).fullCost, fullCost);
+  assert.ok(report.selections[0].fullCost < fullCost);
+  for (const choice of report.selections) {
+    assert.equal(choice.direct.length, 3);
+    for (const row of choice.direct) {
+      assert.equal(row.attempted, 1);
+      assert.equal(row.chosen, 0);
+      assert.equal(row.wholeCost, row.selectedCost);
+      assert.ok(row.selectedCost < choice.fullCost);
+      assert.equal(row.addedFiles, Number(choice.selected.includes('com.sumafile.intelligentautotagger')));
+    }
+  }
+  // Each alternative is coherent on its own. Neither can describe this run.
+  sources.reverse();
+  await assert.rejects(run(), /Setup predecessor 0.8.5/u);
+  sources.reverse();
+  await writeFile(app, Buffer.alloc(128 * 1024, 8));
+  await publish();
+  await assert.rejects(run(), /differs from signed Setup inventory/u);
+  await writeFile(join(dir, 'body-6.bin'), 'bad');
+  await assert.rejects(run(), /Body length differs/u);
 });

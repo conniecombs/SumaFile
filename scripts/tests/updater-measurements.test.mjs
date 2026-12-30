@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { compare, inventoryOf } from '../measure-updater-inventories.mjs';
+import { selectionCosts } from '../lib/updater-measurement-costs.mjs';
 import { summarize } from '../summarize-updater-measurements.mjs';
 
 function fixture(hostBytes = 131072) {
@@ -60,6 +61,14 @@ test('verified file costs support feature subsets with an older baseline missing
   assert.equal(result.selections[0].direct[2].selectedCost, 800);
   assert.equal(result.selections[1].direct[0].selectedCost, 9000800);
   assert.equal(result.selections[1].fullCost, portable.fullCost);
+});
+
+test('a feature selection cannot depend on a patch base outside the selected predecessor', () => {
+  const [scan, , measured] = fixture();
+  const price = selectionCosts(measured);
+  const { candidate, direct } = scan;
+  assert.equal(price.direct(0, compare(direct[0].baseline, candidate)).chosen, 1);
+  assert.throws(() => price.direct(0, compare(inventoryOf([]), candidate)), /uninstalled patch base/);
 });
 
 test('inconsistent totals, paths, worker evidence and unearned patch savings are rejected', () => {

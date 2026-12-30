@@ -8,6 +8,47 @@ const OLD: &str = "0.0.1";
 const MIXED: [bool; 6] = [true, false, true, false, true, false];
 
 #[test]
+fn activation_binds_the_checked_target_across_registration() {
+    with_fixture(|root, signer, public| {
+        let installed = root.join("installed");
+        let trial = root.join("private");
+        write_release(&trial, signer, NEW, [false; 6], &[]);
+        write_release(&installed, signer, OLD, MIXED, &[]);
+        let old = register(&installed, OLD, MIXED);
+        let source = old.verify(None, public).unwrap().proof;
+        let proof = old
+            .transition(&trial, public, Original, &source)
+            .unwrap()
+            .proof;
+        write_release(&installed, signer, NEW, MIXED, &[]);
+        let activation = old
+            .transition(&trial, public, Replaced, &proof)
+            .unwrap()
+            .installed
+            .activation_proof()
+            .unwrap();
+        assert!(old.activation(&activation, public).is_none());
+        fs::rename(installed.join("uninstall.exe"), root.join("saved.exe")).unwrap();
+        let mut current = register(&installed, NEW, MIXED);
+        fs::write(installed.join("uninstall.exe"), b"new uninstaller").unwrap();
+        assert!(current.activation(&activation, public).is_some());
+        assert!(current.activation(&proof, public).is_none());
+        current.msi = Some(current.location.clone());
+        assert!(current.activation(&activation, public).is_none());
+        current.msi = None;
+        current.choices[0] = false;
+        assert!(current.activation(&activation, public).is_none());
+        current.choices = MIXED;
+        // A different file with the same bytes still breaks continuity.
+        let app = installed.join("SumaFile.exe");
+        let other = root.join("replaced.exe");
+        fs::rename(&app, &other).unwrap();
+        fs::copy(other, app).unwrap();
+        assert!(current.activation(&activation, public).is_none());
+    });
+}
+
+#[test]
 fn a_valid_source_proof_cannot_authorize_reinstall_or_downgrade() {
     with_fixture(|root, signer, public| {
         let installed = root.join("installed");

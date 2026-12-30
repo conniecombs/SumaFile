@@ -67,7 +67,19 @@ impl<'a> Installation<'a> {
         self.bind_root(&mut binding)?;
         binding.update(Sha256::digest(&self.manifest));
         binding.update(self.uninstaller);
-        self.pins.bind_identities(&mut binding)?;
+        self.pins.bind_identities(&mut binding, None)?;
+        Ok(hex_encode(binding.finalize()))
+    }
+
+    /// Bind the installed selection across the registration write. Setup
+    /// regenerates uninstall.exe here, so neither authorize nor run it.
+    pub(in crate::updater) fn activation_proof(&self) -> io::Result<String> {
+        let mut binding = Sha256::new();
+        binding.update(b"SumaFile.Setup.Activation.v1\0");
+        self.bind_root(&mut binding)?;
+        binding.update(Sha256::digest(&self.manifest));
+        self.pins
+            .bind_identities(&mut binding, Some(&self.pins.root.join("uninstall.exe")))?;
         Ok(hex_encode(binding.finalize()))
     }
 

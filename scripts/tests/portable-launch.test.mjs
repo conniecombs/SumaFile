@@ -1,9 +1,23 @@
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
-import { missing, pwsh } from './powershell-fixture.mjs';
+import { missing, pwsh, root } from './powershell-fixture.mjs';
+
+test('Setup, WinUI and the portable launcher use one startup protocol and verify the original payload', () => {
+  const reader = readFileSync(join(root, 'src-winui/SimpleFile.Core/UpdateActivation.cs'), 'utf8');
+  const launcher = readFileSync(join(root, 'scripts/verify-winui-packages.ps1'), 'utf8');
+  const setup = readFileSync(join(root, 'crates/simplefile-core/src/updater/ownership/activation.rs'), 'utf8');
+  for (const source of [reader, launcher, setup]) {
+    assert.ok(source.includes('SUMAFILE_SETUP_ACTIVATION'));
+    assert.match(source, /Local\\{1,2}SumaFile\.SetupActivation\.v1\./u);
+    assert.ok(source.includes('Ready') && source.includes('Failed'));
+  }
+  assert.match(launcher, /\$failed\.WaitOne\(0\)[\s\S]+?\$ready\.WaitOne\(0\)/u);
+  assert.match(launcher, /Test-LocalLauncher \$project \$expected/u);
+  assert.match(launcher, /Assert-PayloadMatches 'Portable files after closing' \$folder \$Expected/u);
+});
 
 test('portable startup failures report exit state and the last safe timing marker', { skip: missing }, t => {
   const profile = mkdtempSync(join(tmpdir(), 'sumafile-launch-'));

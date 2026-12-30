@@ -86,21 +86,26 @@ verified path. A scan alone cannot fence legacy clients on a shared profile.
   file replacement. A process that already exited or a verified unrelated
   copy can be skipped. Transfer-capable installations require every
   participant to exit voluntarily. The legacy shutdown path remains for
-  older setups. Silent success relaunches a stopped legacy window or a
-  requested in-app update. See the [release guide](UPDATER_RELEASE.md).
+  older setups. A checked V2 update verifies the registered target and
+  waits for a [desktop readiness response](UPDATER_RELEASE.md#checked-startup-after-registration).
+  A stopped legacy window still uses the original relaunch path.
 * Setup replaces bundled and optional setup-owned plugin directories in place.
   [Six selection flags](../../packaging/winui/sumafile-winui.nsi)
   load for the registered path, with explicit switches taking precedence.
   [Registration and uninstall](../../packaging/winui/sumafile-winui.nsi)
   point shortcuts directly at the app and permit recursive removal of the
-  registered root, including plugin data. Never use uninstall as a migration step.
+  registered root, including plugin data. Checked upgrades keep existing
+  shortcut choices, including shortcuts the user removed. Setup checks
+  that the selected flags and required registration strings can be read
+  back and that ownership still matches before it publishes the version.
+  Never use uninstall as a migration step.
 
 ## Run the local installer checks
 
 With Node, PowerShell 7 and NSIS on Windows, run
 
 ```powershell
-node --test scripts/tests/installer-ownership.test.mjs scripts/tests/installer-processes.test.mjs
+node --test scripts/tests/installer-ownership.test.mjs scripts/tests/installer-processes.test.mjs scripts/tests/installer-selection.test.mjs
 ```
 
 These tests compile the production decision logic against a synthetic

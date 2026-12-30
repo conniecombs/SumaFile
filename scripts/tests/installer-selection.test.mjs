@@ -10,11 +10,24 @@ const defaults = 0b000111;
 const all = 0b111111;
 const success = 64; // Keep valid selection masks distinct from Setup's error codes.
 
+function instructions(script) {
+  return script.split(/\r?\n/u).map(line => line.trim()).filter(line => line && !line.startsWith(';'));
+}
+
+function block(lines, start, end) {
+  const first = lines.indexOf(start);
+  const last = lines.indexOf(end, first + 1);
+  assert.ok(first >= 0 && first === lines.lastIndexOf(start) && last > first, `Expected one ${start} block`);
+  return lines.slice(first + 1, last);
+}
+
 // Only these instructions can enter the compiler from the production macros.
 // Redirect reads to the fixture and capture each would-be write in memory.
 const substitutes = new Map([
   ['ReadRegDWORD $R2 HKCU "${PluginKey}" "Plugin${NAME}"', 'ReadEnvStr $R2 "SF_${NAME}"'],
-  ['WriteRegDWORD HKCU "${PluginKey}" "Plugin${NAME}" $0', 'StrCpy $Saved${NAME} $0'],
+  ['WriteRegDWORD HKCU "${PluginKey}" "Plugin${NAME}" $0', [
+    'StrCpy $Saved${NAME} $0', 'StrCmp $Fault "write-Plugin${NAME}" 0 +2', 'SetErrors',
+  ].join('\n')],
   ['MessageBox MB_OK|MB_ICONSTOP "Use /${NAME}=1 to include the plugin or /${NAME}=0 to leave it out." /SD IDOK', ''],
 ]);
 const decisions = new Set([
@@ -24,24 +37,25 @@ const decisions = new Set([
   'StrCpy $R2 $R3', '${If} $R2 == "1"', '!insertmacro SelectSection ${${NAME}}',
   '${ElseIf} $R2 == "0"', '!insertmacro UnselectSection ${${NAME}}',
   'SectionGetFlags ${${NAME}} $0', 'IntOp $0 $0 & ${SF_SELECTED}',
-  'IfErrors changed', 'StrCmpS $R2 $0 0 changed',
+  'IfErrors changed', 'StrCmpS $R2 $0 0 changed', 'IfErrors registrationFailed',
 ]);
 
 function selectionProbe(script, checked = false) {
-  const lines = script.split(/\r?\n/u).map(line => line.trim()).filter(line => line && !line.startsWith(';'));
-  function body(start, end) {
-    const first = lines.indexOf(start);
-    const last = lines.indexOf(end, first + 1);
-    assert.ok(first >= 0 && first === lines.lastIndexOf(start) && last > first, `Expected one ${start} block`);
-    return lines.slice(first + 1, last);
-  }
+  const lines = instructions(script);
+  const body = (start, end) => block(lines, start, end);
 
   function macro(name) {
     const header = `!macro ${name} NAME`;
     const instructions = body(header, '!macroend').map(line => {
       if (substitutes.has(line)) {
         const redirected = substitutes.get(line);
-        return name === 'RequirePlugin' ? redirected.replace('SF_', 'CURRENT_') : redirected;
+        if (name !== 'RequirePlugin') return redirected;
+        return [
+          '${If} $CheckingSaved == "1"',
+          '  StrCpy $R2 $Saved${NAME}',
+          '  StrCmp $Fault "read-Plugin${NAME}" 0 +2', '  StrCpy $R2 "changed"',
+          '${Else}', redirected.replace('SF_', 'CURRENT_'), '${EndIf}',
+        ].join('\n');
       }
       assert.ok(decisions.has(line), `Unexpected ${name} instruction: ${line}`);
       return line;
@@ -79,15 +93,21 @@ function selectionProbe(script, checked = false) {
   // The separate handle-only installation probe executes the handoff parser.
   init.splice(1, 2, 'StrCpy $INSTDIR "fixture"', 'ReadEnvStr $R1 SF_LOCATION');
   const registration = body('Section -Register', 'SectionEnd');
-  const saves = registration.slice(1, 1 + plugins.length);
-  assert.equal(registration[0], 'SetOutPath "$INSTDIR"');
+  assert.deepEqual(registration.slice(0, 2), ['!insertmacro VerifyUpdateTarget', 'SetOutPath "$INSTDIR"']);
+  const saves = registration.slice(2, 2 + plugins.length);
   assert.deepEqual(saves, plugins.map(name => '!insertmacro SavePlugin ' + name));
   assert.deepEqual(lines.filter(line => line.includes('!insertmacro SavePlugin')), saves);
-  const compare = body('Function RequireUpdateChoices', 'FunctionEnd');
+  const readback = registration.slice(2 + plugins.length, 4 + plugins.length);
+  assert.deepEqual(readback, ['Call UpdateChoicesMatch', 'StrCmp $0 "1" 0 registrationFailed']);
+  const compare = body('Function UpdateChoicesMatch', 'FunctionEnd');
   assert.deepEqual(compare, [
     ...plugins.map(name => '!insertmacro RequirePlugin ' + name),
-    'Return', 'changed:', 'SetErrorLevel 7',
-    'Abort "Installed components changed. Review the installation before updating."',
+    'StrCpy $0 1', 'Return', 'changed:', 'StrCpy $0 0',
+  ]);
+  const requireChoices = body('Function RequireUpdateChoices', 'FunctionEnd');
+  assert.deepEqual(requireChoices, [
+    'Call UpdateChoicesMatch', '${If} $0 != 1', 'SetErrorLevel 7',
+    'Abort "Installed components changed. Review the installation before updating."', '${EndIf}',
   ]);
   assert.deepEqual(lines.filter(line => line.startsWith('!define PluginKey ')), [
     '!define PluginKey "Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\SumaFile-WinUI"',
@@ -95,6 +115,8 @@ function selectionProbe(script, checked = false) {
 
   return `
 !include "Sections.nsh"
+Var Fault
+Var CheckingSaved
 ${plugins.map(name => 'Var Saved' + name).join('\n')}
 ${core}
   SectionIn RO
@@ -102,23 +124,35 @@ SectionEnd
 ${emptySections.join('\n')}
 ${macro('LoadPlugin')}
 Function .onInit
+ReadEnvStr $Fault SF_REG_FAULT
+ClearErrors
 ${init.join('\n')}
 FunctionEnd
 ${macro('SavePlugin')}
-${checked ? [macro('RequirePlugin'), 'Function RequireUpdateChoices', ...compare, 'FunctionEnd'].join('\n') : ''}
+${macro('RequirePlugin')}
+Function UpdateChoicesMatch
+${compare.join('\n')}
+FunctionEnd
+${checked ? ['Function RequireUpdateChoices', ...requireChoices, 'FunctionEnd'].join('\n') : ''}
 Section -Register
 ${checked ? 'Call RequireUpdateChoices' : ''}
 ${saves.join('\n')}
+  StrCpy $CheckingSaved 1
+${readback.join('\n')}
   StrCpy $0 ${success}
 ${plugins.map((name, index) => `  IntOp $1 $Saved${name} << ${index}\n  IntOp $0 $0 | $1`).join('\n')}
   SetErrorLevel $0
+  Return
+  registrationFailed:
+    SetErrorLevel 9
+    Abort
 SectionEnd
 `;
 }
 
 test('selection probe rejects unexpected code, section drift and misrouted payloads before compilation', () => {
   const body = selectionProbe(source);
-  assert.doesNotMatch(body, /::|^\s*(?:File|SetOutPath|MessageBox|Call|ReadReg\w+|WriteReg\w+)\b/imu);
+  assert.doesNotMatch(body, /::|^\s*(?:File|SetOutPath|MessageBox|Call (?!UpdateChoicesMatch$)|ReadReg\w+|WriteReg\w+)\b/imu);
   for (const [before, after] of [
     ['!macro LoadPlugin NAME', '!macro LoadPlugin NAME\n!system "unexpected"'],
     ['!macro SavePlugin NAME', '!macro SavePlugin NAME\nFileOpen $1 "unexpected" w'],
@@ -128,10 +162,40 @@ test('selection probe rejects unexpected code, section drift and misrouted paylo
     ['File /r "${PAYLOAD}\\plugins\\com.sumafile.git', 'File /r "${PAYLOAD}\\plugins\\com.sumafile.remote'],
     ['!insertmacro SavePlugin Remote', ''],
     ['!insertmacro SavePlugin Git', 'Goto skip\n!insertmacro SavePlugin Git\nskip:'],
+    ['!insertmacro VerifyUpdateTarget', ''],
+    ['StrCmp $0 "1" 0 registrationFailed', ''],
     ['!define PluginKey ', '!define PreviousKey '],
   ]) {
     assert.throws(() => selectionProbe(source.replace(before, after)), assert.AssertionError, before);
   }
+});
+
+test('Setup checks uninstaller creation and registration and preserves V2 shortcuts', () => {
+  const lines = instructions(source);
+  const registration = block(lines, 'Section -Register', 'SectionEnd');
+  const start = registration.indexOf('WriteUninstaller "$INSTDIR\\uninstall.exe"');
+  assert.deepEqual(registration.slice(start - 1, start + 2), [
+    'ClearErrors', 'WriteUninstaller "$INSTDIR\\uninstall.exe"', 'IfErrors registrationFailed',
+  ]);
+  assert.deepEqual(registration.slice(-5, -2), ['Goto registered', 'registrationFailed:', 'SetErrorLevel 9']);
+  assert.match(registration.at(-2), /^Abort .*repair/u);
+  assert.equal(registration.at(-1), 'registered:');
+  assert.deepEqual(block(lines, '!macro SaveSetupString NAME VALUE', '!macroend'), [
+    'ClearErrors', 'WriteRegStr HKCU "${PluginKey}" "${NAME}" "${VALUE}"', 'IfErrors registrationFailed',
+    'ReadRegStr $0 HKCU "${PluginKey}" "${NAME}"', 'IfErrors registrationFailed',
+    'StrCmpS $0 "${VALUE}" 0 registrationFailed',
+  ]);
+  const strings = registration.filter(line => line.startsWith('!insertmacro SaveSetupString '));
+  assert.deepEqual(strings.map(line => line.split(' ')[2]), [
+    'DisplayName', 'Publisher', 'InstallLocation', 'DisplayIcon', 'UninstallString', 'QuietUninstallString', 'DisplayVersion',
+  ]);
+  const version = registration.indexOf(strings.at(-1));
+  assert.deepEqual(registration.slice(version - 2, version + 1), [
+    'Call SetupOwnership', 'StrCmp $0 "registered" 0 registrationFailed', '!insertmacro SaveSetupString DisplayVersion "${VERSION}"',
+  ]);
+  const shortcuts = block(registration, '${If} $UpdateCheckpoint == ""', '${EndIf}');
+  assert.equal(shortcuts.filter(line => line.startsWith('CreateShortCut ')).length, 2);
+  assert.deepEqual(registration.filter(line => line.includes('.lnk')), shortcuts.filter(line => line.includes('.lnk')));
 });
 
 test('checked updates require every registered choice to remain valid after waiting', t => {
@@ -150,6 +214,9 @@ test('checked updates require every registered choice to remain valid after wait
   plugins.forEach((name, i) => {
     for (const value of ['', '2', '00', String(1 - ((defaults >> i) & 1))]) {
       probe.check(7, { ...snapshot(defaults), ['CURRENT_' + name]: value }, ['/S']);
+    }
+    for (const fault of ['write', 'read']) {
+      probe.check(9, { ...snapshot(defaults), SF_REG_FAULT: fault + '-Plugin' + name }, ['/S']);
     }
   });
 });
