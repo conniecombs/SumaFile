@@ -126,7 +126,7 @@ test('package verification replays measurements and rejects stale or partial evi
   const run = pwsh(['-Command', `${completeRun}
     . ./scripts/lib/transfer-runtime.ps1
     . ./scripts/lib/candidate-evidence.ps1
-    function Read-CandidatePilot { @{tests=@{passed=1}} }
+    function Read-CandidatePilot { @{tests=@{passed=1}; sha256='d'*64} }
     $dir = $env:TEST_ROOT
     $trx = Join-Path $dir 'background.trx'
     $proof = Join-Path $dir 'background-evidence.json'
@@ -164,6 +164,25 @@ test('package verification replays measurements and rejects stale or partial evi
     Assert-Report
     $runs = Read-CandidateRuns $dir $dir $source $payload
     if ($runs.production.sha256 -cne (Get-QualificationHash $proof)) { throw 'Missing background proof' }
+    # Optional checks extend the record between the two reads.
+    $runs.delivery = @{selections=64}
+    $runs.transfer = @{passed=1}
+    Assert-CandidateRunsUnchanged $dir $dir $source $payload $runs
+    foreach ($file in 'background-evidence.json','background.trx','transfer-load.json','transfer-summary.json') {
+        $path = Join-Path $dir $file
+        $original = [IO.File]::ReadAllBytes($path)
+        # Valid JSON/XML with the same results still belongs to a different run.
+        [IO.File]::AppendAllText($path, ' ')
+        $reason = if ($path -eq $proof) { 'The production evidence changed*' } else { 'Changed transfer evidence*' }
+        try {
+            Assert-CandidateRunsUnchanged $dir $dir $source $payload $runs
+            throw "Accepted late change to $file"
+        } catch {
+            if ($_.Exception.Message -notlike $reason) { throw }
+        } finally {
+            [IO.File]::WriteAllBytes($path, $original)
+        }
+    }
     $source.files++
     try {
         $null = Read-CandidateRuns $dir $dir $source $payload

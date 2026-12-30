@@ -261,7 +261,8 @@ public sealed partial class LocalCopyPilotTests
             {
                 if (replay)
                     await Assert.ThrowsAsync<InvalidDataException>(() =>
-                        LocalCopyReplay.CatchUpAsync(client, files.Profile, fault == "accepted-id" ? 1 : 64, ct));
+                        // Receipt and acknowledgement are on later pages of the same engine epoch.
+                        LocalCopyReplay.CatchUpAsync(client, files.Profile, 1, ct));
                 else
                     Assert.Throws<InvalidDataException>(() => LocalCopyPilot.UndoCandidate(files.Profile, id, receipt, ct));
             }
@@ -272,6 +273,39 @@ public sealed partial class LocalCopyPilotTests
             }
             Assert.Equal(3, await LocalCopyReplay.CatchUpAsync(client, files.Profile, 1, ct));
             Assert.NotNull(LocalCopyPilot.UndoCandidate(files.Profile, id, receipt, ct));
+        });
+
+    [LocalCopyServiceTheory]
+    [InlineData(1)]
+    [InlineData(64)]
+    public Task ReattachmentChecksTheTicketWhenTheCursorCoversAnUnconfirmedReceipt(int limit) =>
+        WithUnacknowledgedCopyAsync(async (files, id, client, receipt, ct) =>
+        {
+            var scan = await LocalCopyScan.StartAsync(client, limit, ct);
+            Assert.Equal(2, scan.First.HighWater);
+            LocalCopyPilot.Project(files.Profile, id, receipt, ct);
+            // Even a complete projection and a matching cursor cannot prove
+            // that the worker received the acknowledgement.
+            using (var db = new LocalDatabase(Path.Combine(files.Profile, "copy-history.db"), ct))
+            {
+                db.Execute("""
+                    CREATE TABLE copy_replay_events(sequence INTEGER PRIMARY KEY, operation_id TEXT NOT NULL,
+                        phase INTEGER NOT NULL, state TEXT NOT NULL, UNIQUE(operation_id,phase));
+                    CREATE TABLE copy_replay_cursor(id INTEGER PRIMARY KEY CHECK(id=1), epoch TEXT NOT NULL,
+                        through_sequence INTEGER NOT NULL);
+                    INSERT INTO copy_replay_events SELECT 1,operation_id,1,'accepted' FROM copy_history;
+                    INSERT INTO copy_replay_events SELECT 2,operation_id,2,status FROM copy_history;
+                    """);
+                using var cursor = db.Prepare("INSERT INTO copy_replay_cursor VALUES(1,?,2)");
+                cursor.Bind(1, scan.First.Epoch).Run();
+            }
+            Assert.False((await client.GetLocalCopySnapshotAsync(receipt.OperationId, ct)).Acknowledged);
+            Assert.Equal(2, await LocalCopyReplay.CatchUpAsync(scan, files.Profile, ct));
+            Assert.True((await client.GetLocalCopySnapshotAsync(receipt.OperationId, ct)).Acknowledged);
+            // Another reader still sees the original watermark. It must
+            // recognize the ACK already received and leave the worker alone.
+            Assert.Equal(2, await LocalCopyReplay.CatchUpAsync(scan, files.Profile, ct));
+            Assert.Equal(3, await LocalCopyReplay.CatchUpAsync(client, files.Profile, limit, ct));
         });
 
     [LocalCopyServiceTheory]

@@ -55,6 +55,11 @@ using a local key or reconstructed source packages.
 
 ### Cross-check the local runs
 
+Immediately before saving a candidate report, the verifier compares the
+payload file list and hashes again, then rereads the production and pilot
+evidence and checks the referenced files. Keep the staging and results
+directories unchanged until the verifier exits.
+
 Build and test from one unchanged Git checkout. Keep generated reports
 outside it. Use the production process suite on the packaged payload with
 all three options above. Run the expanded managed pilot with its own

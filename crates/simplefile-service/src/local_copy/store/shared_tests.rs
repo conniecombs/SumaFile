@@ -11,7 +11,9 @@ use std::os::windows::fs::OpenOptionsExt;
 use std::path::Path;
 use windows_sys::Win32::Storage::FileSystem::FILE_SHARE_READ;
 
+mod catalog_upgrade_tests;
 mod commit_tests;
+mod control_tests;
 mod folder_tests;
 mod keep_both_tests;
 mod move_tests;

@@ -17,16 +17,18 @@ internal static class LocalCopyReplay
     {
         using var owner = LocalCopyPilot.OpenSharedProfile(profile);
         var scan = await LocalCopyScan.StartAsync(client, limit, ct).ConfigureAwait(false);
-        return await ProjectAsync(scan, profile, ct).ConfigureAwait(false);
+        return await ProjectAsync(scan, profile, 0, ct).ConfigureAwait(false);
     }
 
-    internal static async Task<long> CatchUpAsync(LocalCopyScan scan, string profile, CancellationToken ct)
+    internal static async Task<long> CatchUpAsync(LocalCopyScan scan, string profile, CancellationToken ct,
+        long verifiedThrough = 0)
     {
         using var owner = LocalCopyPilot.OpenSharedProfile(profile);
-        return await ProjectAsync(scan, profile, ct).ConfigureAwait(false);
+        return await ProjectAsync(scan, profile, verifiedThrough, ct).ConfigureAwait(false);
     }
 
-    private static async Task<long> ProjectAsync(LocalCopyScan scan, string profile, CancellationToken ct)
+    private static async Task<long> ProjectAsync(LocalCopyScan scan, string profile, long verifiedThrough,
+        CancellationToken ct)
     {
         var first = scan.First;
 
@@ -41,12 +43,13 @@ internal static class LocalCopyReplay
             """);
         LocalCopyPilot.EnsureHistory(db);
         using var projection = new LocalCopyProjection(db);
-        var after = ReadCursor(db, projection, first);
+        var cursor = ReadCursor(db, projection, first, verifiedThrough);
 
         // The terminal event and its ACK can be arbitrarily many pages apart.
         // Keep only the ACK fields, never the paths or entire pages. A replay
         // from sequence zero is bounded by the catalog's identity limit.
-        var outstanding = new Dictionary<string, LocalCopyPilot.ReceiptAck>(StringComparer.Ordinal);
+        var outstanding = await CheckPrefixAsync(scan, db, projection, verifiedThrough, cursor, ct).ConfigureAwait(false);
+        var after = cursor;
         while (after < first.HighWater)
         {
             var page = await scan.ReadAsync(after, ct).ConfigureAwait(false);
@@ -79,8 +82,23 @@ internal static class LocalCopyReplay
         // leaves the cursor behind the earliest outstanding receipt.
         if (outstanding.Count != 0)
         {
-            foreach (var ack in outstanding.Values)
-                await ack.SendAsync(scan.Client, ct).ConfigureAwait(false);
+            foreach (var (operation, ack) in outstanding)
+            {
+                if (ack is { } fresh)
+                {
+                    await fresh.SendAsync(scan.Client, ct).ConfigureAwait(false);
+                    continue;
+                }
+                // A saved terminal may already have been acknowledged after
+                // this watermark. Retry only if the live ticket still needs it.
+                var current = await LocalCopyPilot.ReadSnapshotAsync(scan.Client, profile,
+                    Guid.ParseExact(operation, "N"), ct).ConfigureAwait(false);
+                var receipt = current.Receipt ?? throw new InvalidDataException("Missing saved terminal receipt.");
+                projection.RequireExisting(receipt);
+                if (!current.Acknowledged)
+                    await LocalCopyPilot.AcknowledgeAsync(scan.Client, receipt, ct).ConfigureAwait(false);
+            }
+            if (cursor == first.HighWater) return cursor;
             using var transaction = db.Begin();
             projection.RequireCompatibleSchema();
             SaveCursor(db, first.Epoch, first.HighWater);
@@ -89,9 +107,34 @@ internal static class LocalCopyReplay
         return first.HighWater;
     }
 
-    // No page transaction runs when the desktop is already caught up. Verify
-    // the cursor and schema together before trusting that fast path.
-    private static long ReadCursor(LocalDatabase db, LocalCopyProjection projection, LocalCopyPage first)
+    // A cursor can outlive a window. Verify the prefix this attachment
+    // hasn't seen, releasing the read snapshot between engine calls.
+    private static async Task<Dictionary<string, LocalCopyPilot.ReceiptAck?>> CheckPrefixAsync(LocalCopyScan scan, LocalDatabase db,
+        LocalCopyProjection projection, long verifiedThrough, long through, CancellationToken ct)
+    {
+        var pending = new Dictionary<string, LocalCopyPilot.ReceiptAck?>(StringComparer.Ordinal);
+        var after = Math.Max(0, verifiedThrough);
+        while (after < through)
+        {
+            var page = await scan.ReadAsync(after, ct).ConfigureAwait(false);
+            var count = (int)Math.Min(through - after, page.Entries.Length);
+            using var snapshot = db.BeginRead();
+            projection.RequireCompatibleSchema();
+            CheckSavedEvents(db, page.Entries, projection.RequireExisting, count, after);
+            snapshot.Commit();
+            for (var i = 0; i < count; i++)
+            {
+                var change = page.Entries[i];
+                if (change.Receipt is not null) pending.Add(change.OperationId, null);
+                else if (change.State == "acknowledged") pending.Remove(change.OperationId);
+            }
+            after = page.NextSequence;
+        }
+        return pending;
+    }
+
+    private static long ReadCursor(LocalDatabase db, LocalCopyProjection projection, LocalCopyPage first,
+        long verifiedThrough)
     {
         using var snapshot = db.BeginRead();
         projection.RequireCompatibleSchema();
@@ -104,28 +147,27 @@ internal static class LocalCopyReplay
             """);
         var through = cursor.Bind(1, first.Epoch).Read() ? cursor.Long(0) : 0;
         if (through < 0 || through > first.HighWater) through = 0;
-        // Even a current cursor cannot override the page the engine just
-        // returned. Compare only its covered rows, without fetching more.
-        if (through > 0)
-            CheckSavedEvents(db, first.Entries, projection.RequireExisting,
-                (int)Math.Min(through, first.Entries.Length));
+        // Recheck the available page even on an incremental refresh.
+        var known = Math.Min(through, verifiedThrough);
+        if (known > 0)
+            CheckSavedEvents(db, first.Entries, projection.RequireExisting, (int)Math.Min(known, first.Entries.Length));
         snapshot.Commit();
         return through;
     }
 
-    // A refresh verifies the covered part of one page. A frozen installation
-    // check supplies the whole catalog, allowing the desktop to lag behind it.
+    // Compare a bounded page or, for a stopped installation, the whole
+    // projection. Start at the lowest key on page one to catch extra rows.
     internal static int CheckSavedEvents(LocalDatabase db, IReadOnlyList<LocalCopyChange> changes,
-        Action<LocalCopyReceipt> requireReceipt, int? covered = null)
+        Action<LocalCopyReceipt> requireReceipt, int? covered = null, long after = 0)
     {
         using var rows = db.Prepare("""
             SELECT sequence,operation_id,phase,state,
                 typeof(sequence)='integer' AND typeof(phase)='integer'
                 AND typeof(operation_id)='text' AND instr(operation_id,char(0))=0
                 AND typeof(state)='text' AND instr(state,char(0))=0
-            FROM copy_replay_events ORDER BY sequence LIMIT ?
+            FROM copy_replay_events WHERE sequence>=? ORDER BY sequence LIMIT ?
             """);
-        rows.Bind(1, covered ?? -1);
+        rows.Bind(1, after == 0 ? long.MinValue : after + 1).Bind(2, covered ?? -1);
         var count = 0;
         while (rows.Read())
         {

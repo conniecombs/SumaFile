@@ -1,4 +1,5 @@
 using SimpleFile.Core;
+using SimpleFile.Core.Storage;
 using Xunit;
 
 namespace SimpleFile.Tests;
@@ -88,6 +89,7 @@ public sealed partial class BackgroundEngineTests
         var snapshot = await LocalCopyPilot.ReadSnapshotAsync(sender.Client, profile, oldest.Id, ct);
         Assert.Equal(1, snapshot.ReceiptCount);
         Assert.True(snapshot.Acknowledged);
+        await CheckReattachmentAsync(install, profile, oldest.Id, ct);
 
         if (Environment.GetEnvironmentVariable("SUMAFILE_BACKGROUND_DESKTOP_SMOKE") == "1")
         {
@@ -98,5 +100,32 @@ public sealed partial class BackgroundEngineTests
             Checked("desktop history");
         }
         Assert.True(await BackgroundRuntime.StopAsync(ct));
+    }
+
+    private static async Task CheckReattachmentAsync(string install, string profile, Guid oldest, CancellationToken ct)
+    {
+        // The first receipt is no longer visible. Its ACK was appended only
+        // after the first 65 copies, beyond the first 64-event IPC page.
+        void SetAcknowledgement(string state)
+        {
+            using var db = new LocalDatabase(Path.Combine(profile, "copy-history.db"), ct);
+            using var change = db.Prepare("""
+                UPDATE copy_replay_events SET state=? WHERE operation_id=? AND phase=3 AND sequence>64
+                    AND sequence<=(SELECT through_sequence FROM copy_replay_cursor WHERE id=1)
+                """);
+            change.Bind(1, state).Bind(2, oldest.ToString("N")).Run();
+            Assert.Equal(1, db.Changes);
+        }
+
+        await using var reopened = new PilotDesktopController(install, profile, false);
+        SetAcknowledgement("inconsistent");
+        try
+        {
+            await Assert.ThrowsAsync<InvalidDataException>(() => reopened.RefreshAsync(true, ct));
+        }
+        finally { SetAcknowledgement("acknowledged"); }
+        var recovered = await reopened.RefreshAsync(true, ct);
+        Assert.Equal(LocalCopyHistoryPage.Size, recovered.Copies.Length);
+        Assert.DoesNotContain(recovered.Copies, row => row.Id == oldest);
     }
 }

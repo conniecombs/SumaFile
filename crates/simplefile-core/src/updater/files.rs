@@ -38,8 +38,8 @@ pub(super) fn hash(file: &mut File, len: u64) -> io::Result<[u8; 32]> {
 mod portable {
     use super::*;
 
-    pub(in crate::updater) fn hold_root(path: &Path) -> io::Result<File> {
-        hold_folder(path)
+    pub(in crate::updater) fn hold_root(path: &Path) -> io::Result<Vec<File>> {
+        hold_folder(path).map(|file| vec![file])
     }
 
     pub(in crate::updater) fn hold_folder(path: &Path) -> io::Result<File> {

@@ -11,6 +11,28 @@ import { missing, pwsh, root } from './powershell-fixture.mjs';
 // with them too. The patterns below are written with \n.
 const readText = file => readFileSync(file, 'utf8').replace(/\r\n/gu, '\n');
 
+test('disposable test homes suppress .NET first-run changes to the user profile', { skip: missing }, () => {
+  for (const runner of ['test-background-transfers.ps1', 'test-engine-pilot.ps1']) {
+    const script = readText(path.join(root, 'scripts', runner));
+    assert.match(script, /set-test-dotnet-home\.ps1[\s\S]*?^\s*(?:& )?dotnet /mu);
+    assert.doesNotMatch(script, /\$env:DOTNET_CLI_HOME\s*=/iu);
+  }
+  const run = pwsh(['-Command', String.raw`
+    $ErrorActionPreference = 'Stop'
+    $before = $env:PATH
+    foreach ($initial in $null, 'true') {
+      $env:DOTNET_ADD_GLOBAL_TOOLS_TO_PATH = $env:DOTNET_GENERATE_ASPNET_CERTIFICATE = $initial
+      $work = Join-Path $PWD ('test home ' + [guid]::NewGuid())
+      & ./scripts/lib/set-test-dotnet-home.ps1 -WorkRoot $work
+      if ($env:DOTNET_CLI_HOME -cne (Join-Path $work 'dotnet') -or $env:PATH -cne $before -or
+          $env:DOTNET_ADD_GLOBAL_TOOLS_TO_PATH -cne 'false' -or $env:DOTNET_GENERATE_ASPNET_CERTIFICATE -cne 'false') {
+        throw 'Unsafe .NET test environment'
+      }
+    }
+  `]);
+  assert.equal(run.status, 0, run.stderr);
+});
+
 test('the pilot shares build outputs only within the same checkout', { skip: missing }, () => {
   const run = pwsh(['-Command', String.raw`
     $ErrorActionPreference = 'Stop'
@@ -467,6 +489,17 @@ test('pilot evidence separates reports and detects a same-size build change', { 
     if ($candidate.tests.skipped -ne 1 -or !$candidate.scenarios.Preservation) { throw 'Missing pilot observations' }
     $path = Join-Path $results 'pilot-evidence.json'
     $original = Get-Content -LiteralPath $path -Raw
+    function Assert-BackgroundPackageResults { @{source=$source; modes=@{}; tests=@{passed=1}} }
+    Set-Content -LiteralPath (Join-Path $env:TEST_ROOT 'background-evidence.json') '{}'
+    $runs = Read-CandidateRuns $env:TEST_ROOT $results $source @{}
+    Assert-CandidateRunsUnchanged $env:TEST_ROOT $results $source @{} $runs
+    [IO.File]::AppendAllText($path, ' ')
+    try {
+        Assert-CandidateRunsUnchanged $env:TEST_ROOT $results $source @{} $runs
+        throw 'Accepted changed pilot proof'
+    } catch {
+        if ($_.Exception.Message -notlike 'The pilot evidence changed*') { throw }
+    }
     foreach ($case in 'revision','count','bytes','missing','partial','short','altered','scope','stale','summary',
         'launcher','host','test assembly','duplicate library') {
         $record = $original | ConvertFrom-Json
@@ -496,7 +529,7 @@ test('pilot evidence separates reports and detects a same-size build change', { 
     $row.total++
     $row | ConvertTo-Json | Set-Content -LiteralPath $file
     try {
-        $null = Read-CandidatePilot $results $source
+        Assert-CandidateRunsUnchanged $env:TEST_ROOT $results $source @{} $runs
         throw 'Accepted changed bundle report'
     } catch {
         if ($_.Exception.Message -notlike 'Changed pilot evidence*') { throw }

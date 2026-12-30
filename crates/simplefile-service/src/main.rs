@@ -1,6 +1,9 @@
 use simplefile_service::{pipe_path, serve_connection, SessionState};
 use std::time::Instant;
 
+#[cfg(windows)]
+mod setup_reader;
+
 #[tokio::main]
 async fn main() {
     if let Err(error) = run().await {
@@ -11,30 +14,15 @@ async fn main() {
 
 async fn run() -> Result<(), String> {
     let startup = Instant::now();
-    // This mode can only return a readiness result. It never starts a
-    // service, opens a pipe, logs to the profile or initializes metadata.
+    // A Setup reader never starts a service, opens a pipe, logs to the
+    // profile or initializes metadata.
     #[cfg(windows)]
     if let Some(mode) = std::env::args_os().nth(1).filter(|arg| {
         arg.to_str()
             .is_some_and(|s| s.starts_with("--verify-setup-"))
     }) {
-        use simplefile_core::updater;
-        let mut args = std::env::args_os().skip(2);
-        let value = args.next();
         simplefile_service::writer_mode::protect_process(false)?;
-        return match (mode.to_str(), value.as_deref(), args.next()) {
-            (Some("--verify-setup-checkpoint"), Some(v), None) => {
-                updater::verify_setup_checkpoint(v.to_str().ok_or("Invalid Setup checkpoint.")?)
-            }
-            (Some("--verify-setup-trial"), Some(v), None) => {
-                updater::verify_setup_trial(v.to_str().ok_or("Invalid Setup checkpoint.")?)
-            }
-            (Some("--verify-setup-source"), Some(v), None) => {
-                updater::verify_setup_source(v.to_str().ok_or("Invalid Setup source.")?)
-            }
-            (Some("--verify-setup-inventory"), None, None) => updater::verify_setup_inventory(),
-            _ => Err("Invalid Setup verification arguments.".into()),
-        };
+        return setup_reader::verify(&mode, std::env::args_os().skip(2));
     }
     let args = Args::parse(std::env::args().skip(1))?;
     // Both restricted roles still have to pass their independent profile

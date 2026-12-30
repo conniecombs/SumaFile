@@ -1,0 +1,165 @@
+//! Simulate the two private checks around an overlay in disposable folders.
+//! No registry writes, installed executable or real Setup are involved.
+use super::*;
+use crate::APP_DISPLAY_VERSION as NEW;
+use inventory::Phase::{Original, Replaced};
+
+const OLD: &str = "0.0.1";
+const MIXED: [bool; 6] = [true, false, true, false, true, false];
+
+#[test]
+fn a_valid_source_proof_cannot_authorize_reinstall_or_downgrade() {
+    with_fixture(|root, signer, public| {
+        let installed = root.join("installed");
+        let trial = root.join("private");
+        write_release(&trial, signer, NEW, [false; 6], &[]);
+        for version in [NEW, "99.0.0"] {
+            write_release(&installed, signer, version, MIXED, &[]);
+            let reg = register(&installed, version, MIXED);
+            let source = reg.verify(None, public).unwrap().proof;
+            assert!(reg.transition(&trial, public, Original, &source).is_none());
+        }
+    });
+}
+
+#[test]
+fn retired_host_files_and_mutable_path_claims_stop_the_original_check() {
+    with_fixture(|root, signer, public| {
+        let installed = root.join("installed");
+        write_release(&installed, signer, OLD, MIXED, &["lib/old.dll"]);
+        let reg = register(&installed, OLD, MIXED);
+        let source = reg.verify(None, public).unwrap().proof;
+        for (index, extra) in [
+            &["lib/new.dll"][..],
+            &["lib/old.dll", "plugins-data/user.json"],
+            &["lib/old.dll", "Plugin-approvals.json"],
+            &["lib/old.dll", "uninstall.exe/data"],
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let trial = root.join(format!("private-{index}"));
+            write_release(&trial, signer, NEW, [false; 6], extra);
+            assert!(reg.transition(&trial, public, Original, &source).is_none());
+        }
+        assert_eq!(reg.verify(None, public).unwrap().proof, source);
+    });
+}
+
+#[test]
+fn component_refresh_allows_retired_plugin_files_but_requires_exact_installed_selection() {
+    with_fixture(|root, signer, public| {
+        let installed = root.join("installed");
+        let trial = root.join("private");
+        let added = ["lib/new.dll"];
+        write_release(&trial, signer, NEW, [false; 6], &added);
+        write_release(
+            &installed,
+            signer,
+            OLD,
+            MIXED,
+            &["plugins/com.sumafile.git/retired.dll"],
+        );
+        let mut reg = register(&installed, OLD, MIXED);
+        let source = reg.verify(None, public).unwrap().proof;
+        assert!(reg
+            .transition(&trial, public, Original, &"0".repeat(64))
+            .is_none());
+        let proof = reg
+            .transition(&trial, public, Original, &source)
+            .unwrap()
+            .proof;
+        assert_eq!(proof.len(), 64);
+        assert!(reg.transition(&trial, public, Replaced, &proof).is_none());
+        fs::rename(
+            installed.join("plugins/com.sumafile.git"),
+            root.join("removed"),
+        )
+        .unwrap();
+        write_release(&installed, signer, NEW, MIXED, &added);
+        fs::write(installed.join("plugins.log"), b"user log").unwrap();
+        let checked = reg.transition(&trial, public, Replaced, &proof).unwrap();
+        assert_eq!(checked.proof, proof);
+        assert!(fs::write(installed.join("SumaFile.exe"), b"changed").is_err());
+        let late = installed.join("late.dll");
+        fs::write(&late, b"new").unwrap();
+        assert!(checked.installed.verify_membership().is_err());
+        fs::remove_file(late).unwrap();
+        drop(checked);
+        assert!(reg.transition(&trial, public, Replaced, &source).is_none());
+
+        for name in [
+            "SumaFile.exe",
+            "plugins/com.sumafile.git/bin/plugin.dll",
+            "uninstall.exe",
+        ] {
+            let file = installed.join(name);
+            let bytes = fs::read(&file).unwrap();
+            fs::write(&file, b"partial").unwrap();
+            assert!(reg.transition(&trial, public, Replaced, &proof).is_none());
+            fs::write(&file, bytes).unwrap();
+        }
+        // A changed selection must fail even when the current files fit it.
+        reg.choices[1] = true;
+        write_release(&installed, signer, NEW, reg.choices, &added);
+        assert!(reg.transition(&trial, public, Replaced, &proof).is_none());
+        assert_eq!(
+            fs::read(installed.join("plugins.log")).unwrap(),
+            b"user log"
+        );
+    });
+}
+
+#[test]
+fn previous_owner_version_and_generated_uninstaller_survive_until_registration() {
+    with_fixture(|root, signer, public| {
+        let installed = root.join("installed");
+        let trial = root.join("private");
+        write_release(&trial, signer, NEW, [false; 6], &[]);
+        write_release(&installed, signer, OLD, [false; 6], &[]);
+        let mut reg = register(&installed, OLD, [false; 6]);
+        let source = reg.verify(None, public).unwrap().proof;
+        let proof = reg
+            .transition(&trial, public, Original, &source)
+            .unwrap()
+            .proof;
+        write_release(&installed, signer, NEW, reg.choices, &[]);
+        assert!(reg.transition(&trial, public, Replaced, &proof).is_some());
+        for version in ["0.0.2", NEW, "99.0.0"] {
+            reg.version = version.into();
+            assert!(reg.transition(&trial, public, Replaced, &proof).is_none());
+        }
+        reg.version = OLD.into();
+        reg.msi = Some(root.display().to_string());
+        assert!(reg.transition(&trial, public, Replaced, &proof).is_none());
+        reg.msi = None;
+        let uninstall = installed.join("uninstall.exe");
+        fs::rename(&uninstall, root.join("before")).unwrap();
+        fs::copy(root.join("before"), &uninstall).unwrap();
+        assert!(reg.transition(&trial, public, Replaced, &proof).is_none());
+    });
+}
+
+#[test]
+fn a_different_signed_package_for_the_same_version_cannot_replace_the_private_target() {
+    with_fixture(|root, signer, public| {
+        let installed = root.join("installed");
+        let trial = root.join("private");
+        write_release(&trial, signer, NEW, [false; 6], &[]);
+        write_release(&installed, signer, OLD, [true; 6], &[]);
+        let reg = register(&installed, OLD, [true; 6]);
+        let source = reg.verify(None, public).unwrap().proof;
+        let proof = reg
+            .transition(&trial, public, Original, &source)
+            .unwrap()
+            .proof;
+        let alternate = ["alternate.dll"];
+        write_release(&installed, signer, NEW, reg.choices, &alternate);
+        assert!(reg.transition(&trial, public, Replaced, &proof).is_none());
+        write_release(&trial, signer, NEW, [false; 6], &alternate);
+        assert!(reg.transition(&trial, public, Replaced, &proof).is_none());
+        assert!(reg
+            .transition(&trial, public, Replaced, &"0".repeat(64))
+            .is_none());
+    });
+}

@@ -36,6 +36,14 @@ as the desktop. Run the pilot and ordinary desktop tests separately.
 pwsh -NoProfile -File .\scripts\test-engine-pilot.ps1 -WorkRoot (Join-Path $env:TEMP 'SumaFile-Pilot')
 ```
 
+Both this runner and `test-background-transfers.ps1` set up a private
+`DOTNET_CLI_HOME` with [the same helper](../../scripts/lib/set-test-dotnet-home.ps1).
+Each new home triggers SDK first-run setup. Before invoking .NET the
+helper sets `DOTNET_ADD_GLOBAL_TOOLS_TO_PATH=false` and
+`DOTNET_GENERATE_ASPNET_CERTIFICATE=false` in the test process. This
+keeps temporary tools directories out of the user's PATH and avoids
+creating a development certificate. Existing user settings stay intact.
+
 The script uses the current Cargo cache and the local NuGet package
 directory under the user's home. Supply `-OfflinePackages` for a different
 NuGet cache. Each checkout path has its own `build-<key>` under the

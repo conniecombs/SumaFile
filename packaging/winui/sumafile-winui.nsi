@@ -81,6 +81,9 @@ VIAddVersionKey /LANG=1033 "LegalCopyright" "SumaFile Team"
 !macroend
 
 Var WasRunning
+!ifdef SETUP_INVENTORY
+  Var UpdateContinuity
+!endif
 !define PluginKey "Software\Microsoft\Windows\CurrentVersion\Uninstall\SumaFile-WinUI"
 !define MsiKey "Software\SumaFile\WinUI"
 !insertmacro DefineSetupOwnership ""
@@ -252,20 +255,29 @@ FunctionEnd
   StrCmpS $R2 $0 0 changed
 !macroend
 
-Function RequireUpdateChoices
+Function UpdateChoicesMatch
   !insertmacro RequirePlugin SevenZip
   !insertmacro RequirePlugin Remote
   !insertmacro RequirePlugin Git
   !insertmacro RequirePlugin TextInspector
   !insertmacro RequirePlugin FileMix
   !insertmacro RequirePlugin IntelligentAutoTagger
+  StrCpy $0 1
   Return
   changed:
+    StrCpy $0 0
+FunctionEnd
+
+Function RequireUpdateChoices
+  Call UpdateChoicesMatch
+  ${If} $0 != 1
     SetErrorLevel 7
     Abort "Installed components changed. Review the installation before updating."
+  ${EndIf}
 FunctionEnd
 
 Section -Register
+  !insertmacro VerifyUpdateTarget
   SetOutPath "$INSTDIR"
   !insertmacro SavePlugin SevenZip
   !insertmacro SavePlugin Remote

@@ -60,7 +60,7 @@ fn has_history(db: &Connection, schema: &str) -> Result<bool, String> {
 pub(super) fn enable(db: &Connection) -> Result<(), String> {
     let version = super::retention::version(db, "main")?;
     if version % 2 == 1 {
-        let reviews = super::review::command_union(version);
+        let upgrade = catalog::upgrade_command_view(db, version + 1)?;
         db.execute_batch(&format!(
             "CREATE TABLE history_actions(
                 id TEXT PRIMARY KEY, operation TEXT NOT NULL,
@@ -70,12 +70,7 @@ pub(super) fn enable(db: &Connection) -> Result<(), String> {
              CREATE TABLE history_heads(
                 operation TEXT PRIMARY KEY, version INTEGER NOT NULL,
                 checksum TEXT NOT NULL, pending INTEGER NOT NULL CHECK(pending IN (0,1)));
-             DROP VIEW used_commands;
-             CREATE VIEW used_commands AS SELECT id FROM commands UNION ALL
-               SELECT id FROM cancellations UNION ALL SELECT id FROM skips UNION ALL
-               SELECT id FROM pauses UNION ALL SELECT id FROM history_actions{reviews};
-             PRAGMA user_version={};",
-            version + 1
+             {upgrade}"
         ))
         .map_err(error)?;
     }

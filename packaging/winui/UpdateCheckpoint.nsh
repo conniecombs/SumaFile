@@ -33,12 +33,42 @@
   !ifdef SETUP_INVENTORY
     nsExec::ExecToStack /TIMEOUT=120000 '"$PLUGINSDIR\checkpoint\simplefile-service.exe" --verify-setup-source $UpdateSource'
     Pop $0
-    Pop $1
-    StrCmp $0 "0" sourcePassed
+    Pop $UpdateContinuity
+    StrCmp $0 "0" 0 sourceFailed
+    !insertmacro RequireUpdateHex $UpdateContinuity 64 sourceFailed
+    Goto sourcePassed
+    sourceFailed:
   !endif
   SetErrorLevel 6
   Abort "The installed files or components changed. Check for updates again."
   !ifdef SETUP_INVENTORY
     sourcePassed:
   !endif
+!macroend
+
+; A V2 update must still own this directory and the selected components.
+; Check the new files from the private host while the old registration and
+; generated uninstaller still exist and maintenance excludes other launches.
+!macro VerifyUpdateTarget
+  ${If} $UpdateCheckpoint != ""
+    !ifdef SETUP_INVENTORY
+      Call SetupOwnership
+      StrCmp $0 "registered" 0 targetFailed
+      Call UpdateChoicesMatch
+      StrCmp $0 "1" 0 targetFailed
+      ClearErrors
+      SetOutPath "$PLUGINSDIR\checkpoint"
+      IfErrors targetFailed
+      nsExec::ExecToStack /TIMEOUT=240000 '"$PLUGINSDIR\checkpoint\simplefile-service.exe" --verify-setup-target $UpdateCheckpoint $UpdateContinuity'
+      Pop $0
+      Pop $1
+      StrCmp $0 "0" targetPassed
+      targetFailed:
+    !endif
+    SetErrorLevel 8
+    Abort "SumaFile could not verify the updated installation. Run Setup again to repair it before starting SumaFile."
+    !ifdef SETUP_INVENTORY
+      targetPassed:
+    !endif
+  ${EndIf}
 !macroend

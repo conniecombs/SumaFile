@@ -28,31 +28,14 @@ pub(crate) struct ReviewCommand {
 
 // Catalogs 5..8 are 1..4 with durable review decisions. Older engines
 // must refuse these catalogs rather than accidentally reclaiming a path.
-pub(super) fn command_union(format: i64) -> &'static str {
-    if format >= 5 {
-        " UNION ALL SELECT id FROM reviews"
-    } else {
-        ""
-    }
-}
-
 fn enable(db: &Connection) -> Result<(), String> {
     let format = retention::version(db, "main")?;
     if format < 5 {
-        let history = if format % 2 == 0 {
-            " UNION ALL SELECT id FROM history_actions"
-        } else {
-            ""
-        };
+        let upgrade = catalog::upgrade_command_view(db, format + 4)?;
         db.execute_batch(&format!(
             "CREATE TABLE reviews(id TEXT PRIMARY KEY, operation TEXT NOT NULL UNIQUE,
                 version INTEGER NOT NULL CHECK(version BETWEEN 0 AND 64), checksum TEXT NOT NULL);
-             DROP VIEW used_commands;
-             CREATE VIEW used_commands AS SELECT id FROM commands UNION ALL
-                SELECT id FROM cancellations UNION ALL SELECT id FROM skips UNION ALL
-                SELECT id FROM pauses UNION ALL SELECT id FROM reviews{history};
-             PRAGMA user_version={};",
-            format + 4
+             {upgrade}"
         ))
         .map_err(error)?;
     }

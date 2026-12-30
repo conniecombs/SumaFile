@@ -43,6 +43,24 @@ impl Job {
         let mismatch = "The copy ticket disagrees with the profile index";
         if let Some((receipt, acknowledged)) = &attempt {
             catalog::verify_reservation(db, receipt, proposal.action == Action::Rename)?;
+            // A normal worker can also report destinationExists. Only an
+            // explicit skip commits before any worker could record a stage.
+            if receipt.reason == "destinationExists" {
+                let impossible_skip: bool = db
+                    .query_one(
+                        "SELECT EXISTS(SELECT 1 FROM catalog.skips WHERE operation=?1)
+                         AND (?2 OR EXISTS(SELECT 1 FROM copy_stage))",
+                        params![
+                            proposal.id,
+                            proposal.action != Action::Copy || proposal.reviewed.is_some()
+                        ],
+                        |r| r.get(0),
+                    )
+                    .map_err(storage_error)?;
+                if impossible_skip {
+                    return Err("Skip command contradicts the copy ticket".into());
+                }
+            }
             for phase in 1..=receipt.sequence + i64::from(*acknowledged) {
                 let row = rows.next().map_err(storage_error)?.ok_or(mismatch)?;
                 let sequence: i64 = row.get(0).map_err(storage_error)?;

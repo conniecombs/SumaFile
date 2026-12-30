@@ -136,7 +136,7 @@ internal sealed partial class PilotDesktopController(string root, string profile
         {
             _active = await scan.ActiveAsync(ct).ConfigureAwait(false);
             if (!safeMode)
-                await LocalCopyReplay.CatchUpAsync(scan, profile, ct).ConfigureAwait(false);
+                await LocalCopyReplay.CatchUpAsync(scan, profile, ct, verifiedThrough: _water).ConfigureAwait(false);
             if (_background && !safeMode)
             {
                 if (page.HighWater > 0 && _history?.Position.Pinned != true)

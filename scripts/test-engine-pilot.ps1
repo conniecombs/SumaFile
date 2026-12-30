@@ -46,8 +46,7 @@ if ($Delta) {
     $sourceInputs = Get-PilotInputs
 }
 $env:TEMP = $env:TMP = Join-Path $WorkRoot 'tmp'
-$env:DOTNET_CLI_HOME = Join-Path $WorkRoot 'dotnet'
-$env:DOTNET_CLI_TELEMETRY_OPTOUT = '1'
+& "$PSScriptRoot\lib\set-test-dotnet-home.ps1" -WorkRoot $WorkRoot
 $env:NUGET_SCRATCH = Join-Path $WorkRoot 'nuget-scratch'
 $env:NUGET_HTTP_CACHE_PATH = Join-Path $WorkRoot 'nuget-http'
 $buildRoot = Get-PilotBuildRoot $WorkRoot $PWD.ProviderPath

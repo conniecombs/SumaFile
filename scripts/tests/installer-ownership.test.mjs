@@ -36,11 +36,21 @@ test('only extracted NSIS setup may supply a root uninstaller', () => {
   assert.match(verify, /Assert-WinUIPayloadOwnership -Path \$payload\s+\$expected = Read-Payload \$payload/u);
   assert.match(verify, /if \(-not \$Nsis\) \{ Assert-WinUIPayloadOwnership -Path \$Path \}/u);
   assert.match(verify, /Assert-PayloadMatches 'NSIS setup' [^\n]* -Nsis/u);
-  for (const label of ['Portable ZIP', 'MSI']) {
+  for (const label of ['Portable ZIP', 'MSI', 'Staged WinUI payload']) {
     const call = verify.split(/\r?\n/u).find(line => line.includes("Assert-PayloadMatches '" + label + "'"));
     assert.ok(call);
     assert.doesNotMatch(call, /-Nsis/u);
   }
+});
+
+test('the candidate rechecks the original payload and both runs after installer extraction', () => {
+  const verify = readFileSync(join(root, 'scripts', 'verify-winui-packages.ps1'), 'utf8');
+  const extraction = verify.indexOf("Assert-PayloadMatches 'MSI' $msiPayload $installerFiles");
+  const report = verify.indexOf('Out-File -LiteralPath $CandidateReport');
+  assert.ok(extraction >= 0 && report > extraction);
+  const checks = verify.slice(extraction, report);
+  assert.match(checks, /Assert-PayloadMatches 'Staged WinUI payload' \$payload \$expected/u);
+  assert.match(checks, /Assert-CandidateRunsUnchanged \$BackgroundResults \$PilotResults \$source \$expected \$runs/u);
 });
 
 test('the shared payload guard refuses a root marker and leaves nested files alone', t => {
@@ -98,7 +108,59 @@ test('checked updates run the new readers from private staging and refuse a fail
   assert.doesNotMatch(host + checkpoint, /\$INSTDIR|WriteReg|RMDir|Delete |StopInstalledProcesses/u);
   assert.match(checkpoint, /!ifdef SETUP_INVENTORY\s+!insertmacro ExtractSetupHost "\$PLUGINSDIR\\checkpoint"[\s\S]*?IfErrors checkpointFailed\s+nsExec::ExecToStack .*"\$PLUGINSDIR\\checkpoint\\simplefile-service\.exe" --verify-setup-trial \$UpdateCheckpoint/u);
   assert.match(checkpoint, /StrCmp \$0 "0" checkpointPassed\s+checkpointFailed:\s+SetErrorLevel 6\s+Abort /u);
-  assert.match(checkpoint, /!macro VerifyUpdateSource\s+!ifdef SETUP_INVENTORY\s+nsExec::ExecToStack .*"\$PLUGINSDIR\\checkpoint\\simplefile-service\.exe" --verify-setup-source \$UpdateSource\s*'\s+Pop \$0\s+Pop \$1\s+StrCmp \$0 "0" sourcePassed\s+!endif\s+SetErrorLevel 6\s+Abort /u);
+  assert.match(checkpoint, /!macro VerifyUpdateSource\s+!ifdef SETUP_INVENTORY\s+nsExec::ExecToStack .*"\$PLUGINSDIR\\checkpoint\\simplefile-service\.exe" --verify-setup-source \$UpdateSource'\s+Pop \$0\s+Pop \$UpdateContinuity\s+StrCmp \$0 "0" 0 sourceFailed/u);
+  assert.match(checkpoint, /!insertmacro RequireUpdateHex \$UpdateContinuity 64 sourceFailed\s+Goto sourcePassed\s+sourceFailed:\s+!endif\s+SetErrorLevel 6\s+Abort /u);
+  assert.match(checkpoint, /SetOutPath "\$PLUGINSDIR\\checkpoint"\s+IfErrors targetFailed\s+nsExec::ExecToStack .*"\$PLUGINSDIR\\checkpoint\\simplefile-service\.exe" --verify-setup-target \$UpdateCheckpoint \$UpdateContinuity'/u);
+  assert.match(nsis, /Section -Register\s+!insertmacro VerifyUpdateTarget\s+SetOutPath "\$INSTDIR"\s+!insertmacro SavePlugin/u);
+  assert.match(nsis, /Function \.onInstSuccess\s+!insertmacro ReleaseInstallationDirectory\s+!insertmacro ReleaseInstallationGate/u);
+});
+
+test('the compiled V2 gate requires a continuity proof and a verified target before registration', t => {
+  const handoff = readFileSync(join(root, 'packaging', 'winui', 'UpdateHandoff.nsh'), 'utf8');
+  // Simulate only external inputs. No files are installed and no process,
+  // directory or registry operation is left in the compiled decision.
+  const guards = checkpoint.slice(checkpoint.indexOf('!macro VerifyUpdateSource'))
+    .replace(/nsExec::ExecToStack .*--verify-setup-source .*/u,
+      'ReadEnvStr $0 SF_PROOF\nPush $0\nReadEnvStr $0 SF_SOURCE\nPush $0')
+    .replace(/nsExec::ExecToStack .*--verify-setup-target .*/u,
+      'Push "fixture"\nReadEnvStr $0 SF_TARGET\nPush $0')
+    .replace('SetOutPath "$PLUGINSDIR\\checkpoint"', 'ClearErrors');
+  const probe = compileNsisProbe(t, `
+    !define SETUP_INVENTORY fixture
+    Var UpdateContinuity
+    Var UpdateRequested
+    ${handoff}
+    ${guards}
+    Function SetupOwnership
+      ReadEnvStr $0 SF_OWNER
+    FunctionEnd
+    Function UpdateChoicesMatch
+      ReadEnvStr $0 SF_CHOICES
+    FunctionEnd
+    Section
+      \${GetParameters} $R0
+      !insertmacro ParseUpdateHandoff
+      \${If} $UpdateCheckpoint != ""
+        !insertmacro VerifyUpdateSource
+      \${EndIf}
+      !insertmacro VerifyUpdateTarget
+      SetErrorLevel 0
+    SectionEnd
+  `);
+  if (!probe) return;
+  const args = ['/S', '/SumaFileUpdateV2=' + 'a'.repeat(192)];
+  const good = { SF_SOURCE: '0', SF_PROOF: 'b'.repeat(64), SF_OWNER: 'registered', SF_CHOICES: '1', SF_TARGET: '0' };
+  probe.check(0, good, args);
+  for (const proof of ['', 'a'.repeat(63), 'A'.repeat(64), good.SF_PROOF + ' ', 'a'.repeat(63) + '"']) {
+    probe.check(6, { ...good, SF_PROOF: proof }, args);
+  }
+  probe.check(6, { ...good, SF_SOURCE: '1' }, args);
+  probe.check(6, good, ['/S', '/SumaFileUpdateV2=' + 'A'.repeat(192)]);
+  for (const changed of [{ SF_OWNER: 'fresh' }, { SF_CHOICES: '0' }, { SF_TARGET: '1' }, { SF_TARGET: 'timeout' }]) {
+    probe.check(8, { ...good, ...changed }, args);
+  }
+  probe.check(0, { SF_TARGET: '1' }, ['/S', '/SumaFileUpdate']);
+  probe.check(0, { SF_TARGET: '1' }, ['/S']);
 });
 
 test('the uninstaller removes its folder whole only because of that check, and the script says so', () => {

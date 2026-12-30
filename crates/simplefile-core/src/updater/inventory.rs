@@ -10,6 +10,9 @@ use std::fs::{self, File};
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 
+mod installation;
+pub(super) use installation::{Installation, Phase};
+
 pub(super) const MANIFEST: &str = "SumaFile.Setup.inventory.json";
 pub(super) const REQUIRED: [&str; 6] = [
     "SumaFile.exe",
@@ -55,6 +58,12 @@ fn decode(bytes: &[u8], version: &str) -> io::Result<Entries> {
             || name.len() > 512
             || !name.is_ascii()
             || name.split('/').any(|part| validate_name(part).is_err())
+            // An overlay can never claim mutable data or the uninstaller,
+            // including by turning one of those files into a directory.
+            || matches!(
+                name.split('/').next().unwrap_or_default().to_ascii_lowercase().as_str(),
+                "plugins-data" | "plugin-approvals.json" | "plugins.log" | "uninstall.exe"
+            )
             || !names.insert(name.to_ascii_lowercase())
             || hash.len() != 64
             || !hash
@@ -76,7 +85,6 @@ fn decode(bytes: &[u8], version: &str) -> io::Result<Entries> {
             .iter()
             .all(|(_, name)| listed(&format!("{name}/plugin.json")))
         || [
-            "uninstall.exe",
             "sumafile.setup.inventory.json",
             "sumafile.setup.inventory.json.sig",
         ]
@@ -256,33 +264,4 @@ pub(super) fn verify_extracted(root: &Path, key: &str) -> io::Result<()> {
     let (mut pins, _) = signed(root, crate::APP_DISPLAY_VERSION, [true; 6], key)?;
     pins.file("uninstall.exe")?;
     pins.check_members(Layout::Extracted)
-}
-
-pub(super) fn verify(
-    root: &Path,
-    version: &str,
-    choices: [bool; 6],
-    key: &str,
-) -> io::Result<String> {
-    let ancestors = files::hold_root(root)?;
-    let id = ancestors
-        .last()
-        .and_then(sumafile_transfer::staging::open_file_identity)
-        .ok_or_else(invalid)?;
-    let (mut pins, manifest) = signed(root, version, choices, key)?;
-    // NSIS generates its uninstaller after packaging. It is not publisher
-    // evidence. Bind its bytes to the handoff without executing it.
-    let uninstall = pins.read("uninstall.exe", 16 * 1024 * 1024)?;
-    pins.check_members(Layout::Installed)?;
-    let mut binding = Sha256::new();
-    binding.update(b"SumaFile.Setup.Source.v1\0");
-    binding.update(root.as_os_str().as_encoded_bytes());
-    binding.update([0]);
-    binding.update(id.0.to_le_bytes());
-    binding.update(id.1.to_le_bytes());
-    binding.update(choices.map(u8::from));
-    binding.update(Sha256::digest(manifest));
-    binding.update(Sha256::digest(uninstall));
-    pins.bind_identities(&mut binding)?;
-    Ok(hex_encode(binding.finalize()))
 }

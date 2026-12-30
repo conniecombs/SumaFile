@@ -23,7 +23,7 @@ mod ownership;
 #[cfg(windows)]
 pub use checkpoint::{verify_setup_checkpoint, verify_setup_trial};
 #[cfg(windows)]
-pub use ownership::{verify_setup_inventory, verify_setup_source};
+pub use ownership::{verify_setup_inventory, verify_setup_source, verify_setup_target};
 mod profile;
 mod transfers;
 mod transport;
@@ -177,7 +177,8 @@ where
 
     let package = offer.confirm(&manifest)?;
     let profile = profile::CheckedProfile::confirm(offer.profile_sha256.as_deref())?;
-    let transfers = transfers::CheckedTransfers::confirm(offer.transfers_sha256.as_deref())?;
+    let transfers = transfers::CheckedTransfers::from_request(offer.transfers_sha256.as_deref())?;
+    transfers.pin()?.verify_membership()?;
     let public_key = configured_public_key().ok_or_else(|| {
         concat!(
             "Automatic update installation is not configured for this build. ",
@@ -214,9 +215,12 @@ where
                 .map(|s| s.folder)
         },
         |path, folder| {
-            transfers.recheck()?;
+            let pins = transfers.pin()?;
             let checkpoint = format!("{}{}{}", profile.0, transfers.expected, source.proof);
-            profile.launch(|| launch_installer(path, folder, &checkpoint))
+            profile.launch(|| {
+                pins.verify_membership()?;
+                launch_installer(path, folder, &checkpoint)
+            })
         },
     )
 }
@@ -226,7 +230,7 @@ where
 #[cfg(windows)]
 fn installed_by_setup_in() -> Option<InstalledSetup> {
     let exe = std::env::current_exe().ok()?;
-    ownership::registered_setup(Some(exe.parent()?))
+    ownership::registered_setup(exe.parent()?)
 }
 
 #[cfg(not(windows))]

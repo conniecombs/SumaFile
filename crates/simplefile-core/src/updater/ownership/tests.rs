@@ -7,7 +7,9 @@ use inventory::{COMPONENTS, MANIFEST, REQUIRED};
 use sha2::{Digest, Sha256};
 use std::fs;
 
-fn with_setup(run: impl FnOnce(&Path, &mut Registration, &str)) {
+mod transition;
+
+fn with_fixture(run: impl FnOnce(&Path, &SigningKey, &str)) {
     let mut seed = [0; 32];
     getrandom::fill(&mut seed).unwrap();
     let signer = SigningKey::from_bytes(&seed);
@@ -17,22 +19,41 @@ fn with_setup(run: impl FnOnce(&Path, &mut Registration, &str)) {
         hex_encode(&signer.verifying_key().to_bytes()[..8])
     ));
     fs::create_dir(&root).unwrap();
+    run(&root, &signer, &public);
+    fs::remove_dir_all(root).unwrap();
+}
+
+fn write_release(
+    root: &Path,
+    signer: &SigningKey,
+    version: &str,
+    choices: [bool; 6],
+    extra: &[&str],
+) {
     let mut paths: Vec<String> = REQUIRED.iter().map(|s| s.to_string()).collect();
     for (_, folder) in COMPONENTS {
         paths.push(format!("{folder}/plugin.json"));
         paths.push(format!("{folder}/bin/plugin.dll"));
     }
+    paths.extend(extra.iter().map(|s| s.to_string()));
     paths.sort();
     let entries: Vec<_> = paths
         .iter()
         .map(|name| {
-            let file = root.join(name);
-            fs::create_dir_all(file.parent().unwrap()).unwrap();
-            fs::write(file, name.as_bytes()).unwrap();
+            let bytes = format!("{version}:{name}");
+            let selected = COMPONENTS
+                .iter()
+                .zip(choices)
+                .all(|((_, folder), selected)| selected || !Path::new(name).starts_with(folder));
+            if selected {
+                let file = root.join(name);
+                fs::create_dir_all(file.parent().unwrap()).unwrap();
+                fs::write(file, bytes.as_bytes()).unwrap();
+            }
             (
                 name,
-                name.len(),
-                hex_encode(Sha256::digest(name.as_bytes())),
+                bytes.len(),
+                hex_encode(Sha256::digest(bytes.as_bytes())),
             )
         })
         .collect();
@@ -40,7 +61,7 @@ fn with_setup(run: impl FnOnce(&Path, &mut Registration, &str)) {
         "SumaFile.Setup.Inventory",
         1,
         "windows-x86_64",
-        crate::APP_DISPLAY_VERSION,
+        version,
         entries,
     ))
     .unwrap();
@@ -50,18 +71,27 @@ fn with_setup(run: impl FnOnce(&Path, &mut Registration, &str)) {
         STANDARD.encode(signer.sign(&bytes).to_bytes()) + "\n",
     )
     .unwrap();
+}
+
+fn register(root: &Path, version: &str, choices: [bool; 6]) -> Registration {
     fs::write(root.join("uninstall.exe"), b"generated").unwrap();
-    let mut current = Registration {
+    Registration {
         location: root.display().to_string(),
         command: format!("\"{}\"", root.join("uninstall.exe").display()),
         quiet_command: format!("\"{}\" /S", root.join("uninstall.exe").display()),
         icon: root.join("SumaFile.exe").display().to_string(),
-        version: crate::APP_DISPLAY_VERSION.to_owned(),
+        version: version.to_owned(),
         msi: None,
-        choices: [true; 6],
-    };
-    run(&root, &mut current, &public);
-    fs::remove_dir_all(root).unwrap();
+        choices,
+    }
+}
+
+fn with_setup(run: impl FnOnce(&Path, &mut Registration, &str)) {
+    with_fixture(|root, signer, public| {
+        write_release(root, signer, crate::APP_DISPLAY_VERSION, [true; 6], &[]);
+        let mut current = register(root, crate::APP_DISPLAY_VERSION, [true; 6]);
+        run(root, &mut current, public);
+    });
 }
 
 #[test]

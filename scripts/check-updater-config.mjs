@@ -39,6 +39,7 @@ const generation = readText('crates/simplefile-core/src/updater/generation.rs');
 const inventory = readText('crates/simplefile-core/src/updater/transfers.rs');
 const gate = readText('packaging/winui/UpdateHandoff.nsh');
 const checkpoint = readText('packaging/winui/UpdateCheckpoint.nsh');
+const serviceReader = readText('crates/simplefile-service/src/setup_reader.rs');
 const readiness = readText('scripts/lib/setup-readiness.ps1');
 const setup = readText('packaging/winui/sumafile-winui.nsi');
 const commandLine = readText('crates/simplefile-core/src/writer_child/windows.rs');
@@ -53,10 +54,12 @@ const serviceSchema = Number(generation.match(/const SETUP_SCHEMA: u16 = (\d+);/
 const handoff = '/SumaFileUpdateV' + setupSchema + '=';
 if (serviceSchema !== setupSchema || ![gate, commandLine].every(file => file.includes(handoff)) ||
     !setup.includes('!insertmacro VerifyUpdateCheckpoint ') || !setup.includes('!insertmacro VerifyUpdateSource') ||
-    !checkpoint.includes('--verify-setup-checkpoint') || !checkpoint.includes('--verify-setup-source') ||
-    !checkpoint.includes('--verify-setup-trial') || !readiness.includes('--verify-setup-trial') ||
-    !readiness.includes('--verify-setup-inventory') || !packages.includes('Test-SetupInventory')) {
-  fail('The signed Setup generation must match the launch switch, post-exit checks and packaged reader.');
+    !/Section -Register\s+!insertmacro VerifyUpdateTarget/u.test(setup) ||
+    !['checkpoint', 'source', 'trial', 'target'].every(role =>
+      [serviceReader, checkpoint].every(file => file.includes('--verify-setup-' + role))) ||
+    ![serviceReader, readiness].every(file => file.includes('--verify-setup-inventory')) ||
+    !readiness.includes('--verify-setup-trial') || !packages.includes('Test-SetupInventory')) {
+  fail('The signed Setup generation must match the launch switch, source and target checks and packaged reader.');
 }
 const formats = ['WorkspaceLayout', 'WorkspaceProfile', 'SavedWorkspaceLayout', 'KeyboardShortcutMap', 'CommandSurfaceLayout'];
 const desktopReaders = formats.map(name => {

@@ -186,3 +186,15 @@ function Read-CandidateRuns([string] $Background, [string] $Pilot, $Source, $Pay
         pilot=$pilotRun
     }
 }
+
+# Extraction and startup checks can outlive the reports they started with.
+# Replay the same readers to cover every input (including optional reports),
+# then reject a different, internally consistent run with the same test counts.
+function Assert-CandidateRunsUnchanged([string] $Background, [string] $Pilot, $Source, $Payload, $Runs) {
+    $current = Read-CandidateRuns $Background $Pilot $Source $Payload
+    foreach ($suite in 'production', 'pilot') {
+        if ($current[$suite].sha256 -cne $Runs[$suite].sha256) {
+            throw "The $suite evidence changed during package verification."
+        }
+    }
+}

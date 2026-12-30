@@ -3,6 +3,24 @@
 Var UpdateCheckpoint
 Var UpdateSource
 
+; Both the in-app handoff and the private reader's response become command
+; arguments. Require fixed-length lowercase hex before either is used.
+!macro RequireUpdateHex VALUE LENGTH FAILURE
+  StrLen $R2 ${VALUE}
+  StrCmp $R2 ${LENGTH} 0 ${FAILURE}
+  StrCpy $R2 0
+  ${FAILURE}_nextDigit:
+    StrCpy $R3 ${VALUE} 1 $R2
+    StrCpy $R4 0
+    ${FAILURE}_matchDigit:
+      StrCpy $R5 "0123456789abcdef" 1 $R4
+      StrCmp $R5 "" ${FAILURE}
+      IntOp $R4 $R4 + 1
+      StrCmpS $R3 $R5 +1 ${FAILURE}_matchDigit
+    IntOp $R2 $R2 + 1
+    IntCmp $R2 ${LENGTH} +1 ${FAILURE}_nextDigit ${FAILURE}
+!macroend
+
 !macro ParseUpdateHandoff
   StrCpy $UpdateRequested 0
   StrCpy $UpdateCheckpoint ""
@@ -23,19 +41,7 @@ Var UpdateSource
       StrCmpS $R1 "V2=$UpdateCheckpoint" 0 invalidHandoff
       ; NSIS consumes the final /D= argument before GetParameters.
       StrCmpS $R0 "/S /SumaFileUpdateV2=$UpdateCheckpoint" 0 invalidHandoff
-      StrLen $R2 $UpdateCheckpoint
-      StrCmp $R2 192 0 invalidHandoff
-      StrCpy $R2 0
-      nextDigit:
-        StrCpy $R3 $UpdateCheckpoint 1 $R2
-        StrCpy $R4 0
-        matchDigit:
-          StrCpy $R5 "0123456789abcdef" 1 $R4
-          StrCmp $R5 "" invalidHandoff
-          IntOp $R4 $R4 + 1
-          StrCmpS $R3 $R5 +1 matchDigit
-        IntOp $R2 $R2 + 1
-        IntCmp $R2 192 +1 nextDigit invalidHandoff
+      !insertmacro RequireUpdateHex $UpdateCheckpoint 192 invalidHandoff
       ; Workspace, transfers and installed Setup are three SHA-256 values.
       StrCpy $UpdateSource $UpdateCheckpoint "" 128
       StrCpy $UpdateCheckpoint $UpdateCheckpoint 128

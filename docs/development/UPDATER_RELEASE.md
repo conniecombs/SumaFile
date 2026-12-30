@@ -275,9 +275,24 @@ Under the gate, [checked Setup](../../packaging/winui/UpdateCheckpoint.nsh)
 extracts the new host into a private folder. The new service rechecks the
 stopped profile, authenticates the entire trial and launches the new
 WinUI reader without a window, migrations, plugins or ordinary startup.
-Only its explicit readiness result permits another check of the original
-installation and all six choices. Failure exits before Setup removes or
-replaces files. This is a read-only trial of the target readers.
+The service holds the checked transfer files open through Setup launch.
+The private reader process takes its own handles for the trial and
+rechecks workspace settings and transfer membership after the reader
+signals readiness. These handles do not span separate processes.
+
+Before a checked replacement, the private service verifies the original
+installation and all six choices again. Setup overlays the host files,
+so an update that would leave obsolete host files behind stops here.
+The service returns a digest binding the registration, installation
+directory identity, choices, original uninstaller and signed target
+inventory. Failure at this stage exits before Setup replaces files.
+
+After copying files and before writing the new registration, the same
+private service checks the installed selection against the signed target,
+the saved workspace and transfer checkpoint, and the earlier digest. If
+this check fails, Setup exits with code 8 and requests a repair. Files
+may already have changed. Rerun Setup manually to repair the installation
+before opening SumaFile. There is no automatic rollback at this point.
 Silent success relaunches the app for the in-app handoff or a stopped
 legacy window. This launch does not confirm startup health.
 See the [managed bridge preflight](MANAGED_BRIDGE_PREFLIGHT.md) for the

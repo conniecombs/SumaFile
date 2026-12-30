@@ -48,9 +48,7 @@ if ($defaultBuild) {
 $base = (New-Item -ItemType Directory -Path (Join-Path $WorkRoot ([guid]::NewGuid().ToString('N')))).FullName
 $stage = (New-Item -ItemType Directory -Path "$base\app").FullName
 $env:TEMP = $env:TMP = (New-Item -ItemType Directory -Path "$base\tmp").FullName
-$env:DOTNET_CLI_HOME = "$base\dotnet"
-$env:DOTNET_CLI_TELEMETRY_OPTOUT = '1'
-$env:DOTNET_NOLOGO = '1'
+& "$PSScriptRoot\lib\set-test-dotnet-home.ps1" -WorkRoot $base
 $env:SUMAFILE_BACKGROUND_TEST_ROOT = $base
 $env:SUMAFILE_BACKGROUND_TEST_RUNTIME = $runtime -join ';'
 $env:SIMPLEFILE_APP_DATA_DIR = "$base\state"

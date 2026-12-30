@@ -18,7 +18,9 @@ use windows_sys::Win32::Storage::FileSystem::{
     FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_OPEN_REPARSE_POINT, FILE_SHARE_READ, FILE_SHARE_WRITE,
 };
 
+mod controls;
 mod reservations;
+pub(super) use controls::upgrade_command_view;
 pub(super) use reservations::{
     accept, accept_transfer, check_move_sources, check_pending, identity, verify_reservation,
     Checks, Mutation,
@@ -123,6 +125,7 @@ fn connection(path: &Path) -> Result<Connection, String> {
 // Only called within a transaction, either for a new shared profile or
 // while importing the single ticket into its attached, empty index.
 pub(super) fn initialize_schema(db: &Connection, schema: &str) -> Result<(), String> {
+    let view = controls::create_view(schema, 1, false);
     db.execute_batch(&format!("
         CREATE TABLE {schema}.profile(id INTEGER PRIMARY KEY CHECK(id=1),
             high_water INTEGER NOT NULL, jobs INTEGER NOT NULL,
@@ -135,49 +138,8 @@ pub(super) fn initialize_schema(db: &Connection, schema: &str) -> Result<(), Str
         CREATE TABLE {schema}.commands(id TEXT PRIMARY KEY, expected INTEGER NOT NULL, frozen INTEGER NOT NULL);
         CREATE TABLE {schema}.cancellations(id TEXT PRIMARY KEY, operation TEXT UNIQUE NOT NULL, expected INTEGER NOT NULL);
         CREATE TABLE {schema}.skips(id TEXT PRIMARY KEY, operation TEXT UNIQUE NOT NULL, version TEXT NOT NULL);
-        CREATE VIEW {schema}.used_commands AS
-            SELECT id FROM commands UNION ALL SELECT id FROM cancellations UNION ALL SELECT id FROM skips;
+        {view}
         PRAGMA {schema}.user_version=1;")).map_err(error)
-}
-
-// Add this ledger to a validated v1 index without changing the queue, replay
-// stream or freeze version. Never recreate a missing ledger on a newer profile.
-fn enable_pause_commands(db: &mut Connection) -> Result<(), String> {
-    let upgraded: bool = db
-        .query_one(
-            "SELECT instr(lower(sql),'pauses') > 0 FROM sqlite_schema
-             WHERE type='view' AND name='used_commands'",
-            [],
-            |r| r.get(0),
-        )
-        .map_err(error)?;
-    if !upgraded {
-        let tx = transaction::catalog(db)?;
-        tx.execute_batch(&format!(
-            "CREATE TABLE pauses(id TEXT PRIMARY KEY, operation TEXT NOT NULL,
-               expected INTEGER NOT NULL CHECK(expected >= 0 AND expected < {MAX_PAUSE_TRANSITIONS}),
-               paused INTEGER NOT NULL CHECK(paused = 1 - expected % 2),
-               UNIQUE(operation,expected));
-             DROP VIEW used_commands;
-             CREATE VIEW used_commands AS SELECT id FROM commands UNION ALL
-               SELECT id FROM cancellations UNION ALL SELECT id FROM skips UNION ALL SELECT id FROM pauses;"
-        ))
-        .map_err(error)?;
-        tx.commit().map_err(error)?;
-    }
-    let valid: bool = db
-        .query_one(
-            "SELECT NOT EXISTS(SELECT operation FROM pauses GROUP BY operation
-               HAVING count(*) != max(expected)+1 OR min(expected) != 0)
-             AND NOT EXISTS(SELECT id FROM used_commands GROUP BY id HAVING count(*) != 1)",
-            [],
-            |r| r.get(0),
-        )
-        .map_err(error)?;
-    if !valid {
-        return Err("Damaged copy control history".into());
-    }
-    Ok(())
 }
 
 pub(super) fn attach(db: &Connection, path: &Path) -> Result<(), String> {
@@ -199,14 +161,13 @@ pub(super) fn attach(db: &Connection, path: &Path) -> Result<(), String> {
 }
 
 pub(super) fn validate_index(db: &Connection, schema: &str) -> Result<(bool, i64), String> {
+    controls::validate(db, schema)?;
     let (valid, frozen, high_water): (bool, bool, i64) = db
         .query_one(
             &format!(
                 "SELECT high_water=(SELECT count(*) FROM {schema}.changes)
                 AND high_water=coalesce((SELECT max(seq) FROM {schema}.changes),0)
-                AND jobs=(SELECT count(*) FROM {schema}.changes WHERE phase=1)
-                AND version=(SELECT count(*) FROM {schema}.commands)
-                AND frozen=coalesce((SELECT frozen FROM {schema}.commands WHERE expected=version-1),0),
+                AND jobs=(SELECT count(*) FROM {schema}.changes WHERE phase=1),
                 frozen,high_water FROM {schema}.profile WHERE id=1"
             ),
             [],
@@ -289,7 +250,7 @@ impl Shared {
             .map_err(error)?;
         shared.validate_queue(profile, jobs)?;
         super::history::validate_schema(&db)?;
-        enable_pause_commands(&mut db)?;
+        controls::enable_pauses(&mut db)?;
         if established && !initialize && !frozen {
             retention::on_open(&mut db, profile, jobs)?;
         }
@@ -563,7 +524,11 @@ impl Shared {
         }
         // A freeze, a drain certificate or a thaw must agree with the
         // accepted operations, even if a pending row disappeared after open.
-        let pending = reservations::count_for_control(&tx, frozen || request.is_some())?;
+        let confirm = frozen || request.is_some();
+        if confirm {
+            controls::validate(&tx, "main")?;
+        }
+        let pending = reservations::count_for_control(&tx, confirm)?;
         let mut pending_freeze = None;
         if let Some(cmd) = request {
             if cmd.epoch != epoch || !valid_id(&cmd.command_id) {

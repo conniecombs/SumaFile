@@ -3,8 +3,8 @@
 use super::files::{self, invalid, present};
 use crate::utils::hex_encode;
 use sha2::{Digest, Sha256};
-use std::collections::BTreeMap;
-use std::fs;
+use std::collections::BTreeSet;
+use std::fs::{self, File};
 use std::io;
 use std::path::{Path, PathBuf};
 
@@ -18,18 +18,40 @@ pub(super) struct CheckedTransfers<'a> {
 }
 
 impl<'a> CheckedTransfers<'a> {
-    pub(super) fn confirm(expected: Option<&'a str>) -> Result<Self, String> {
+    pub(super) fn from_request(expected: Option<&'a str>) -> Result<Self, String> {
         let expected = expected
             .filter(|s| s.len() == 64 && lower_hex(s))
             .ok_or("Check saved transfers again before installing.")?;
         let root = sumafile_transfer::app_data::desktop_data_dir().ok_or(UNAVAILABLE)?;
-        let selected = Self { expected, root };
-        selected.recheck()?;
-        Ok(selected)
+        Ok(Self { expected, root })
     }
 
-    pub(super) fn recheck(&self) -> Result<(), String> {
-        if digest(&self.root).map_err(|_| UNAVAILABLE)? != self.expected {
+    // A fresh pin at each boundary. The preflight pin is dropped before
+    // downloading, and the launch pin is kept until process creation returns.
+    pub(super) fn pin(&self) -> Result<PinnedTransfers, String> {
+        let members = Inventory::read(&self.root).map_err(|_| UNAVAILABLE)?;
+        let (digest, files) = members.hash_files().map_err(|_| UNAVAILABLE)?;
+        if digest != self.expected {
+            return Err(CHANGED.into());
+        }
+        Ok(PinnedTransfers {
+            members,
+            _files: files,
+        })
+    }
+}
+
+pub(super) struct PinnedTransfers {
+    members: Inventory,
+    _files: Vec<File>,
+}
+
+impl PinnedTransfers {
+    // Read sharing protects existing files, but a new ticket, lease, sidecar
+    // or archive can still appear. Re-enumerate immediately at the decision.
+    pub(super) fn verify_membership(&self) -> Result<(), String> {
+        let current = Inventory::read(&self.members.root).map_err(|_| UNAVAILABLE)?;
+        if current.files != self.members.files {
             return Err(CHANGED.into());
         }
         Ok(())
@@ -42,45 +64,37 @@ fn lower_hex(value: &str) -> bool {
         .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
 }
 
-fn digest(data: &Path) -> io::Result<String> {
-    let _root = files::hold_root(data)?;
-    let mut inventory = Inventory {
-        root: data,
-        files: BTreeMap::new(),
-        remaining: 4 * 1024 * 1024 * 1024,
-    };
-    inventory.queue(data, false)?;
-    let background = data.join("background-v1");
-    if present(&background)? {
-        let _parent = files::hold_folder(&background)?;
-        let profile = background.join("profile");
-        let _owner = files::hold_folder(&profile)?;
-        inventory.queue(&profile, true)?;
-        inventory.history(&profile)?;
-    }
-    let mut hash = Sha256::new();
-    hash.update(b"SumaFile update transfers v1\0");
-    for (name, bytes) in inventory.files {
-        hash.update(name.as_bytes());
-        hash.update([0]);
-        hash.update(bytes);
-    }
-    Ok(hex_encode(hash.finalize()))
+struct Inventory {
+    root: PathBuf,
+    files: BTreeSet<String>,
+    folders: Vec<File>,
 }
 
-struct Inventory<'a> {
-    root: &'a Path,
-    files: BTreeMap<String, [u8; 32]>,
-    remaining: u64,
-}
+impl Inventory {
+    fn read(data: &Path) -> io::Result<Self> {
+        let mut inventory = Self {
+            root: data.to_owned(),
+            files: BTreeSet::new(),
+            folders: files::hold_root(data)?,
+        };
+        inventory.queue(data, false)?;
+        let background = data.join("background-v1");
+        if present(&background)? {
+            inventory.folders.push(files::hold_folder(&background)?);
+            let profile = background.join("profile");
+            inventory.folders.push(files::hold_folder(&profile)?);
+            inventory.queue(&profile, true)?;
+            inventory.history(&profile)?;
+        }
+        Ok(inventory)
+    }
 
-impl Inventory<'_> {
     fn queue(&mut self, owner: &Path, background: bool) -> io::Result<()> {
         let queue = owner.join("transfer-queue");
         if !background && !present(&queue)? {
             return Ok(());
         }
-        let _pin = files::hold_folder(&queue)?;
+        self.folders.push(files::hold_folder(&queue)?);
         for (index, entry) in fs::read_dir(queue)?.enumerate() {
             let entry = entry?;
             let name = entry.file_name().into_string().map_err(|_| invalid())?;
@@ -124,19 +138,32 @@ impl Inventory<'_> {
     }
 
     fn add(&mut self, path: &Path) -> io::Result<()> {
-        let mut file = files::open_plain(path)?;
-        let len = file.metadata()?.len();
-        if len > 128 * 1024 * 1024 || len > self.remaining {
-            return Err(invalid());
-        }
-        self.remaining -= len;
-        let hash = files::hash(&mut file, len)?;
-        let relative = path.strip_prefix(self.root).map_err(|_| invalid())?;
+        let relative = path.strip_prefix(&self.root).map_err(|_| invalid())?;
         let name = relative.to_str().ok_or_else(invalid)?.replace('\\', "/");
-        if self.files.insert(name, hash).is_some() {
+        if !self.files.insert(name) {
             return Err(invalid());
         }
         Ok(())
+    }
+
+    fn hash_files(&self) -> io::Result<(String, Vec<File>)> {
+        let mut remaining = 4_u64 * 1024 * 1024 * 1024;
+        let mut files = Vec::with_capacity(self.files.len());
+        let mut hash = Sha256::new();
+        hash.update(b"SumaFile update transfers v1\0");
+        for name in &self.files {
+            let mut file = files::open_plain(&self.root.join(name))?;
+            let len = file.metadata()?.len();
+            if len > 128 * 1024 * 1024 || len > remaining {
+                return Err(invalid());
+            }
+            remaining -= len;
+            hash.update(name.as_bytes());
+            hash.update([0]);
+            hash.update(files::hash(&mut file, len)?);
+            files.push(file);
+        }
+        Ok((hex_encode(hash.finalize()), files))
     }
 }
 

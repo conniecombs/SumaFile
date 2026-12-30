@@ -12,7 +12,7 @@ use super::{configured_public_key, inventory, InstalledSetup};
 const SETUP: &str = r"Software\Microsoft\Windows\CurrentVersion\Uninstall\SumaFile-WinUI";
 
 #[cfg(windows)]
-#[derive(PartialEq, Eq)]
+#[derive(PartialEq, Eq, serde::Serialize)]
 struct Registration {
     location: String,
     command: String,
@@ -21,6 +21,12 @@ struct Registration {
     version: String,
     msi: Option<String>,
     choices: [bool; 6],
+}
+
+#[cfg(windows)]
+struct CheckedTransition<'a> {
+    installed: inventory::Installation<'a>,
+    proof: String,
 }
 
 #[cfg(windows)]
@@ -41,7 +47,7 @@ impl Registration {
         })
     }
 
-    fn verify(&self, running: Option<&Path>, key: &str) -> Option<InstalledSetup> {
+    fn checked_folder(&self, running: Option<&Path>) -> Option<&Path> {
         let folder = Path::new(&self.location);
         if (running.is_some() && self.version != crate::APP_DISPLAY_VERSION)
             || self.quiet_command != format!("{} /S", self.command)
@@ -55,38 +61,94 @@ impl Registration {
         {
             return None;
         }
-        let proof = inventory::verify(folder, &self.version, self.choices, key).ok()?;
+        Some(folder)
+    }
+
+    fn verify(&self, running: Option<&Path>, key: &str) -> Option<InstalledSetup> {
+        let folder = self.checked_folder(running)?;
+        let installed =
+            inventory::Installation::open(folder, &self.version, self.choices, key).ok()?;
         Some(InstalledSetup {
             folder: folder.to_owned(),
-            proof,
+            proof: installed.source_proof().ok()?,
         })
+    }
+
+    fn transition(
+        &self,
+        trial: &Path,
+        key: &str,
+        phase: inventory::Phase,
+        expected: &str,
+    ) -> Option<CheckedTransition<'_>> {
+        // The extracted helper must enforce forward-only updates even when
+        // Setup is called directly, including before the registration write.
+        if !super::is_newer_version(crate::APP_DISPLAY_VERSION, &self.version) {
+            return None;
+        }
+        let folder = self.checked_folder(None)?;
+        let version = match phase {
+            inventory::Phase::Original => &self.version,
+            inventory::Phase::Replaced => crate::APP_DISPLAY_VERSION,
+        };
+        let installed = inventory::Installation::open(folder, version, self.choices, key).ok()?;
+        if matches!(phase, inventory::Phase::Original) && installed.source_proof().ok()? != expected
+        {
+            return None;
+        }
+        let registration = serde_json::to_vec(self).ok()?;
+        let proof = installed
+            .continuity(trial, key, &registration, phase)
+            .ok()?;
+        if matches!(phase, inventory::Phase::Replaced) && proof != expected {
+            return None;
+        }
+        Some(CheckedTransition { installed, proof })
     }
 }
 
 #[cfg(windows)]
-pub(super) fn registered_setup(running: Option<&Path>) -> Option<InstalledSetup> {
+pub(super) fn registered_setup(running: &Path) -> Option<InstalledSetup> {
     let key = configured_public_key()?;
     let registration = Registration::read()?;
-    // The target helper has its own embedded version. Reapply the same
-    // forward-only policy even if Setup was invoked directly.
-    if running.is_none()
-        && !super::is_newer_version(crate::APP_DISPLAY_VERSION, &registration.version)
-    {
-        return None;
-    }
-    let result = registration.verify(running, key)?;
+    let result = registration.verify(Some(running), key)?;
     (Registration::read()? == registration).then_some(result)
 }
 
-/// The destination's embedded helper runs under the Setup maintenance
-/// gate after the old service exits. Never run code from the old folder.
 #[cfg(windows)]
-pub fn verify_setup_source(expected: &str) -> Result<(), String> {
-    if expected.len() == 64 && registered_setup(None).is_some_and(|s| s.proof == expected) {
-        Ok(())
-    } else {
-        Err("Could not verify the original Setup installation.".into())
-    }
+fn check_transition(
+    phase: inventory::Phase,
+    expected: &str,
+    check_workspace: impl FnOnce() -> Result<(), String>,
+) -> Option<String> {
+    super::validate_sha256(expected).ok()?;
+    let exe = std::env::current_exe().ok()?;
+    let registration = Registration::read()?;
+    let checked =
+        registration.transition(exe.parent()?, configured_public_key()?, phase, expected)?;
+    // Retain every installed pin during the workspace and ownership checks.
+    // A new file can still have appeared while hashing the private host.
+    check_workspace().ok()?;
+    checked.installed.verify_membership().ok()?;
+    (Registration::read()? == registration).then_some(checked.proof)
+}
+
+/// The destination's embedded helper runs under the Setup maintenance
+/// gate after the old service exits. Return a binding to the state which
+/// must survive replacement, without running code from the installation.
+#[cfg(windows)]
+pub fn verify_setup_source(expected: &str) -> Result<String, String> {
+    check_transition(inventory::Phase::Original, expected, || Ok(()))
+        .ok_or_else(|| "Could not verify the original Setup installation or transition.".into())
+}
+
+/// Only for a checked update, after extraction and before registration.
+#[cfg(windows)]
+pub fn verify_setup_target(checkpoint: &str, proof: &str) -> Result<(), String> {
+    let workspace = super::checkpoint::StoppedWorkspace::open(checkpoint)?;
+    check_transition(inventory::Phase::Replaced, proof, || workspace.verify())
+        .ok_or("Could not verify the installed Setup target.")?;
+    Ok(())
 }
 
 /// Qualify the signed, fully selected package in an extracted directory.

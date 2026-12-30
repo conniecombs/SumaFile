@@ -228,11 +228,14 @@ If a check fails, inspect both locations. A verified copy may already
 be visible or the original may already be parked. A damaged ticket
 can prevent settlement until its evidence is available again.
 
-Before skipping events already covered by its cursor, the desktop checks
-the saved portion of the first engine page, including every receipt field.
-Missing projection rows can be rebuilt from the engine. A conflicting row
-stops replay. The managed update check compares all saved events against
-the frozen catalog, including those outside that first page.
+When a window reconnects, it checks every event and receipt covered by
+its saved cursor against the engine, one page at a time. A completed copy
+can have a saved receipt without a matching acknowledgement event. The
+monitor checks the live ticket before retrying just the acknowledgement.
+Missing projection rows can be rebuilt from the engine. A conflicting
+row stops replay. Subsequent refreshes reuse the prefix verified by this
+window in this engine session and recheck the first page already in hand.
+No database transaction stays open during a call to the engine.
 
 History navigation reads only IDs from the existing receipt projection,
 in descending order of terminal event sequence. A late acknowledgement

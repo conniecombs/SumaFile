@@ -1,7 +1,7 @@
 //! The service extracted by Setup has no IPC, plugins, migrations or writable
 //! connection. It checks the stopped installation under the maintenance gate.
 use super::files::{self, present};
-use super::transfers::CheckedTransfers;
+use super::transfers::{CheckedTransfers, PinnedTransfers};
 use super::{configured_public_key, inventory, profile};
 use rusqlite::{Connection, OpenFlags};
 use std::io;
@@ -10,24 +10,48 @@ use std::path::{Path, PathBuf};
 const INVALID: &str = "Could not verify the closed SumaFile workspace.";
 
 pub fn verify_setup_checkpoint(checkpoint: &str) -> Result<(), String> {
-    checked_database(checkpoint).map(|_| ())
+    StoppedWorkspace::open(checkpoint)?.verify()
 }
 
-fn checked_database(checkpoint: &str) -> Result<PathBuf, String> {
-    if checkpoint.len() != 128
-        || !checkpoint
-            .bytes()
-            .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
-    {
-        return Err(INVALID.into());
+pub(super) struct StoppedWorkspace<'a> {
+    database: PathBuf,
+    profile: &'a str,
+    transfers: PinnedTransfers,
+}
+
+impl<'a> StoppedWorkspace<'a> {
+    pub(super) fn open(checkpoint: &'a str) -> Result<Self, String> {
+        if checkpoint.len() != 128
+            || !checkpoint
+                .bytes()
+                .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+        {
+            return Err(INVALID.into());
+        }
+        let (profile, transfers) = checkpoint.split_at(64);
+        Ok(Self {
+            transfers: CheckedTransfers::from_request(Some(transfers))?.pin()?,
+            database: crate::settings_store::metadata_db_path().map_err(|_| INVALID)?,
+            profile,
+        })
     }
-    let (profile, transfers) = checkpoint.split_at(64);
-    CheckedTransfers::confirm(Some(transfers))?;
-    let path = crate::settings_store::metadata_db_path().map_err(|_| INVALID)?;
-    if saved(&path).map_err(|_| INVALID)? != profile {
-        return Err(INVALID.into());
+
+    pub(super) fn verify(&self) -> Result<(), String> {
+        if saved(&self.database).map_err(|_| INVALID)? != self.profile {
+            return Err(INVALID.into());
+        }
+        self.transfers.verify_membership()
     }
-    Ok(path)
+
+    fn trial(self, read: impl FnOnce(&Path) -> io::Result<()>) -> Result<(), String> {
+        self.verify()?;
+        read(&self.database).map_err(|_| {
+            "The new desktop could not verify the saved workspace and transfers.".to_owned()
+        })?;
+        // The desktop read can take time. A successful reader exit must
+        // still describe the same profile and set of interrupted transfers.
+        self.verify()
+    }
 }
 
 // The extracted target must be able to read this workspace without
@@ -35,11 +59,10 @@ fn checked_database(checkpoint: &str) -> Result<PathBuf, String> {
 // directory, metadata location or plugin set over IPC.
 pub fn verify_setup_trial(checkpoint: &str) -> Result<(), String> {
     let key = configured_public_key().ok_or(INVALID)?;
-    let database = checked_database(checkpoint)?;
     let service = std::env::current_exe().map_err(|_| INVALID)?;
     let root = service.parent().ok_or(INVALID)?;
-    inventory::with_trial(root, key, |app| run_reader(app, &database, checkpoint)).map_err(|_| {
-        "The new desktop could not verify the saved workspace and transfers.".to_owned()
+    StoppedWorkspace::open(checkpoint)?.trial(|database| {
+        inventory::with_trial(root, key, |app| run_reader(app, database, checkpoint))
     })
 }
 
@@ -140,6 +163,64 @@ fn saved(path: &Path) -> io::Result<String> {
 mod tests {
     use super::*;
     use std::fs;
+
+    #[test]
+    fn a_ready_reader_cannot_approve_an_edited_profile_or_a_new_interrupted_job() {
+        let mut nonce = [0; 12];
+        getrandom::fill(&mut nonce).unwrap();
+        let root = std::env::temp_dir().join(format!("reader-{}", crate::utils::hex_encode(nonce)));
+        fs::create_dir(&root).unwrap();
+        let path = root.join("metadata.db");
+        let db = Connection::open(&path).unwrap();
+        db.execute_batch("CREATE TABLE settings(key TEXT PRIMARY KEY, value TEXT)")
+            .unwrap();
+        let expected = profile::digest(&db).unwrap();
+        drop(db);
+        let workspace = || StoppedWorkspace {
+            database: path.clone(),
+            profile: &expected,
+            transfers: PinnedTransfers::fixture(&root),
+        };
+        let queue = root.join("transfer-queue");
+        fs::create_dir(&queue).unwrap();
+        let ticket = queue.join("11111111111111111111111111111111.queue");
+        Connection::open(&ticket)
+            .unwrap()
+            .execute_batch("PRAGMA user_version=3")
+            .unwrap();
+        workspace()
+            .trial(|_| {
+                let reader =
+                    Connection::open_with_flags(&ticket, OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
+                let version: i64 = reader
+                    .query_row("PRAGMA user_version", [], |row| row.get(0))
+                    .unwrap();
+                assert_eq!(version, 3);
+                drop(reader);
+                assert!(fs::remove_file(&ticket).is_err());
+                Ok(())
+            })
+            .unwrap();
+        let result = workspace()
+            .trial(|_| fs::write(queue.join("1234567890abcdef1234567890abcdef.queue"), b"new"));
+        assert!(result.unwrap_err().contains("transfers changed"));
+        fs::remove_file(&ticket).unwrap();
+        let changed = workspace().trial(|database| {
+            Connection::open(database)
+                .unwrap()
+                .execute("INSERT INTO settings VALUES ('lastPath','changed')", [])
+                .unwrap();
+            Ok(())
+        });
+        assert_eq!(changed.unwrap_err(), INVALID);
+        assert_eq!(
+            workspace()
+                .trial(|_| panic!("reader ran after drift"))
+                .unwrap_err(),
+            INVALID
+        );
+        fs::remove_dir_all(root).unwrap();
+    }
 
     #[test]
     fn reads_closed_and_uncheckpointed_wal_profiles_without_creating_or_changing_files() {

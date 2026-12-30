@@ -55,7 +55,7 @@ function Read-Payload([string]$Path, [switch]$Nsis) {
     return $result
 }
 
-function Assert-PayloadMatches([string]$Label, [string]$Path, [switch]$Nsis) {
+function Assert-PayloadMatches([string]$Label, [string]$Path, $Expected, [switch]$Nsis) {
     if (-not $Nsis) { Assert-WinUIPayloadOwnership -Path $Path }
     $actual = Read-Payload -Path $Path -Nsis:$Nsis
     if ($Nsis -and $updater.installReady) {
@@ -67,12 +67,12 @@ function Assert-PayloadMatches([string]$Label, [string]$Path, [switch]$Nsis) {
             if (!$actual.Remove($name)) { throw "Missing Setup file $name" }
         }
     }
-    foreach ($file in $expected.Keys) {
+    foreach ($file in $Expected.Keys) {
         if (-not $actual.ContainsKey($file)) { throw "$Label is missing $file" }
-        if ($actual[$file] -cne $expected[$file]) { throw "$Label has a different SHA-256 for $file" }
+        if ($actual[$file] -cne $Expected[$file]) { throw "$Label has a different SHA-256 for $file" }
     }
-    if ($expected.Count -ne $actual.Count) {
-        $extra = $actual.Keys | Where-Object { -not $expected.ContainsKey($_) }
+    if ($Expected.Count -ne $actual.Count) {
+        $extra = $actual.Keys | Where-Object { -not $Expected.ContainsKey($_) }
         throw "$Label includes extra files $($extra -join ', ')"
     }
     Write-Host "$Label matches all $($actual.Count) payload files."
@@ -238,7 +238,7 @@ try {
     $portable = "$project\dist\winui\payload"
     $archiveHash = Get-PackageDigest $archive
     [IO.Compression.ZipFile]::ExtractToDirectory($archive, $portable)
-    Assert-PayloadMatches 'Portable ZIP' $portable
+    Assert-PayloadMatches 'Portable ZIP' $portable $expected
     if ($TestLauncher -or $TestCommands) { Test-LocalLauncher $project }
     # Rebuild the installer-only plugin files from the verified portable
     # marketplace packages so both installers have an independent reference.
@@ -246,12 +246,14 @@ try {
     $extraPlugins = "$work\setup-plugins"
     New-SetupPluginStage -Marketplace "$portable\marketplace" -Destination $extraPlugins
     $extraFiles = Read-Payload $extraPlugins
+    # Keep the original payload inventory intact for the final candidate check.
+    $installerFiles = [Collections.Generic.Dictionary[string,string]]::new($expected, [StringComparer]::OrdinalIgnoreCase)
     foreach ($file in $extraFiles.Keys) {
-        $expected.Add("plugins\$script:SetupPluginFolder\$file", $extraFiles[$file])
+        $installerFiles.Add("plugins\$script:SetupPluginFolder\$file", $extraFiles[$file])
     }
     & $program x -y "-o$work\setup" $setup | Out-Null
     if ($LASTEXITCODE) { throw "7-Zip failed to extract the installer with code $LASTEXITCODE." }
-    Assert-PayloadMatches 'NSIS setup' "$work\setup" -Nsis
+    Assert-PayloadMatches 'NSIS setup' "$work\setup" $installerFiles -Nsis
     if ($updater.installReady) {
         . "$PSScriptRoot\lib\setup-readiness.ps1"
         Test-SetupInventory "$work\setup" $work $portable $extraPlugins -TestGate:$TestSetupGate
@@ -264,8 +266,8 @@ try {
     # compiled ownership of each staged file before extracting that image.
     $msiHash = Get-PackageDigest $msi
     $features = & "$PSScriptRoot\check-msi-features.ps1" -MsiPath $msi -Sha256 $msiHash -Version ($updater.version.Split('-')[0])
-    if ($features.Files.Count -ne $expected.Count) { throw 'Unexpected compiled MSI file count.' }
-    foreach ($file in $expected.Keys) {
+    if ($features.Files.Count -ne $installerFiles.Count) { throw 'Unexpected compiled MSI file count.' }
+    foreach ($file in $installerFiles.Keys) {
         if (!$features.Files.Contains($file.Replace('\','/'))) { throw "Missing compiled MSI file: $file." }
     }
     Write-Host "Verified MSI feature ownership for all $($features.Files.Count) files."
@@ -274,7 +276,7 @@ try {
     $unpack = Start-Process -FilePath "$env:SystemRoot\System32\msiexec.exe" -ArgumentList $arguments -WindowStyle Hidden -Wait -PassThru
     if ($unpack.ExitCode) { throw "MSI extraction failed with code $($unpack.ExitCode)." }
     $msiPayload = Get-WinUIMsiPayload -Image $image -MsiPath $msi
-    Assert-PayloadMatches 'MSI' $msiPayload
+    Assert-PayloadMatches 'MSI' $msiPayload $installerFiles
     $inputs = [ordered]@{ $archive=$archiveHash; $setup=$updater.sha256; $msi=$msiHash }
     $packages = foreach ($file in $inputs.Keys) {
         if ((Get-PackageDigest $file) -cne $inputs[$file]) {
@@ -287,6 +289,8 @@ try {
         $finalUpdater = & node @verifyArgs
         if ($LASTEXITCODE -or $finalUpdater -cne $verifiedUpdater) { throw 'The updater inputs changed during verification.' }
         Assert-QualificationSource $source (Get-QualificationSource)
+        Assert-PayloadMatches 'Staged WinUI payload' $payload $expected
+        Assert-CandidateRunsUnchanged $BackgroundResults $PilotResults $source $expected $runs
         if ($TransferResults) { Assert-CandidateTransferFiles $TransferResults $runs.transfer }
         $record = [ordered]@{
             schema=1; scope='Local candidate cross-check'; releaseQualified=$false
