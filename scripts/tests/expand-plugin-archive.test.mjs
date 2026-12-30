@@ -43,7 +43,7 @@ before(() => {
   // One PowerShell launch for the whole matrix. The real extractor runs in its
   // own script scope for each independent ZIP, pin, allowlist and destination.
   const fixtures = cases.map(({ error, ...item }) => ({ entries: [index, plugin], paths, ...item }));
-  results = JSON.parse(execFileSync(process.platform === 'win32' ? 'powershell.exe' : 'pwsh', [
+  results = JSON.parse(execFileSync('pwsh', [
     '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', String.raw`
       $ErrorActionPreference = 'Stop'
       Add-Type -AssemblyName System.IO.Compression.FileSystem

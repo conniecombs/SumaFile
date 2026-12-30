@@ -61,6 +61,8 @@ if ($kind -eq 'MSI') {
 $run = Join-Path $WorkRoot "run-$($plan.Id)"
 $inputs = Join-Path $run 'inputs'
 New-Item -ItemType Directory -Path $run, "$inputs\lib", "$run\results" | Out-Null
+& "$PSScriptRoot\lib\copy-powershell-runtime.ps1" -Destination "$inputs\pwsh"
+$plan | Add-Member -NotePropertyName PowerShellSha256 -NotePropertyValue (Get-HistoricalPowerShellDigest "$inputs\pwsh")
 foreach ($name in $helpers.Keys) {
     Copy-Item -LiteralPath "$PSScriptRoot\lib\$name" -Destination "$inputs\lib"
 }

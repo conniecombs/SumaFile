@@ -1125,7 +1125,7 @@ fn a_new_copy_inherits_destination_permissions_and_a_rename_keeps_explicit_permi
     fs::create_dir(&move_dir).unwrap();
     fs::write(&source, b"protected access").unwrap();
     let acl = |script: &str| {
-        let result = std::process::Command::new("powershell.exe")
+        let result = std::process::Command::new("pwsh.exe")
             .args(["-NoProfile", "-NonInteractive", "-Command", script])
             .env("SUMAFILE_ACL_FIXTURE", &root)
             .output()
@@ -1141,12 +1141,12 @@ fn a_new_copy_inherits_destination_permissions_and_a_rename_keeps_explicit_permi
         $sid = [Security.Principal.SecurityIdentifier]::new('S-1-5-32-546')
         $src = Join-Path $env:SUMAFILE_ACL_FIXTURE 'payload'
         $dst = Join-Path $env:SUMAFILE_ACL_FIXTURE 'copies'
-        $source = [IO.File]::GetAccessControl($src)
+        $source = Get-Acl -LiteralPath $src -ErrorAction Stop
         $source.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new($sid, 'ReadAttributes', 'Allow'))
-        [IO.File]::SetAccessControl($src, $source)
-        $folder = [IO.Directory]::GetAccessControl($dst)
+        Set-Acl -LiteralPath $src -AclObject $source
+        $folder = Get-Acl -LiteralPath $dst -ErrorAction Stop
         $folder.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new($sid, 'ReadExtendedAttributes', 'ContainerInherit, ObjectInherit', 'None', 'Allow'))
-        [IO.Directory]::SetAccessControl($dst, $folder)
+        Set-Acl -LiteralPath $dst -AclObject $folder
     "#);
     transfer_with("copy", &source, &copy_dir, "error", Default::default()).unwrap();
     transfer_with("move", &source, &move_dir, "error", Default::default()).unwrap();
@@ -1154,7 +1154,7 @@ fn a_new_copy_inherits_destination_permissions_and_a_rename_keeps_explicit_permi
         $ErrorActionPreference = 'Stop'
         $sid = 'S-1-5-32-546'
         function Rules($folder) {
-            ([IO.File]::GetAccessControl((Join-Path $env:SUMAFILE_ACL_FIXTURE "$folder/payload"))).GetAccessRules($true, $true, [Security.Principal.SecurityIdentifier]) |
+            (Get-Acl -LiteralPath (Join-Path $env:SUMAFILE_ACL_FIXTURE "$folder/payload")).GetAccessRules($true, $true, [Security.Principal.SecurityIdentifier]) |
                 Where-Object { $_.IdentityReference.Value -eq $sid }
         }
         $copy = @(Rules 'copies')

@@ -1,4 +1,4 @@
-#requires -Version 5.1
+#requires -Version 7
 # Guest only. The caller supplies hash-pinned, local setup files and discards the
 # guest on failure. Never try to recover an ambiguous install by uninstalling it.
 function Invoke-HistoricalSetup {

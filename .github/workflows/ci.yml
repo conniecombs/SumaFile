@@ -50,6 +50,9 @@ jobs:
   quality:
     name: Rust quality gate
     runs-on: windows-2025
+    defaults:
+      run:
+        shell: pwsh
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -83,7 +86,6 @@ jobs:
 
       - name: Generate formatting repair patch
         if: failure() && steps.format.outcome == 'failure'
-        shell: pwsh
         run: |
           cargo fmt --all
           git diff --binary --output=rustfmt.patch
@@ -123,7 +125,6 @@ jobs:
           # The hosted runner has EFS: a test that cannot encrypt fails rather than passing untested. On a PC the EFS
           # tests run only when asked this way, as the first encryption makes a certificate for the user.
           SUMAFILE_EFS: required
-        shell: pwsh
         run: |
           cargo test --locked --all-features --no-fail-fast
           $code = $LASTEXITCODE
@@ -212,6 +213,9 @@ jobs:
   build:
     name: Build (${{ matrix.name }})
     runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: pwsh
     needs: [quality, repo-checks, security]
     # After the three gates have passed, as before; after one of them failed only when "Run every job even after an
     # earlier one failed" was chosen, so that one run shows every failure. The run fails all the same (job required).
@@ -245,6 +249,9 @@ jobs:
   winui:
     name: WinUI host
     runs-on: windows-2025
+    defaults:
+      run:
+        shell: pwsh
     needs: [quality]
     # After the Rust gate has passed, as before; after it failed only when "Run every job even after an earlier one
     # failed" was chosen: a Rust failure then no longer hides what the app's tests and the UI smoke would have said.
@@ -283,13 +290,13 @@ jobs:
         run: cargo build -p simplefile-service --locked --release
 
       - name: Build the Hello fixture plugin
-        run: powershell -NoProfile -ExecutionPolicy Bypass -File scripts/build-fixture-plugin.ps1
+        run: pwsh -NoProfile -ExecutionPolicy Bypass -File scripts/build-fixture-plugin.ps1
 
       - name: Build and stage the pinned plugins
-        run: powershell -NoProfile -ExecutionPolicy Bypass -File scripts/build-plugins.ps1
+        run: pwsh -NoProfile -ExecutionPolicy Bypass -File scripts/build-plugins.ps1
 
       - name: Test plugin staging
-        run: powershell -NoProfile -ExecutionPolicy Bypass -File scripts/test-plugin-staging.ps1
+        run: pwsh -NoProfile -ExecutionPolicy Bypass -File scripts/test-plugin-staging.ps1
 
       - name: Run WinUI tests
         env:
@@ -312,7 +319,7 @@ jobs:
 
       - name: Verify release artifact hashing
         if: ${{ !cancelled() && (success() || inputs.keep_going) }}
-        run: powershell -NoProfile -ExecutionPolicy Bypass -File scripts/check-winui-release-hash.ps1
+        run: pwsh -NoProfile -ExecutionPolicy Bypass -File scripts/check-winui-release-hash.ps1
 
       - name: Smoke WinUI rendering, layout, cancellation, and the Hello plugin
         id: smoke_plugins
@@ -343,7 +350,6 @@ jobs:
 
       - name: Verify each Windows plugin alone and alongside its peers
         if: ${{ !cancelled() && (success() || inputs.keep_going) }}
-        shell: pwsh
         run: ./scripts/smoke-desktop.ps1 -Scenario Marketplace -SkipBuild -TimeoutSeconds 480
 
       - name: Upload WinUI runtime reports

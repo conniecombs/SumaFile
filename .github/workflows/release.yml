@@ -75,6 +75,9 @@ jobs:
     name: Release quality gates
     needs: validate
     runs-on: windows-2025
+    defaults:
+      run:
+        shell: pwsh
     permissions:
       contents: read
     steps:
@@ -155,6 +158,9 @@ jobs:
     name: Build ${{ matrix.name }}
     needs: [validate, checks, transfer-validation]
     runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: pwsh
     # Contents to upload the release assets; id-token and attestations for the attestation of where they were built.
     permissions:
       contents: write
@@ -200,13 +206,12 @@ jobs:
           global-json-file: global.json
 
       - name: Build WinUI host, Rust IPC service, and installers
-        shell: pwsh
         env:
           SIMPLEFILE_SIGNING_PRIVATE_KEY: ${{ secrets.SIMPLEFILE_SIGNING_PRIVATE_KEY }}
           SIMPLEFILE_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.SIMPLEFILE_SIGNING_PRIVATE_KEY_PASSWORD }}
           SIMPLEFILE_UPDATER_PUBLIC_KEY: ${{ vars.SIMPLEFILE_UPDATER_PUBLIC_KEY }}
         run: |
-          powershell -NoProfile -ExecutionPolicy Bypass -File scripts/build-winui-release.ps1 -SkipChecks -RequireInstaller -RequireUpdaterSignature
+          pwsh -NoProfile -ExecutionPolicy Bypass -File scripts/build-winui-release.ps1 -SkipChecks -RequireInstaller -RequireUpdaterSignature
 
       - name: Verify the signed setup with the updater before staging
         env:
@@ -232,7 +237,6 @@ jobs:
         run: npm run smoke:winui-msi-lifecycle
 
       - name: Stage WinUI release assets
-        shell: pwsh
         run: |
           $root = (Get-Location).Path
           $assetsDir = Join-Path $root 'release-assets'

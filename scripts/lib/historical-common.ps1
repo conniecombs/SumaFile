@@ -1,4 +1,4 @@
-#requires -Version 5.1
+#requires -Version 7
 # Shared by the host and Windows Sandbox. Keep the file lists closed. No
 # filenames supplied by a guest report are used to open files on the host.
 $script:HistoricalUpgradeCode = '{8F3C1B6A-4D2E-4E91-9C77-2A6B5E1D0C44}'

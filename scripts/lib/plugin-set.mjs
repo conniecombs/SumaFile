@@ -107,8 +107,7 @@ function readMarketplace(root) {
       } finally { $sha.Dispose(); $zip.Dispose() }
     }
     ConvertTo-Json -InputObject $result -Depth 4 -Compress`;
-  const tool = process.platform === 'win32' ? 'powershell.exe' : 'pwsh';
-  return json(execFileSync(tool, ['-NoProfile', '-NonInteractive', '-Command', script], {
+  return json(execFileSync('pwsh', ['-NoProfile', '-NonInteractive', '-Command', script], {
     env: { ...process.env, SF_MARKET: join(root, 'marketplace'), SF_ASSEMBLIES: optional.map(p => p.ui).join(',') },
     maxBuffer: 4 * 1024 * 1024, stdio: 'pipe',
   }));

@@ -1,4 +1,4 @@
-#requires -Version 5.1
+#requires -Version 7
 # Older updaters identify Setup by this file alone. Only NSIS may add it,
 # after the shared payload is built.
 function Assert-WinUIPayloadOwnership {

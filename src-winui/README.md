@@ -42,7 +42,7 @@ The tests start the real service and load real plugins. Prepare those dependenci
 
 ```powershell
 cargo build --locked -p simplefile-service
-powershell -NoProfile -ExecutionPolicy Bypass -File scripts/build-fixture-plugin.ps1
+pwsh -NoProfile -ExecutionPolicy Bypass -File scripts/build-fixture-plugin.ps1
 npm run build:plugins
 npm run check:winui
 ```
@@ -62,7 +62,7 @@ Start-Process dist\winui\payload\SumaFile.exe
 ```
 
 The three release commands (`build`, `build:winui:release` and
-`release:build`) start the same Windows PowerShell script. They work when
+`release:build`) start the same PowerShell 7 script. They work when
 the default npm shell cannot find a second copy of npm on a long Windows
 `PATH`. Pass build switches after `--`, for example
 `npm run build:winui:release -- -OfflinePlugins`. See the

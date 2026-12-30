@@ -1,4 +1,4 @@
-#requires -Version 5.1
+#requires -Version 7
 [CmdletBinding()]
 param(
     [string]$PreviousRef = $env:SUMAFILE_PREVIOUS_REF,
@@ -73,7 +73,7 @@ try {
     Invoke-Native git @("-c", "core.longpaths=true", "worktree", "add", "--detach", $previousWorktree, $PreviousRef)
     $createdWorktree = $true
 
-    Invoke-Native powershell @(
+    Invoke-Native "$PSHOME\pwsh.exe" @(
         "-NoProfile",
         "-ExecutionPolicy",
         "Bypass",
@@ -85,7 +85,7 @@ try {
     ) -WorkingDirectory $previousWorktree
 
     $previousInstallerPath = Resolve-PreviousInstaller -Worktree $previousWorktree
-    Invoke-Native powershell @(
+    Invoke-Native "$PSHOME\pwsh.exe" @(
         "-NoProfile",
         "-ExecutionPolicy",
         "Bypass",

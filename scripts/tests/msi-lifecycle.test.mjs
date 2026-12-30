@@ -12,7 +12,7 @@ function check(t, body) {
   const folder = join(tmpdir(), 'sumafile-msi-lifecycle-' + randomUUID().replaceAll('-', ''));
   mkdirSync(folder);
   t.after(() => rmSync(folder, { recursive: true, force: true }));
-  const run = spawnSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', `
+  const run = spawnSync('pwsh', ['-NoProfile', '-NonInteractive', '-Command', `
     $ErrorActionPreference = 'Stop'
     Set-StrictMode -Version 3
     . ./scripts/lib/plugin-staging.ps1

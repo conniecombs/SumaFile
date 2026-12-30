@@ -40,7 +40,7 @@ function write(folder, file, bytes = file) {
 // Build real ZIPs, including the complete manifests. No build output or
 // project checkout is needed by the import path or by these tests.
 function zipPackages(source) {
-  execFileSync(process.platform === 'win32' ? 'powershell.exe' : 'pwsh', [
+  execFileSync('pwsh', [
     '-NoProfile', '-NonInteractive', '-Command', String.raw`
       $ErrorActionPreference = 'Stop'
       Add-Type -AssemblyName System.IO.Compression.FileSystem
@@ -112,8 +112,8 @@ function syntheticArchive(host, configuration) {
   const url = archiveUrl('1.0.0', configuration);
   const archive = join(host, 'archives', url.split('/').at(-1));
   mkdirSync(dirname(archive), { recursive: true });
-  // Give each nested ZIP entry its canonical slash-separated name on Windows PowerShell.
-  execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', String.raw`
+  // Give each nested ZIP entry its canonical slash-separated name on every platform.
+  execFileSync('pwsh', ['-NoProfile', '-NonInteractive', '-Command', String.raw`
     $ErrorActionPreference = 'Stop'
     Add-Type -AssemblyName System.IO.Compression.FileSystem
     $zip = [IO.Compression.ZipFile]::Open($env:SF_ZIP, 'Create')

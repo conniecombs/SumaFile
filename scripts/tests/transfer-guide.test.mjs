@@ -1,15 +1,13 @@
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
-import { fileURLToPath } from 'node:url';
+import { missing, pwsh, root } from './powershell-fixture.mjs';
 
 // docs/TRANSFER_GUIDE.md is the guide and tutorial for transfers. It is held to the app: every setting of the
 // transfer options dialog, every button of the Transfers window and every answer of the prompts is named in it as
 // the app names it, and every picture in it is one the UI smoke takes of the running app.
-const root = fileURLToPath(new URL('../..', import.meta.url));
 const read = relative => readFileSync(path.join(root, relative), 'utf8');
 const guideFile = 'docs/TRANSFER_GUIDE.md';
 const picturesFolder = 'docs/assets/screenshots/transfer-guide';
@@ -287,7 +285,6 @@ test('the pictures in the repository are the guide\'s: all of them or none yet',
   }
 });
 
-const pwsh = ['pwsh', 'powershell'].find(name => spawnSync(name, ['-NoProfile', '-Command', 'exit 0']).status === 0);
 // What the script says, as text. PowerShell 7 shows an error coloured and wrapped at the console's width, with a
 // "| " at the start of each line it continues; how wide that is depends on where it runs (the CI runner's console
 // broke "nothing was changed" over two lines). Colours, the gutter and line breaks are taken out, and so, for a name
@@ -297,12 +294,9 @@ const plain = result => (result.stdout + result.stderr)
   .replace(/\s*\n\s*\|\s*/gu, ' ')
   .replace(/\s+/gu, ' ');
 const compact = result => plain(result).replace(/\s+/gu, '');
-const update = (...args) => spawnSync(
-  pwsh,
-  ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', path.join(root, 'scripts', 'update-transfer-guide-screenshots.ps1'), ...args],
-  { encoding: 'utf8' });
+const update = (...args) => pwsh(['-ExecutionPolicy', 'Bypass', '-File', path.join(root, 'scripts', 'update-transfer-guide-screenshots.ps1'), ...args]);
 
-test('the pictures are brought from a smoke run into the guide\'s folder by one script', { skip: !pwsh && 'PowerShell is not installed' }, () => {
+test('the pictures are brought from a smoke run into the guide\'s folder by one script', { skip: missing }, () => {
   const dir = mkdtempSync(path.join(tmpdir(), 'sumafile-transfer-guide-'));
   try {
     const from = path.join(dir, 'last-passed');
@@ -346,7 +340,7 @@ test('the pictures are brought from a smoke run into the guide\'s folder by one 
   }
 });
 
-test('one command takes the pictures and brings them in: -Smoke runs the UI smoke first', { skip: !pwsh && 'PowerShell is not installed' }, () => {
+test('one command takes the pictures and brings them in: -Smoke runs the UI smoke first', { skip: missing }, () => {
   const dir = mkdtempSync(path.join(tmpdir(), 'sumafile-transfer-guide-'));
   try {
     const from = path.join(dir, 'last-passed');
@@ -406,7 +400,7 @@ test('the one command is in package.json and in both places that say how the pic
   }
 });
 
-test('without paths the script finds the guide, its folder and the last smoke, on Windows and elsewhere', { skip: !pwsh && 'PowerShell is not installed' }, () => {
+test('without paths the script finds the guide, its folder and the last smoke, on Windows and elsewhere', { skip: missing }, () => {
   // CI's pictures job runs it on Linux, where a backslash is part of a name and not a separator. The script is
   // copied into a tree of its own, so that its defaults are that tree's and not the repository's.
   const dir = mkdtempSync(path.join(tmpdir(), 'sumafile-transfer-guide-'));
@@ -417,7 +411,7 @@ test('without paths the script finds the guide, its folder and the last smoke, o
     writeFileSync(path.join(dir, 'scripts', 'update.ps1'), read('scripts/update-transfer-guide-screenshots.ps1'));
     writeFileSync(path.join(dir, 'docs', 'TRANSFER_GUIDE.md'), '# Guide\n![the dialog as it opens](assets/screenshots/transfer-guide/defaults.png)\n');
     writeFileSync(path.join(dir, 'test-results', 'ui-smoke', 'last-passed', 'guide-defaults.png'), 'defaults');
-    const run = (...args) => spawnSync(pwsh, ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', path.join(dir, 'scripts', 'update.ps1'), ...args], { encoding: 'utf8' });
+    const run = (...args) => pwsh(['-ExecutionPolicy', 'Bypass', '-File', path.join(dir, 'scripts', 'update.ps1'), ...args]);
 
     const done = run();
     assert.equal(done.status, 0, done.stdout + done.stderr);

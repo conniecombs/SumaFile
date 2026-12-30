@@ -1,4 +1,4 @@
-#requires -Version 5.1
+#requires -Version 7
 # Real release identities. The guest runner verifies the pinned input hashes
 # and discards the guest on failure. Never attempt recovery on an unknown owner.
 function Invoke-HistoricalMsi {

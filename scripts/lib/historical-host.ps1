@@ -1,6 +1,7 @@
 #requires -Version 7.2
 # Host side only. Read package metadata without registering, extracting or
 # invoking either product. The guest writes exclusively to one case folder.
+
 function Assert-HistoricalDirectory([string]$Path) {
     if ($Path -notmatch '^[A-Za-z]:\\[^:]+$' -or [IO.Path]::GetFullPath($Path) -cne $Path -or
         [IO.DriveInfo]::new($Path.Substring(0,3)).DriveType -ne 'Fixed') {
@@ -15,6 +16,22 @@ function Assert-HistoricalDirectory([string]$Path) {
             throw "Missing or linked directory: $current"
         }
     }
+}
+
+function Get-HistoricalPowerShellDigest([string]$Directory) {
+    Assert-HistoricalDirectory $Directory
+    if (!(Test-Path -LiteralPath "$Directory\pwsh.exe" -PathType Leaf)) { throw 'Missing guest PowerShell 7.' }
+    [string[]]$entries = foreach ($item in Get-ChildItem -LiteralPath $Directory -Recurse -Force -ErrorAction Stop) {
+        if ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) { throw 'Linked guest PowerShell input.' }
+        if (!$item.PSIsContainer) {
+            $name = [IO.Path]::GetRelativePath($Directory, $item.FullName)
+            "$name $(Get-HistoricalDigest $item.FullName)"
+        }
+    }
+    # Bind both names and contents, independent of enumeration order and locale.
+    [Array]::Sort($entries, [StringComparer]::Ordinal)
+    $bytes = [Text.Encoding]::UTF8.GetBytes($entries -join [char]10)
+    [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($bytes)).ToLowerInvariant()
 }
 
 function Get-HistoricalPackage([string]$Path, [string]$Sha256, [string]$Role) {
@@ -51,7 +68,7 @@ function New-HistoricalSandboxXml([string]$Run, [string]$Case, [string]$PlanSha2
     <MappedFolder><HostFolder>$results</HostFolder><SandboxFolder>C:\SumaOut</SandboxFolder><ReadOnly>false</ReadOnly></MappedFolder>
   </MappedFolders>
   <LogonCommand>
-    <Command>powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command "$encoded"</Command>
+    <Command>C:\SumaIn\pwsh\pwsh.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command "$encoded"</Command>
   </LogonCommand>
 </Configuration>
 "@
@@ -84,6 +101,10 @@ function Read-HistoricalRunPlan([string]$CheckRun, [string]$PlanSha256, [switch]
         Assert-HistoricalTextFields $package @('File','Version','Sha256')
     }
     Assert-HistoricalInputs $inputs $plan
+    Assert-HistoricalDigestFields $plan @('PowerShellSha256')
+    if ((Get-HistoricalPowerShellDigest "$inputs\pwsh") -cne $plan.PowerShellSha256) {
+        throw 'Changed guest PowerShell runtime.'
+    }
     if ([IO.Path]::GetFileName($CheckRun) -cne "run-$($plan.Id)") { throw 'Run directory mismatch.' }
     # Bind both preflight and result checks to the current guest helpers.
     foreach ($name in Get-HistoricalHelpers $plan.Kind) {

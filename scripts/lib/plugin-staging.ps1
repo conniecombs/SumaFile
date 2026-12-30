@@ -1,4 +1,4 @@
-#requires -Version 5.1
+#requires -Version 7
 # Stages SumaFile's first-party (bundled) plugins into a plugins root, the same way for dev runs, smokes and the
 # release. Dot-source it: `. scripts/lib/plugin-staging.ps1`.
 #
@@ -36,7 +36,6 @@ function Resolve-PluginStagingPath([string]$Path) {
 }
 
 function Get-PluginStagingSha256([string]$Path) {
-    # .NET directly: Get-FileHash is missing when Windows PowerShell inherits a pwsh PSModulePath.
     $sha = [System.Security.Cryptography.SHA256]::Create()
     try { $digest = $sha.ComputeHash([System.IO.File]::ReadAllBytes($Path)) } finally { $sha.Dispose() }
     ([System.BitConverter]::ToString($digest) -replace '-', '').ToLowerInvariant()
@@ -144,8 +143,7 @@ function Assert-BundledPluginList {
     $listPath = Join-Path $rootPath $script:BundledListFileName
     if (-not (Test-Path -LiteralPath $listPath -PathType Leaf)) { throw "Bundled plugin list missing: $listPath" }
     $list = Get-Content -LiteralPath $listPath -Raw -Encoding UTF8 | ConvertFrom-Json
-    # @() outside the if: an if statement unrolls a one-element array, and Windows PowerShell's single
-    # [pscustomobject] has no Count.
+    # Keep a single plugin in an array when the conditional emits one object.
     $entries = @(if ($list -and $list.PSObject.Properties['plugins']) { $list.plugins })
 
     $listed = [ordered]@{}

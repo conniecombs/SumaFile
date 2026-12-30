@@ -1,4 +1,4 @@
-#requires -Version 5.1
+#requires -Version 7
 # Entry point for the Windows Sandbox logon command only. Both installer
 # helpers repeat this check before making any changes to the guest.
 [CmdletBinding()]

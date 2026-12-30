@@ -1,8 +1,8 @@
 // Read-only consumers (audits, transfer tests and source backups) don't need .NET.
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync } from 'node:fs';
-import { dirname, join, resolve } from 'node:path';
+import { constants, copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync } from 'node:fs';
+import { dirname, isAbsolute, join, resolve } from 'node:path';
 
 export const root = resolve(import.meta.dirname, '../..');
 export const readJson = file => JSON.parse(readFileSync(file, 'utf8'));
@@ -16,6 +16,42 @@ export function buildEnvironment(env = process.env) {
     }
   }
   return clean;
+}
+
+// The pinned Git cancellation fixture runs a batch file. cmd.exe ignores a
+// PATH over 8191 characters, and Cargo prepends dependency directories.
+// Leave room for Cargo on large developer machines without truncating a
+// directory or losing a required tool near the end of the original PATH.
+function producerPath(runtime, search) {
+  const full = runtime + ';' + search;
+  if (full.length <= 8191 - 1024) return full;
+  const windows = process.env.SystemRoot;
+  const system = join(windows, 'System32');
+  const paths = search.split(';').map(p => p.replace(/^"|"$/g, '')).filter(isAbsolute);
+  const tools = new Set([runtime, dirname(process.execPath), system, windows, join(system, 'Wbem')]);
+  for (const name of ['git.exe', 'dotnet.exe', 'cargo.exe', 'rustc.exe']) {
+    const directory = paths.find(folder => existsSync(join(folder, name)));
+    assert(directory, 'Missing plugin build tool on PATH: ' + name);
+    tools.add(directory);
+  }
+  return [...tools].join(';');
+}
+
+export function sourceBuildEnvironment(work, revision = pin.commit, parent = process.env) {
+  const env = buildEnvironment(parent);
+  // The reviewed 1.0.0 producer hardcodes the Windows PowerShell filename in
+  // both its SDK pack script and a Rust timeout test. Give only that process
+  // tree a private copy of pwsh under the requested name. Never edit the pin.
+  if (process.platform !== 'win32' || revision !== '4139d34e90d248e91921290ccf0cb70f95452403') return env;
+  const runtime = join(work, 'pwsh');
+  execFileSync('pwsh', [
+    '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File',
+    join(import.meta.dirname, 'copy-powershell-runtime.ps1'), '-Destination', runtime,
+  ], { env, stdio: 'inherit' });
+  copyFileSync(join(runtime, 'pwsh.exe'), join(runtime, 'powershell.exe'), constants.COPYFILE_EXCL);
+  const key = Object.keys(env).find(name => name.toLowerCase() === 'path') ?? 'Path';
+  env[key] = producerPath(runtime, env[key] ?? '');
+  return env;
 }
 
 function git(cwd, ...args) {

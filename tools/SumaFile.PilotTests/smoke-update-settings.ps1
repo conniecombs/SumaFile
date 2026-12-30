@@ -1,4 +1,4 @@
-#requires -Version 5.1
+#requires -Version 7
 # Scope every action to a control in the exact disposable desktop process.
 param(
     [Parameter(Mandatory)][int]$OwnerId,

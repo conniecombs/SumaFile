@@ -1,4 +1,4 @@
-#requires -Version 5.1
+#requires -Version 7
 # The desktop and supervisor embed this inventory. Keep its order stable
 # because each file name participates in the generation digest.
 function Get-TransferRuntimeFiles {

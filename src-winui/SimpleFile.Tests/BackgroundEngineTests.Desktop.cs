@@ -242,7 +242,7 @@ public sealed partial class BackgroundEngineTests
     private static async Task VerifyWindowAsync(Process window, string root, JobObject containment, string mode,
         CancellationToken ct)
     {
-        var probe = new ProcessStartInfo(Path.Combine(Environment.SystemDirectory, @"WindowsPowerShell\v1.0\powershell.exe"))
+        var probe = new ProcessStartInfo(PowerShellTestHost.Executable)
         {
             ArgumentList = { "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File",
                 Path.Combine(root, "smoke-background-window.ps1"), "-OwnerId", window.Id.ToString(), mode },

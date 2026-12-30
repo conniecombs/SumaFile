@@ -1,4 +1,4 @@
-#requires -Version 5.1
+#requires -Version 7
 # Operate only on windows of the precise disposable test process.
 param([Parameter(Mandatory)][int]$OwnerId, [switch]$Open, [switch]$Restored, [switch]$Safe, [switch]$Conflict,
     [switch]$ExplorerReady, [switch]$Reconnected, [switch]$Frozen, [switch]$ResumeFrozen, [switch]$SavedMove,

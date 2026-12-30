@@ -1,4 +1,4 @@
-#requires -Version 5.1
+#requires -Version 7
 # Dot-source after wix-msi.ps1 and plugin-staging.ps1. Query the registered
 # product without launching it or asking Windows Installer to configure it.
 function Get-MsiFeatureStates([string]$ProductCode, [string[]]$Features) {

@@ -622,7 +622,33 @@ test('pilot feed evidence requires all direct pairs and consistent totals', { sk
   assert.equal(result.status, 0, result.stderr);
 });
 
-test('every PowerShell script parses', { skip: missing }, () => {
+test('build and test entry points use PowerShell 7', () => {
+  const scripts = JSON.parse(readText(path.join(root, 'package.json'))).scripts;
+  for (const [name, command] of Object.entries(scripts)) {
+    if (command.includes('.ps1')) {
+      assert.match(command, /^scripts\\run-pwsh\.cmd (?:-ExecutionPolicy Bypass )?-File scripts\/\S+\.ps1(?: |$)/u, name);
+    }
+  }
+  // Match invocations, including quoted program names and workflow shells.
+  // The pinned plugin producer also uses a legacy filename as a copy destination.
+  const legacy = [
+    /\bpowershell(?:\.exe)?['"]?[ \t]+-[a-z]/iu,
+    /(?:Invoke-Native|Start-Process|shell:)\s+['"]?powershell(?:\.exe)?\b/iu,
+    /(?:spawn(?:Sync)?|execFile(?:Sync)?|ProcessStartInfo|Command::new)\(\s*['"]powershell(?:\.exe)?['"]/iu,
+    /WindowsPowerShell\\v1\.0\\powershell\.exe/iu,
+  ];
+  const tooling = /^(?:package\.json|scripts\/.*\.(?:ps1|mjs|cmd)|\.github\/(?:workflows|actions)\/.*\.ya?ml)$/u;
+  const tests = /^(?:(?:src-winui|tools)\/[^/]+Tests\/.*\.(?:cs|ps1)|crates\/simplefile-service\/.*\.rs)$/u;
+  for (const file of identityInputs(root)) {
+    if (!tooling.test(file) && !tests.test(file)) continue;
+    if (!existsSync(path.join(root, file))) continue;
+    const lines = readText(path.join(root, file)).split('\n');
+    const commands = lines.filter(line => !/^\s*(?:#|\/\/|rem )/iu.test(line)).join('\n');
+    for (const pattern of legacy) assert.doesNotMatch(commands, pattern, file);
+  }
+});
+
+test('PowerShell scripts parse and entry points require version 7 or later', { skip: missing }, () => {
   // Git still lists a removed script until its deletion is staged.
   const files = [...identityInputs(root)].filter(file => file.toLowerCase().endsWith('.ps1') && existsSync(path.join(root, file)));
   const parsed = pwsh(['-Command', `
@@ -630,7 +656,11 @@ test('every PowerShell script parses', { skip: missing }, () => {
     $found = @()
     foreach ($file in $files) {
       $tokens = $null; $errors = $null
-      [void][System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path -LiteralPath $file).ProviderPath, [ref]$tokens, [ref]$errors)
+      $ast = [System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path -LiteralPath $file).ProviderPath, [ref]$tokens, [ref]$errors)
+      $version = $ast.ScriptRequirements.RequiredPSVersion
+      if (($version -or $file -notlike 'scripts/lib/*') -and $version.Major -lt 7) {
+        $found += "$($file) requires a PowerShell 7 version directive"
+      }
       foreach ($e in $errors) { $found += "$($file):$($e.Extent.StartLineNumber): $($e.Message)" }
     }
     "files $($files.Count)"
@@ -807,8 +837,7 @@ test('CI runs the server-side copy tests on a share of the runner', () => {
 });
 
 test("the paired script's disk helper compiles and leaves file times alone", { skip: missing }, () => {
-  // The flushes outside the timer go through C# the script compiles with Add-Type. Windows PowerShell 5.1 compiles
-  // it as C# 5, so it is kept to that; here pwsh compiles it and runs it on a small tree.
+  // Compile and exercise the flush helper on a small tree outside the timer.
   const text = readFileSync(path.join(root, 'scripts', 'measure-paired-transfers.ps1'), 'utf8');
   const from = text.indexOf("Add-Type -TypeDefinition @'");
   const source = text.slice(text.indexOf('\n', from) + 1, text.indexOf("\n'@", from));

@@ -1,4 +1,4 @@
-#requires -Version 5.1
+#requires -Version 7
 # Helpers for two disposable per-user products built from the release payload.
 $script:LifecycleUpgradeCode = '{187C13BB-A9BA-4FD5-A6BA-9EBC2F99B3EE}'
 $script:LifecycleRegistryKey = 'HKCU:\Software\SumaFile\WinUI-LifecycleSmoke'

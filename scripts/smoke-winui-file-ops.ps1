@@ -1,4 +1,4 @@
-#requires -Version 5.1
+#requires -Version 7
 [CmdletBinding()]
 param(
     [int]$TimeoutSeconds = 30,
@@ -259,8 +259,7 @@ function Invoke-SevenZipPluginSmoke {
     Assert-Smoke ($registered.engine -eq "plugin:$sevenZipPluginId") "The .7z capability row has engine '$($registered.engine)'; expected plugin:$sevenZipPluginId."
     Assert-Smoke ($registered.can_list -and $registered.can_extract -and $registered.can_create -and $registered.can_modify) "The registered .7z capability row must allow list, extract, create and modify."
 
-    # Unicode, spaces, brackets and '&' must survive create, list, browse and extract. Non-ASCII names are built
-    # from code points because Windows PowerShell reads this BOM-less script as ANSI.
+    # Unicode, spaces, brackets and '&' must survive create, list, browse and extract.
     $unicodeFolder = "caf" + [char]0x00E9 + " " + [char]0x8CC7 + [char]0x6599
     $punctuatedFile = "literal [brackets] & spaces.txt"
     $sevenZipSource = Join-Path $smokeRoot "sevenzip-source"

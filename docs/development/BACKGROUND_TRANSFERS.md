@@ -339,7 +339,7 @@ checking the contents and file revisions. A failed check leaves the
 affected files in the test directory for inspection.
 
 ~~~powershell
-powershell -NoProfile -ExecutionPolicy Bypass -File scripts\test-background-transfers.ps1 -WorkRoot $env:TEMP -DesktopSmoke -InstallationGate
+pwsh -NoProfile -ExecutionPolicy Bypass -File scripts\test-background-transfers.ps1 -WorkRoot $env:TEMP -DesktopSmoke -InstallationGate
 ~~~
 
 The default uses the x64 solution output and checks that the tests and

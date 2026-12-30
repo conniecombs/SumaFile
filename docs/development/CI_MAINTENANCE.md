@@ -487,7 +487,7 @@ npm run check
 npm run test:maintenance
 dotnet restore src-winui/SimpleFile.sln --locked-mode
 cargo build --locked -p simplefile-service
-powershell -NoProfile -ExecutionPolicy Bypass -File scripts/build-fixture-plugin.ps1
+pwsh -NoProfile -ExecutionPolicy Bypass -File scripts/build-fixture-plugin.ps1
 npm run build:plugins
 npm run check:winui
 npm run build:winui

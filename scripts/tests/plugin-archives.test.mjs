@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import {
-  cpSync, existsSync, linkSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync,
+  cpSync, existsSync, linkSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -10,7 +10,7 @@ import test from 'node:test';
 import {
   acquireArchive, archivePin, archiveUrl, compareStage, localDirectory, metadataHash, offlineArchive, verifyMetadata,
 } from '../lib/plugin-archives.mjs';
-import { buildEnvironment, pin, root } from '../lib/plugin-inputs.mjs';
+import { buildEnvironment, pin, root, sourceBuildEnvironment } from '../lib/plugin-inputs.mjs';
 import { archiveEntries } from '../lib/plugin-set.mjs';
 import { validateOptions } from '../prepare-plugins.mjs';
 
@@ -28,7 +28,7 @@ function releaseFixture(t) {
   const { work } = workspace(t);
   for (const path of [
     'package.json', 'plugins.lock.json', 'src-winui/Directory.Build.props',
-    'scripts/build-winui-release.cmd', 'scripts/build-winui-release.ps1',
+    'scripts/run-pwsh.cmd', 'scripts/build-winui-release.cmd', 'scripts/build-winui-release.ps1',
     'scripts/check-plugin-archives.mjs', 'scripts/prepare-plugins.mjs', 'scripts/lib/plugin-archives.mjs',
     'scripts/lib/plugin-inputs.mjs', 'scripts/lib/plugin-set.mjs', 'scripts/lib/smoke-common.ps1',
     'scripts/lib/transfer-runtime.ps1',
@@ -54,7 +54,7 @@ function expectBlocked(work, result) {
 test('offline release preflight blocks missing ZIPs before cleaning, even with -SkipChecks',
   { skip: process.platform !== 'win32' }, t => {
     const options = releaseFixture(t);
-    expectBlocked(options.cwd, spawnSync('powershell.exe', [
+    expectBlocked(options.cwd, spawnSync('pwsh', [
       '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File',
       'scripts/build-winui-release.ps1', '-OfflinePlugins', '-SkipChecks', '-Clean',
     ], options));
@@ -70,7 +70,7 @@ test('npm release aliases reach preflight and forward switches with a PATH over 
     for (const key of Object.keys(env)) if (key.toLowerCase() === 'path') delete env[key];
     const system = join(process.env.SystemRoot, 'System32');
     env.Path = [
-      dirname(process.execPath), system, join(system, 'WindowsPowerShell/v1.0'),
+      dirname(process.execPath), system,
       ...Array(500).fill('C:\\unused-path-entry'),
     ].join(';');
     env.npm_config_script_shell = join(system, 'cmd.exe');
@@ -81,6 +81,64 @@ test('npm release aliases reach preflight and forward switches with a PATH over 
     const signed = run('build', '--', '-RequireUpdaterSignature');
     assert.equal(signed.status, 1);
     assert.match(signed.stderr, /SIMPLEFILE_SIGNING_PRIVATE_KEY is required/u);
+  });
+
+test('the Windows launchers select PowerShell 7 and forward arguments and exit status',
+  { skip: process.platform !== 'win32' }, t => {
+    const { cwd, env } = releaseFixture(t);
+    const cmd = join(process.env.SystemRoot, 'System32', 'cmd.exe');
+    const run = entry => spawnSync(cmd, ['/d', '/c', 'scripts\\' + entry + '.cmd', '-Probe', 'forwarded'], {
+      cwd, env, windowsHide: true, encoding: 'utf8',
+    });
+    cpSync(join(root, 'scripts/build-winui-debug.cmd'), join(cwd, 'scripts/build-winui-debug.cmd'));
+    for (const entry of ['build-winui-debug', 'build-winui-release']) {
+      writeFileSync(join(cwd, 'scripts', entry + '.ps1'),
+        'param([string]$Probe)\nWrite-Output "$($PSVersionTable.PSVersion.Major) $Probe"\nexit 23\n');
+      const result = run(entry);
+      assert.equal(result.status, 23, result.stderr);
+      assert.match(result.stdout.trim(), /^7 forwarded$/u);
+    }
+    // Windows can restore ProgramFiles when it creates cmd.exe. Set the
+    // empty search paths inside that process, before invoking the launcher.
+    writeFileSync(join(cwd, 'scripts/missing.cmd'), [
+      '@echo off', 'set "PATH=%CD%"', 'set "ProgramFiles=%CD%"', 'set "LocalAppData=%CD%"',
+      'scripts\\build-winui-debug.cmd %*',
+    ].join('\r\n'));
+    const unavailable = run('missing');
+    assert.equal(unavailable.status, 1);
+    assert.match(unavailable.stderr, /PowerShell 7 is required/u);
+  });
+
+test('only the old plugin producer gets a private PowerShell 7 host for its hardcoded commands',
+  { skip: process.platform !== 'win32' }, t => {
+    const { work } = workspace(t);
+    const before = buildEnvironment();
+    assert.deepEqual(sourceBuildEnvironment(work, '0'.repeat(40)), before);
+    assert.deepEqual(readdirSync(work), []);
+    // The cancellation fixture uses cmd.exe. Put its producer's tools after
+    // the command-shell limit and probe lookup without running the tools.
+    const tools = join(work, 'tool paths');
+    mkdirSync(tools);
+    for (const tool of ['git.exe', 'dotnet.exe', 'cargo.exe', 'rustc.exe']) writeFileSync(join(tools, tool), '');
+    const key = Object.keys(before).find(k => k.toLowerCase() === 'path');
+    const host = spawnSync('pwsh', ['-NoProfile', '-Command', '$PSHOME'], { encoding: 'utf8' });
+    assert.equal(host.status, 0, host.stderr);
+    const search = [host.stdout.trim(), ...Array(500).fill('C:\\unused-path-entry'), tools].join(';');
+    const env = sourceBuildEnvironment(work, pin.commit, { ...before, [key]: search });
+    assert.deepEqual(buildEnvironment(), before);
+    assert.ok(env[key].length < 8191);
+    assert.ok(env[key].split(';').includes(tools));
+    const cmd = spawnSync(process.env.ComSpec, ['/d', '/c', 'where ping.exe'], { env, cwd: work, windowsHide: true });
+    assert.equal(cmd.status, 0, cmd.stderr?.toString());
+    const runtime = join(work, 'pwsh');
+    const name = 'powershell.exe';
+    assert.deepEqual(readFileSync(join(runtime, name)), readFileSync(join(runtime, 'pwsh.exe')));
+    const child = spawnSync(name, ['-NoProfile', '-NonInteractive', '-Command',
+      '$PSHOME; $PSVersionTable.PSVersion.Major'], { env, cwd: work, encoding: 'utf8', windowsHide: true });
+    assert.equal(child.status, 0, child.stderr);
+    const [home, version] = child.stdout.trim().split(/\r?\n/u);
+    assert.equal(realpathSync.native(home), realpathSync.native(runtime));
+    assert.equal(version, '7');
   });
 
 test('only canonical, versioned GitHub assets with two complete SHA-256 pins', () => {

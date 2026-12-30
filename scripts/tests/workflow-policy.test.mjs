@@ -18,6 +18,16 @@ test('all configured workflow contracts pass', () => {
   const { workflows, dependabot } = source();
   assert.deepEqual(validateWorkflows(workflows, dependabot, readScript), []);
 });
+test('Windows jobs and matrix builds declare pwsh and cannot override it with a legacy shell', () => {
+  const { workflows, dependabot } = source();
+  const { winui, build } = workflows['ci.yml'].jobs;
+  delete winui.defaults;
+  build.steps.find(step => step.run).shell = 'powershell';
+  const findings = validateWorkflows(workflows, dependabot, readScript);
+  for (const id of ['winui', 'build']) {
+    assert.ok(findings.some(error => error.startsWith('ci.yml/' + id + '/') && error.endsWith('must use pwsh')));
+  }
+});
 test('the Windows UI gate requires independent plugin checks', () => {
   const { workflows, dependabot } = source();
   const job = workflows['ci.yml'].jobs.winui;
@@ -69,10 +79,11 @@ test('a push to WorkingBranch runs CI in full, as the nightly expects of it', ()
 for (const basic of [false, true]) for (const full of [false, true]) {
   test(`release-build selects basic smoke=${basic} and installer lifecycle=${full} independently`, t => {
     const { workflows } = source();
-    const steps = workflows['release-build.yml'].jobs['windows-release-build'].steps;
+    const job = workflows['release-build.yml'].jobs['windows-release-build'];
+    const steps = job.steps;
     const build = steps.find(step => /build-winui-release\.ps1/.test(step.run));
     assert.equal(build.if, undefined);
-    assert.equal(build.shell, 'pwsh');
+    assert.equal(build.shell ?? job.defaults.run.shell, 'pwsh');
     assert.equal(build.env.CLEAN_OUTPUT, '${{ inputs.clean }}');
     assert.equal(build.env.RUN_SMOKE, '${{ inputs.run_smoke }}');
     const clean = basic === full; // Exercise both clean options with each setting of both switches.
@@ -90,8 +101,8 @@ for (const basic of [false, true]) for (const full of [false, true]) {
     const group = readScript('scripts/build-winui-release.ps1').match(/^if \(-not \$SkipSmoke\) \{[\s\S]*?^\}/m);
     assert.ok(group, 'the build groups its smoke commands under -SkipSmoke');
     // Substitute only the launchers. Leave the actual conditionals and PowerShell splatting intact.
-    const dispatch = build.run.replace(/^powershell /m, 'Write-BuildInvocation ');
-    assert.notEqual(dispatch, build.run, 'the manual build must use Windows PowerShell');
+    const dispatch = build.run.replace(/^pwsh /m, 'Write-BuildInvocation ');
+    assert.notEqual(dispatch, build.run, 'the manual build must use PowerShell 7');
     const run = spawnSync('pwsh', ['-NoProfile', '-NonInteractive', '-Command', `
       $ErrorActionPreference = 'Stop'
       function Write-SmokeInvocation($exe, $arguments) { $arguments[-1] }

@@ -7,7 +7,12 @@
 Use x64 Windows with the Windows SDK (10.0.19041 or later), MSVC build tools and
 Git for Windows on `PATH`. Install the pinned versions of [Node.js](../../.node-version),
 [Rust](../../rust-toolchain.toml) and the [.NET SDK](../../global.json).
-Run the following from the repository root in PowerShell. For offline builds,
+Install x64 PowerShell 7 and make `pwsh.exe` available on `PATH`. Use 7.6 or
+later for the complete test suite. Package verification needs at least 7.2.
+This is a contributor prerequisite. The installed app and the portable build
+do not require PowerShell 7.
+
+Run these commands in PowerShell 7 from the repository root. For offline builds,
 [restore the plugin archives](PLUGIN_REPOSITORY_PLAN.md#source-backups-and-offline-builds) first.
 
 ```powershell
@@ -15,6 +20,11 @@ npm ci --ignore-scripts
 npm run check
 npm run dev
 ```
+
+On Windows, npm starts PowerShell scripts through [run-pwsh.cmd](../../scripts/run-pwsh.cmd).
+If a long `PATH` prevents command lookup, it checks the standard PowerShell 7
+installation and the Microsoft Store app alias. To check the selected host, run
+`.\scripts\run-pwsh.cmd -Command "(Get-Host).Version"` in the repository root.
 
 ### Build the plugins
 
@@ -28,6 +38,15 @@ plugins and three offline marketplace packages go to `target/plugin-stage/Debug`
 - `npm run build:plugins -- -Configuration Release` imports the separate Release ZIP.
 - `npm run build:plugins -- -Test` also tests and compares the pinned Debug source
   build with the archive. It needs the pinned plugin and SDK commits.
+
+The pinned 1.0.0 producer hardcodes the old shell name for SDK packaging
+and a Git timeout test. For that revision only, the
+[source build](../../scripts/lib/plugin-inputs.mjs) puts a temporary copy
+of PowerShell 7 under the requested name on the producer's private `PATH`.
+If the path is too long for its batch tests, the producer gets just the
+Windows, Node, Git, .NET, Rust and PowerShell tool directories. The build
+removes the copy on exit. Both pinned checkouts and the caller's environment
+stay unchanged. Archive imports skip this step.
 
 #### Verify plugin archives offline
 

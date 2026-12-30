@@ -8,7 +8,8 @@ param(
     [Parameter(Mandatory)][int] $Controller
 )
 $ErrorActionPreference = 'Stop'
-$env:Path = "$env:SystemRoot\System32;$env:SystemRoot;$PSHOME;$env:SystemRoot\System32\Wbem;$env:SystemRoot\System32\WindowsPowerShell\v1.0"
+$env:Path = "$env:SystemRoot\System32;$env:SystemRoot;$PSHOME;$env:SystemRoot\System32\Wbem"
+# Windows ships the Storage cmdlets in its system module directory.
 $env:PSModulePath = "$PSHOME\Modules;$env:SystemRoot\System32\WindowsPowerShell\v1.0\Modules"
 if ($Run -cnotmatch '\A[A-Z]:\\[a-zA-Z0-9_ .\\-]*run-[a-f0-9]{32}\z' -or
     [IO.Path]::GetFullPath($Run) -cne $Run -or $Run.Length -gt 150 -or

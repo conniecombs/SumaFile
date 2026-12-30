@@ -35,6 +35,7 @@ use std::time::{Duration, Instant, SystemTime};
 use sumafile_transfer::compare::{self, Answer, Check, Decision, Kind, Listed, Table};
 use sumafile_transfer::journal::KeptFile;
 use sumafile_transfer::saved_scan::State;
+use sumafile_transfer::task::IoPhase;
 use sumafile_transfer::tuning::{lane_index, LaneReport};
 use traversal::{ChildScan, Known};
 
@@ -1281,7 +1282,9 @@ pub(crate) fn copy_selection(
                         let list = |folder: &Path| {
                             let mut again =
                                 Again::new(tries, &sides.destination, shared, cancel, limiter);
-                            let listing = destination_table(folder, &src_dir, &mut again);
+                            let listing = shared.measure_io(IoPhase::DestinationScan, || {
+                                destination_table(folder, &src_dir, &mut again)
+                            });
                             if let Some(listing) = &listing {
                                 sides
                                     .destination
@@ -1522,7 +1525,8 @@ pub(crate) fn copy_selection(
                                 if let Some(error) = scan_seams::breaks(Side::Source, &src_dir, 0) {
                                     return Err(Failure::io("Read directory", &src_dir, error));
                                 }
-                                let entries = fs::read_dir(&src_dir)
+                                let entries = shared
+                                    .measure_io(IoPhase::SourceOpen, || fs::read_dir(&src_dir))
                                     .map_err(|e| Failure::io("Read directory", &src_dir, e))?;
                                 #[cfg(test)]
                                 let mut read = 0usize;

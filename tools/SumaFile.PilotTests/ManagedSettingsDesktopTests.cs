@@ -104,7 +104,7 @@ public sealed partial class LocalCopyPilotTests
         start.Environment["SUMAFILE_PILOT_UPDATE_ROOT"] = setup.Root;
         using var window = Process.Start(start)!;
         setup.Job.Assign(window);
-        var command = new ProcessStartInfo(Path.Combine(Environment.SystemDirectory, @"WindowsPowerShell\v1.0\powershell.exe"))
+        var command = new ProcessStartInfo(PowerShellTestHost.Executable)
         {
             WorkingDirectory = setup.Build.Root, UseShellExecute = false, CreateNoWindow = true,
             RedirectStandardError = true,

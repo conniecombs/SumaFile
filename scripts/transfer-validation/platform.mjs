@@ -232,7 +232,7 @@ export async function ui(c) {
           : ['-PluginsDir', 'target\\fixture-plugins\\com.sumafile.hello'];
       const start = Date.now();
       c.command(
-        'powershell.exe',
+        'pwsh',
         [
           '-NoProfile',
           '-ExecutionPolicy',

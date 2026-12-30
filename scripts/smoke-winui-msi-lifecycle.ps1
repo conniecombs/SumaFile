@@ -1,4 +1,4 @@
-#requires -Version 5.1
+#requires -Version 7
 # Use the release payload, with separate test-only product, component and
 # upgrade identities. The default also launches the installed application.
 # InstallerOnly exercises Windows Installer without starting any app processes.

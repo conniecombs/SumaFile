@@ -77,7 +77,7 @@ Keep original files elsewhere. Never use a personal photo library.
 
 ## Running locally
 
-Use a Windows test machine with the [development prerequisites](../../README.md#development), an NTFS temporary directory, PowerShell 7 and Windows PowerShell. Run commands at the repository root. Plan mode and the maintenance tests also run on Linux with Node and the repository's npm dependencies.
+Use a Windows test machine with the [development prerequisites](../../README.md#development), an NTFS temporary directory, and PowerShell 7. Run commands at the repository root. Plan mode and the maintenance tests also run on Linux with Node and the repository's npm dependencies.
 
 ```powershell
 npm ci --ignore-scripts
@@ -97,7 +97,7 @@ For IPC and WinUI integration, prepare the real host dependencies as CI does. Th
 
 ```powershell
 cargo build -p simplefile-service --locked --release
-powershell -NoProfile -ExecutionPolicy Bypass -File scripts/build-fixture-plugin.ps1
+pwsh -NoProfile -ExecutionPolicy Bypass -File scripts/build-fixture-plugin.ps1
 npm run build:plugins
 npm run validate:transfers -- --modules ipc,ui
 ```

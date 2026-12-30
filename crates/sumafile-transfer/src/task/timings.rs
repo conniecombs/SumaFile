@@ -6,7 +6,7 @@ use super::Task;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum IoPhase {
     Read,
     Write,
@@ -15,7 +15,45 @@ pub enum IoPhase {
     Publish,
     Cleanup,
     ServerCopy,
+    // Diagnostic only. A refused request is not a successful server copy,
+    // and a verification pass is not a single read for the route governor.
+    ServerKey,
+    ServerUnconfirmed,
+    Verify,
+    CloudRename,
+    Reconcile,
+    DestinationScan,
+    SourceOpen,
+    RouteProbe,
 }
+
+const PHASES: [IoPhase; IoPhase::RouteProbe as usize + 1] = [
+    IoPhase::Read,
+    IoPhase::Write,
+    IoPhase::Create,
+    IoPhase::Flush,
+    IoPhase::Publish,
+    IoPhase::Cleanup,
+    IoPhase::ServerCopy,
+    IoPhase::ServerKey,
+    IoPhase::ServerUnconfirmed,
+    IoPhase::Verify,
+    IoPhase::CloudRename,
+    IoPhase::Reconcile,
+    IoPhase::DestinationScan,
+    IoPhase::SourceOpen,
+    IoPhase::RouteProbe,
+];
+
+/// A bounded summary of unusually long calls, retained across tuning windows.
+/// The times can overlap. They are not additive, nor do they prove a timeout.
+#[derive(Default)]
+struct SlowCalls {
+    count: AtomicU64,
+    longest_ms: AtomicU64,
+}
+
+pub const SLOW_CALL: Duration = Duration::from_secs(2);
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct IoSample {
@@ -69,17 +107,21 @@ impl Histogram {
 }
 
 #[derive(Default)]
-pub(super) struct Timings([Histogram; IoPhase::ServerCopy as usize + 1]);
+pub(super) struct Timings {
+    windows: [Histogram; IoPhase::ServerCopy as usize + 1],
+    slow: [SlowCalls; PHASES.len()],
+}
 
 #[must_use = "hold the timer through the I/O being measured"]
 pub struct IoTimer<'a> {
-    histogram: &'a Histogram,
+    task: &'a Task,
+    phase: IoPhase,
     started: Instant,
 }
 
 impl Drop for IoTimer<'_> {
     fn drop(&mut self) {
-        self.histogram.record(self.started.elapsed());
+        self.task.record_io(self.phase, self.started.elapsed());
     }
 }
 
@@ -87,7 +129,8 @@ impl Task {
     /// Times an operation until drop, including early returns after an I/O error.
     pub fn time_io(&self, phase: IoPhase) -> IoTimer<'_> {
         IoTimer {
-            histogram: &self.io.0[phase as usize],
+            task: self,
+            phase,
             started: Instant::now(),
         }
     }
@@ -99,13 +142,31 @@ impl Task {
 
     /// For paths which already track their own start times.
     pub fn record_io(&self, phase: IoPhase, duration: Duration) {
-        self.io.0[phase as usize].record(duration);
+        if let Some(window) = self.io.windows.get(phase as usize) {
+            window.record(duration);
+        }
+        if duration >= SLOW_CALL {
+            let calls = &self.io.slow[phase as usize];
+            let millis = u64::try_from(duration.as_millis()).unwrap_or(u64::MAX);
+            calls.longest_ms.fetch_max(millis, Ordering::Relaxed);
+            calls.count.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+
+    /// Read after the workers join. Each row gives the phase, the number
+    /// of calls lasting at least SLOW_CALL and the longest in milliseconds.
+    pub fn slow_io(&self) -> impl Iterator<Item = (IoPhase, u64, u64)> + '_ {
+        PHASES.iter().filter_map(|&phase| {
+            let calls = &self.io.slow[phase as usize];
+            let count = calls.count.load(Ordering::Relaxed);
+            (count > 0).then(|| (phase, count, calls.longest_ms.load(Ordering::Relaxed)))
+        })
     }
 
     /// Called by the task's coordinator. A concurrent observation belongs to
     /// this or the following window and is never counted twice.
     pub fn take_io_sample(&self) -> IoSample {
-        let take = |phase: IoPhase| self.io.0[phase as usize].take();
+        let take = |phase: IoPhase| self.io.windows[phase as usize].take();
         let (reads, read_ms) = take(IoPhase::Read);
         let (writes, write_ms) = take(IoPhase::Write);
         let (offloads, _) = take(IoPhase::ServerCopy);
@@ -134,6 +195,34 @@ impl Task {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn slow_calls_survive_sampling_without_changing_route_feedback() {
+        let task = Task::default();
+        for (index, &phase) in PHASES.iter().enumerate() {
+            assert_eq!(phase as usize, index);
+            task.record_io(phase, SLOW_CALL - Duration::from_millis(1));
+        }
+        assert_eq!(task.slow_io().count(), 0);
+        task.take_io_sample();
+        task.record_io(IoPhase::ServerUnconfirmed, SLOW_CALL);
+        task.record_io(IoPhase::Verify, Duration::from_secs(3));
+        assert_eq!(task.take_io_sample(), IoSample::default());
+        task.record_io(IoPhase::Publish, Duration::from_millis(4801));
+        assert_eq!(task.take_io_sample().operations, 1);
+        task.record_io(IoPhase::Publish, SLOW_CALL);
+        task.record_io(IoPhase::Reconcile, Duration::MAX);
+        assert_eq!(task.take_io_sample().operations, 1);
+        assert_eq!(
+            task.slow_io().collect::<Vec<_>>(),
+            [
+                (IoPhase::Publish, 2, 4801),
+                (IoPhase::ServerUnconfirmed, 1, 2000),
+                (IoPhase::Verify, 1, 3000),
+                (IoPhase::Reconcile, 1, u64::MAX),
+            ]
+        );
+    }
 
     #[test]
     fn one_window_keeps_the_slowest_metadata_phase_separate_from_bulk_io() {

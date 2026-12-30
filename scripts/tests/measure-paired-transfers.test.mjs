@@ -20,12 +20,8 @@ const fn = (text, start) => {
   return text.slice(at, text.indexOf('\n}\n', at));
 };
 
-test('the script runs on the PowerShell every Windows has', () => {
-  const text = script();
-  assert.match(text, /^#Requires -Version 5\.1$/mu);
-  // The C# it compiles with Add-Type is not PowerShell: it is left out of this check.
-  const powershell = text.replace(/Add-Type -TypeDefinition @'[\s\S]*?\n'@/gu, '');
-  assert.doesNotMatch(powershell, /\?\?|\s\?\s[^\n]*\s:\s|&&|\|\|/u, 'no PowerShell 7 syntax');
+test('the standalone benchmark requires PowerShell 7', () => {
+  assert.match(script(), /^#Requires -Version 7$/mu);
 });
 
 test('SumaFile keeps its settings in a database of the run\'s own on this PC', () => {

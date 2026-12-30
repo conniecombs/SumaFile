@@ -1195,7 +1195,7 @@ real plugin host. To try it yourself, run these commands in a separate
 
 ```powershell
 node scripts/build.mjs --sdk-only
-powershell -NoProfile -ExecutionPolicy Bypass -File templates\sumafile-plugin\stage.ps1
+pwsh -NoProfile -ExecutionPolicy Bypass -File templates\sumafile-plugin\stage.ps1
 $env:SUMAFILE_PLUGIN_ROOTS = (Resolve-Path target\template-plugins).Path
 ```
 

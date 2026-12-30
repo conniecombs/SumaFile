@@ -1,6 +1,6 @@
 # Historical installer upgrades in Windows Sandbox
 
-Use this [PowerShell 7.2+ runner](../../scripts/test-historical-upgrade.ps1)
+Use this [64-bit PowerShell 7.2+ runner](../../scripts/test-historical-upgrade.ps1)
 on a local Windows x64 machine. Preparation and verification only read the
 packages. Each installer runs inside a new, offline Windows Sandbox. Keep
 the host installation and the normal user profile out of the test.
@@ -89,6 +89,12 @@ $check = @{ CheckRun = $run.CheckRun; PlanSha256 = $run.PlanSha256 }
 & $runner @check -VerifyInputsOnly
 Get-ChildItem -LiteralPath $run.CheckRun -Filter '*.wsb'
 ```
+
+Preparation copies the current PowerShell 7 runtime and the required built-in
+modules to `inputs\pwsh`. Reserve about 250 MiB of extra space per installer
+pair. The guest starts that copy directly from the existing read-only mapping.
+It needs no PowerShell installation or download. The plan binds the runtime
+file names and contents to a SHA-256 digest. Regenerate any older plans.
 
 `Prepared` means the inputs are ready. Preflight requires empty output
 folders for every case in the pair. Both preflight and result verification

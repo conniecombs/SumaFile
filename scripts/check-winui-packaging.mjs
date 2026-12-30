@@ -29,6 +29,7 @@ function requireSnippet(source, file, snippet) {
 const requiredFiles = [
   'packaging/winui/sumafile-winui.nsi',
   'packaging/winui/Product.wxs',
+  'scripts/run-pwsh.cmd',
   'scripts/build-winui-release.cmd',
   'scripts/build-winui-release.ps1',
   'scripts/check-winui.mjs',
@@ -68,6 +69,7 @@ const requiredFiles = [
   'scripts/review-plugin-set.mjs',
   'scripts/lib/plugin-archives.mjs',
   'scripts/lib/plugin-inputs.mjs',
+  'scripts/lib/copy-powershell-runtime.ps1',
   'scripts/lib/plugin-set.mjs',
   'scripts/lib/plugin-staging.ps1',
   'scripts/test-plugin-staging.ps1',

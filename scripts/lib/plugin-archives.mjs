@@ -47,7 +47,7 @@ export function localDirectory(path) {
   if (process.platform === 'win32') {
     assert(/^[a-z]:\\/i.test(full) && !/[:*?"<>|]|[. ](?:\\|$)/.test(full.slice(2)),
       'Expected a local drive path');
-    execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command',
+    execFileSync('pwsh', ['-NoProfile', '-NonInteractive', '-Command',
       '$ErrorActionPreference = "Stop"; if ([IO.DriveInfo]::new($env:SF_PLUGIN_DRIVE).DriveType -notin "Fixed","Removable","Ram") { exit 1 }'], {
       env: { ...buildEnvironment(), SF_PLUGIN_DRIVE: parse(full).root },
     });
@@ -216,7 +216,7 @@ export function readBuild(output, dir, configuration, archiveSha256) {
 
 export function expandArchive(work, configuration, archive) {
   const output = join(work, 'extracted');
-  execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass',
+  execFileSync('pwsh', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass',
     '-File', join(root, 'scripts', 'expand-plugin-archive.ps1'), '-Archive', archive.file,
     '-Destination', output, '-Sha256', archive.sha256], {
     stdio: 'inherit',

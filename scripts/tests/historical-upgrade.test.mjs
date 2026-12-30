@@ -11,11 +11,11 @@ import { tables } from './msi-feature-fixture.mjs';
 
 const windows = { skip: process.platform !== 'win32' && 'Windows Sandbox contracts' };
 
-function check(t, shell, body, setup) {
+function check(t, body, setup) {
   const work = mkdtempSync(join(tmpdir(), 'historical & local-'));
   t.after(() => rmSync(work, { recursive: true, force: true }));
   setup?.(work);
-  const run = spawnSync(shell, ['-NoProfile', '-NonInteractive', '-Command', String.raw`
+  const run = spawnSync('pwsh', ['-NoProfile', '-NonInteractive', '-Command', String.raw`
     $ErrorActionPreference = 'Stop'
     Set-StrictMode -Version 3
     $work = $env:SF_HISTORY_TEST
@@ -36,8 +36,8 @@ function check(t, shell, body, setup) {
   assert.equal(run.status, 0, run.stdout + run.stderr);
 }
 
-test('Windows PowerShell refuses the guest entry point and both helpers on the host', windows, t => {
-  check(t, 'powershell.exe', String.raw`
+test('PowerShell 7 refuses the guest entry point and both helpers on the host', windows, t => {
+  check(t, String.raw`
     Refuses { & ./scripts/lib/historical-guest.ps1 -Case Custom -PlanSha256 ('0' * 64) } 'offline Windows Sandbox'
     . ./scripts/lib/historical-msi.ps1
     . ./scripts/lib/historical-setup.ps1
@@ -54,11 +54,11 @@ test('Windows PowerShell refuses the guest entry point and both helpers on the h
 });
 
 test('portable rehearsal refuses a wrong digest and duplicate library before launching workers', windows, t => {
-  const version = spawnSync('pwsh.exe', ['-NoProfile', '-NonInteractive', '-Command',
+  const version = spawnSync('pwsh', ['-NoProfile', '-NonInteractive', '-Command',
     '[int]($PSVersionTable.PSVersion -ge [version]"7.6")'], { encoding: 'utf8', windowsHide: true });
   assert.equal(version.status, 0);
   if (version.stdout.trim() === '0') return t.skip('Portable readers require .NET 10 or later');
-  check(t, 'pwsh.exe', String.raw`
+  check(t, String.raw`
     $path = "$work\sample.zip"
     $zip = [IO.Compression.ZipFile]::Open($path, 'Create')
     try {
@@ -79,8 +79,25 @@ test('portable rehearsal refuses a wrong digest and duplicate library before lau
   `);
 });
 
+test('the offline guest runtime starts with its own modules and no host profile', windows, t => {
+  check(t, String.raw`
+    . ./scripts/lib/historical-host.ps1
+    $runtime = "$work\pwsh"
+    & ./scripts/lib/copy-powershell-runtime.ps1 -Destination $runtime
+    $null = Get-HistoricalPowerShellDigest $runtime
+    $env:PSModulePath = "$runtime\Modules"
+    & "$runtime\pwsh.exe" -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command {
+      $ErrorActionPreference = 'Stop'
+      if ($PSVersionTable.PSVersion.Major -lt 7) { throw 'Wrong PowerShell version.' }
+      $env:PSModulePath = "$PSHOME\Modules"
+      Get-Command Get-CimInstance,Get-FileHash,Start-Transcript,Get-AuthenticodeSignature,Start-Process | Out-Null
+    }
+    if ($LASTEXITCODE) { throw "Sandbox PowerShell exited with $LASTEXITCODE." }
+  `);
+});
+
 test('each Setup and MSI case has isolated output, offline XML and a pinned logon command', windows, t => {
-  check(t, 'pwsh.exe', String.raw`
+  check(t, String.raw`
     . ./scripts/lib/historical-host.ps1
     Refuses { Assert-HistoricalDirectory '\\invalid\share' } 'absolute local'
     Refuses { Assert-HistoricalDirectory "$work\..\other" } 'absolute local'
@@ -103,6 +120,7 @@ test('each Setup and MSI case has isolated output, offline XML and a pinned logo
           $map[0].HostFolder -cne "$work\inputs" -or $map[1].HostFolder -cne "$work\results\$case" -or
           $map[0].SandboxFolder -cne 'C:\SumaIn' -or $map[1].SandboxFolder -cne 'C:\SumaOut') { throw 'Unsafe mapping.' }
       $command = $config.LogonCommand.Command
+      if (!$command.StartsWith('C:\SumaIn\pwsh\pwsh.exe -NoProfile -NonInteractive ')) { throw 'Missing offline pwsh.' }
       if (!$command.Contains("-Case $case -PlanSha256 $pin") -or !$command.Contains((Get-HistoricalDigest $entry))) {
         throw 'Unpinned guest command.'
       }
@@ -113,6 +131,14 @@ test('each Setup and MSI case has isolated output, offline XML and a pinned logo
 
 // Exercise the real pair validator with inert guest logs and a complete manifest.
 const guestEvidence = String.raw`
+  # Only the separate runtime test needs a full PowerShell distribution.
+  function Add-RuntimeFixture {
+    Set-Content -LiteralPath "$work\lib\copy-powershell-runtime.ps1" -Value @'
+param($Destination)
+$null = New-Item -ItemType Directory -Path $Destination
+Set-Content -LiteralPath "$Destination\pwsh.exe" -Value 'fixture'
+'@
+  }
   . ./scripts/lib/msi-feature-state.ps1
   . ./scripts/lib/plugin-staging.ps1
   function Add-TableFixture {
@@ -169,7 +195,7 @@ function Read-MsiFeatureTables($path) {
 `;
 
 function checkWithTables(t, body) {
-  check(t, 'pwsh.exe', guestEvidence + body, dir => {
+  check(t, guestEvidence + body, dir => {
     for (const version of ['0.8.0', '0.8.5', '0.8.6'])
       writeFileSync(join(dir, version + '.json'), JSON.stringify(tables(version)));
   });
@@ -183,6 +209,7 @@ test('the matrix requires four consistent pinned pairs and separates preparation
       Copy-Item -LiteralPath "./scripts/lib/$name" -Destination "$work\lib"
     }
     Add-TableFixture
+    Add-RuntimeFixture
     # Synthetic packages store their version as plain text.
     Add-Content -LiteralPath "$work\lib\historical-common.ps1" -Value @'
 
@@ -283,6 +310,7 @@ test('preparation and result checks reject mismatched, incomplete, stale and mod
       Copy-Item -LiteralPath "./scripts/lib/$name" -Destination "$work\lib"
     }
     Add-TableFixture
+    Add-RuntimeFixture
     Set-Content -LiteralPath "$work\lib\wix-msi.ps1" -Value @'
 function Get-MsiPropertyValue($path, $name) {
     $old = $path.EndsWith('old.msi')
@@ -319,6 +347,10 @@ function Get-MsiPropertyValue($path, $name) {
     $verify = { & $entry -CheckRun $root -PlanSha256 $pin }
     $preflight = { & $entry -CheckRun $root -PlanSha256 $pin -VerifyInputsOnly }
     if ((& $preflight).Status -cne 'Prepared') { throw 'Missing preparation status.' }
+    $runtime = "$root\inputs\pwsh\pwsh.exe"
+    Set-Content -LiteralPath $runtime -Value 'changed'
+    Refuses $preflight 'Changed guest PowerShell runtime'
+    Set-Content -LiteralPath $runtime -Value 'fixture'
     # A single pair must enforce the same host and checkout as the full matrix.
     . "$work\lib\historical-host.ps1"
     $foreign = & $entry @params

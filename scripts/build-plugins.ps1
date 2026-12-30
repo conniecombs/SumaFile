@@ -1,4 +1,4 @@
-#requires -Version 5.1
+#requires -Version 7
 # Use the reviewed Windows archive by default. -Source selects local Debug development.
 # -Test also builds and tests the pinned source before staging the reviewed Debug archive.
 [CmdletBinding()]

@@ -95,8 +95,9 @@ test('every CI job that makes video thumbnails installs Media Foundation first',
 test('the Media Foundation step installs the Windows Server feature and proves the library is there', () => {
   const action = readFileSync(path.join(root, '.github/actions/setup-media-foundation/action.yml'), 'utf8');
   assert.match(action, /using: composite/u);
-  assert.match(action, /shell: powershell/u, 'Install-WindowsFeature belongs to Windows PowerShell');
-  assert.match(action, /Install-WindowsFeature -Name Server-Media-Foundation/u);
+  assert.match(action, /shell: pwsh/u);
+  assert.match(action, /dism\.exe" \/Online \/Enable-Feature \/FeatureName:Server-Media-Foundation \/All \/NoRestart/u);
+  assert.match(action, /if \(\$LASTEXITCODE -ne 0\) \{ throw/u);
   assert.match(action, /System32\\mfplat\.dll/u, 'a feature that needs a restart must fail here, not in the tests');
-  assert.match(action, /ProductType -eq 1/u, 'a desktop Windows has Media Foundation and no Install-WindowsFeature');
+  assert.match(action, /ProductType -eq 1/u, 'desktop Windows skips the server feature');
 });

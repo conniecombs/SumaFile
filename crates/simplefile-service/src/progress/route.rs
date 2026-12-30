@@ -528,7 +528,9 @@ impl Governor {
         self.check_gain(before, window);
         if now.saturating_duration_since(self.refresh_at) >= Duration::from_secs(5) {
             self.refresh_at = now;
-            let current = transfer_route::resolve(&self.topology.paths);
+            let current = task.measure_io(sumafile_transfer::task::IoPhase::RouteProbe, || {
+                transfer_route::resolve(&self.topology.paths)
+            });
             self.topology.check_devices(&current)?;
             let mut refreshed = current.into_iter();
             let destination = refreshed.next().expect("one endpoint per path");

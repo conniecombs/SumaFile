@@ -1,4 +1,4 @@
-#requires -Version 5.1
+#requires -Version 7
 # Runs the App's real CopyBundledPlugins MSBuild target against temp folders. It must replace each staged plugin
 # folder whole (a file a rebuild dropped does not linger) and leave everything else in the output alone: a
 # user-installed plugin beside the bundled ones and the app-owned plugins-data folder.

@@ -458,10 +458,22 @@ pub(crate) fn recover_with(
             // Cleaned up, so that what is continued starts on tidy folders.
             kept.retain(|file| is_of(&list, file) && offered.insert(file.staged.clone()));
             let stays = !kept.is_empty() && list.kind_known;
-            // A crashed move may include an ambiguous deletion. Never
-            // replay a parent selection containing it. Independent locked
-            // checkpoints are still eligible for explicit continuation.
-            if list.kind == TaskKind::Move && report.review_required > before {
+            // A local receipt cannot establish what a mount has published
+            // or what volume is behind the path after a restart. Report the
+            // evidence once. Never replay the selection over an uncertain
+            // copy or move. Independent checkpoints remain eligible.
+            let pending_cloud = if list.kind == TaskKind::Copy && !list.told.ended {
+                crate::open_list::cloud::pending(&path)
+            } else {
+                None
+            };
+            if let Some(directory) = &pending_cloud {
+                report.kept.push(directory.clone());
+                report.review_required += 1;
+            }
+            if pending_cloud.is_some()
+                || (list.kind == TaskKind::Move && report.review_required > before)
+            {
                 if stays {
                     report.resumable.push(Resumable {
                         kind: list.kind,

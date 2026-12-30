@@ -1,3 +1,4 @@
+#requires -Version 7
 $ErrorActionPreference = "Stop"
 
 $root = Resolve-Path (Join-Path $PSScriptRoot "..")

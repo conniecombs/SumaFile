@@ -1,4 +1,4 @@
-#requires -Version 5.1
+#requires -Version 7
 [CmdletBinding()]
 param(
     [int[]]$Counts = @(10000, 100000),
@@ -162,10 +162,9 @@ function Copy-UiSmokePassedScreenshots {
     }
 }
 
-# Every process: id, parent id, name, executable, command line and creation time (local). System.Management through
-# .NET directly: CimCmdlets, like Get-FileHash, can be missing when Windows PowerShell inherits a pwsh PSModulePath.
+# Read the process tree and local creation times without a dependency on CimCmdlets.
 function Get-UiSmokeProcessTable {
-    [void][System.Reflection.Assembly]::Load('System.Management, Version=4.0.0.0, Culture=neutral, PublicKeyToken=b03f5f7f11d50a3a')
+    Add-Type -AssemblyName System.Management
     $searcher = New-Object System.Management.ManagementObjectSearcher 'SELECT ProcessId, ParentProcessId, Name, ExecutablePath, CommandLine, CreationDate FROM Win32_Process'
     try {
         foreach ($row in $searcher.Get()) {
@@ -412,8 +411,7 @@ New-SmokePhotoFixture -Folder (Join-Path $testRoot 'photos')
 if ($LASTEXITCODE -ne 0) { throw 'The test videos could not be written.' }
 $archivesRoot = $null
 if ($PluginsDir -or $NoPlugins) {
-    # sample.7z for the 7-Zip checks, made with the bundled 7za from <archives>\fixture. The names are built from
-    # code points so the script stays ASCII for Windows PowerShell 5.1.
+    # Make sample.7z for the 7-Zip checks with the bundled 7za from <archives>\fixture.
     $archivesRoot = Join-Path $testRoot 'archives'
     $archiveFixture = Join-Path $archivesRoot 'fixture'
     $unicodeFolder = 'caf' + [char]0x00E9 + ' ' + [char]0x8CC7 + [char]0x6599
@@ -553,7 +551,6 @@ if ($PluginsDir) {
     # Same shape PluginApprovalStore writes (string enums, PascalCase, the plugin's full folder path), at a disposable path, so no consent dialog appears.
     $approvals = [ordered]@{}
     foreach ($folder in $pluginFolders) {
-        # .NET directly: Get-FileHash is missing when Windows PowerShell inherits a pwsh PSModulePath.
         $sha = [System.Security.Cryptography.SHA256]::Create()
         try { $digest = $sha.ComputeHash([System.IO.File]::ReadAllBytes((Join-Path $folder.FullName 'plugin.json'))) } finally { $sha.Dispose() }
         $hash = ([System.BitConverter]::ToString($digest) -replace '-', '').ToLowerInvariant()

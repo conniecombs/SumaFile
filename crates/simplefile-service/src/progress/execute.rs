@@ -2226,6 +2226,7 @@ impl CopyAttempt<'_> {
         let Self {
             dst, ctx, file_len, ..
         } = *self;
+        let _verify_time = ctx.progress.task.time_io(IoPhase::Verify);
         #[cfg(test)]
         test_faults::about_to_verify(dst);
         #[cfg(test)]
@@ -3020,7 +3021,7 @@ fn copy_file_on_its_server(
         );
     };
     count(Op::Query, src);
-    let key = match server.key(src_file) {
+    let key = match task.measure_io(IoPhase::ServerKey, || server.key(src_file)) {
         Ok(key) => key,
         Err(error) => {
             refused(&error);
@@ -3047,7 +3048,11 @@ fn copy_file_on_its_server(
         count(Op::Write, dst);
         crash_point(Op::Write, dst);
         let sent = Instant::now();
-        match server.copy(dst_file, &key, &ranges) {
+        let reply = server.copy(dst_file, &key, &ranges);
+        if !matches!(reply, Ok(written) if written == asked) {
+            task.record_io(IoPhase::ServerUnconfirmed, sent.elapsed());
+        }
+        match reply {
             Ok(written) if written == asked => {
                 task.record_io(IoPhase::ServerCopy, sent.elapsed());
                 ctx.progress.wrote(asked);
@@ -4587,7 +4592,7 @@ fn copy_file_once(
         first_source,
         resumable,
     };
-    let mut stage = copy.begin_stage(ctx, staged_path, use_inplace, deny_writers)?;
+    let mut stage = copy.begin_stage(ctx, staged_path, promotion.as_ref(), deny_writers)?;
     match copy.write_with_retries(
         ctx,
         &mut stage,
@@ -4890,7 +4895,7 @@ impl FileCopy<'_> {
         &self,
         ctx: &CopyContext,
         mut staged_path: PathBuf,
-        use_inplace: bool,
+        promotion: Option<&Promotion>,
         deny_writers: bool,
     ) -> Result<CopyStage, Failure> {
         let Self {
@@ -4908,7 +4913,7 @@ impl FileCopy<'_> {
         // record. One written straight to its final name keeps a record of its
         // own, which carries the mark that says the file was completed.
         let opening = ctx.progress.task.time_io(IoPhase::Create);
-        let lease = Some(if use_inplace {
+        let lease = Some(if promotion.is_none() {
             // A file with a record of its own: its folder goes into the pass's
             // list here, as `FolderRecords::begin` does for the others.
             if let Some(folder) = staged_path.parent() {
@@ -4961,6 +4966,12 @@ impl FileCopy<'_> {
                 )?,
             }
             .in_list(ctx.records.list())
+        } else if promotion.is_some_and(|plan| plan.fresh_cloud_copy) {
+            let owner = ctx
+                .records
+                .begin_cloud_copy(&src.to_string_lossy(), dst, &ctx.policy)?;
+            staged_path = owner.staged().to_path_buf();
+            owner
         } else {
             let begin = || {
                 #[cfg(all(windows, feature = "durable-transfers"))]
@@ -5292,14 +5303,7 @@ impl FileCopy<'_> {
                 if error.is_uncertain_destination()
                     && fresh_copy
                     && !fresh_cloud_copy
-                    && super::cloud::settled(
-                        src,
-                        staged_path,
-                        dst,
-                        version,
-                        ctx.progress.cancel,
-                    )
-                    && super::drives::check_media(ctx.progress.task, src, dst).is_ok() =>
+                    && super::cloud::confirm_new_copy(src, staged_path, dst, version, ctx) =>
             {
                 Ok(PromotionReceipt::Reconciled)
             }

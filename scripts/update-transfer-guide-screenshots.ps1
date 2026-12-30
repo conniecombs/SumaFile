@@ -1,4 +1,4 @@
-#requires -Version 5.1
+#requires -Version 7
 <#
 .SYNOPSIS
 Brings the pictures of docs\TRANSFER_GUIDE.md from a UI smoke run into the guide's folder.
@@ -53,10 +53,7 @@ if ($Smoke) {
     # throw, a strict-mode error) comes back here as an exit code and nothing more.
     if (-not $SmokeScript) { $SmokeScript = Join-Path $PSScriptRoot 'smoke-winui-ui.ps1' }
     if (-not (Test-Path -LiteralPath $SmokeScript -PathType Leaf)) { throw "The UI smoke is not at $SmokeScript." }
-    # The PowerShell this script runs in, found by its name: the process itself can be a host that runs it.
-    $shellName = if ($PSVersionTable.PSEdition -eq 'Core') { 'pwsh' } else { 'powershell' }
-    $found = Get-Command -Name $shellName -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
-    $shell = if ($found) { $found.Source } else { Join-Path $PSHOME $shellName }
+    $shell = Join-Path $PSHOME ($IsWindows ? 'pwsh.exe' : 'pwsh')
     $smokeArguments = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $SmokeScript, '-Counts', '10000', '-NoPlugins')
     if ($SkipBuild) { $smokeArguments += '-SkipBuild' }
     Write-Host "Taking the pictures: the UI smoke with -Counts 10000 -NoPlugins$(if ($SkipBuild) { ' -SkipBuild' }). This takes several minutes."

@@ -1,4 +1,4 @@
-# Shared by Windows PowerShell background tests and the PowerShell 7 pilot.
+# Shared by the background tests and the pilot.
 function Get-QualificationSource {
     $raw = & node "$PSScriptRoot\qualification-source.mjs"
     if ($LASTEXITCODE) { throw 'Unable to identify local test sources.' }

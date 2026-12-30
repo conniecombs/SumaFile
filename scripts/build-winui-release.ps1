@@ -1,4 +1,4 @@
-#requires -Version 5.1
+#requires -Version 7
 [CmdletBinding()]
 param(
     [switch]$SkipChecks,
@@ -330,7 +330,7 @@ if (-not $SkipChecks) {
     # check:winui runs the C# tests, whose fixtures the test project copies after its build: the Hello plugin
     # (build-fixture-plugin.ps1), the SFTP test server and staged plugins with their bundled.json
     # (the Debug plugin archive). CI prepares these same inputs before check:winui.
-    Invoke-Native powershell @("-NoProfile", "-ExecutionPolicy", "Bypass", "-File", "scripts\build-fixture-plugin.ps1")
+    Invoke-Native "$PSHOME\pwsh.exe" @("-NoProfile", "-ExecutionPolicy", "Bypass", "-File", "scripts\build-fixture-plugin.ps1")
     Invoke-Native node (@("scripts/prepare-plugins.mjs", "--configuration", "Debug") + $pluginArgs)
     # Test the exact executable that goes into the payload. In particular,
     # ignore a newer timestamp on a stale Debug service or a local override.
@@ -578,10 +578,10 @@ if ($RequireUpdaterSignature) {
 }
 
 if (-not $SkipSmoke) {
-    Invoke-Native powershell @("-NoProfile", "-ExecutionPolicy", "Bypass", "-File", "scripts\smoke-winui-startup.ps1")
-    Invoke-Native powershell @("-NoProfile", "-ExecutionPolicy", "Bypass", "-File", "scripts\smoke-winui-file-ops.ps1")
+    Invoke-Native "$PSHOME\pwsh.exe" @("-NoProfile", "-ExecutionPolicy", "Bypass", "-File", "scripts\smoke-winui-startup.ps1")
+    Invoke-Native "$PSHOME\pwsh.exe" @("-NoProfile", "-ExecutionPolicy", "Bypass", "-File", "scripts\smoke-winui-file-ops.ps1")
     if ($builtMsi) {
-        Invoke-Native powershell @("-NoProfile", "-ExecutionPolicy", "Bypass", "-File", "scripts\smoke-winui-msi.ps1")
+        Invoke-Native "$PSHOME\pwsh.exe" @("-NoProfile", "-ExecutionPolicy", "Bypass", "-File", "scripts\smoke-winui-msi.ps1")
     }
 }
 

@@ -1,4 +1,4 @@
-#requires -Version 5.1
+#requires -Version 7
 # Run in a fresh unelevated process after building the desktop and tests.
 # No installer, drive enumeration, package restore or network fixture.
 [CmdletBinding()]

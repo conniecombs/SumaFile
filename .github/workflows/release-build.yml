@@ -37,6 +37,9 @@ jobs:
   windows-release-build:
     name: Windows release build
     runs-on: windows-2025
+    defaults:
+      run:
+        shell: pwsh
     timeout-minutes: 120
 
     steps:
@@ -71,7 +74,6 @@ jobs:
         uses: ./.github/actions/setup-installer-tools
 
       - name: Build WinUI release artifacts
-        shell: pwsh
         env:
           CLEAN_OUTPUT: ${{ inputs.clean }}
           RUN_SMOKE: ${{ inputs.run_smoke }}
@@ -79,7 +81,7 @@ jobs:
           $options = @()
           if ($env:CLEAN_OUTPUT -eq 'true') { $options += '-Clean' }
           if ($env:RUN_SMOKE -eq 'false') { $options += '-SkipSmoke' }
-          powershell -NoProfile -ExecutionPolicy Bypass -File scripts/build-winui-release.ps1 -SkipChecks -RequireInstaller @options
+          pwsh -NoProfile -ExecutionPolicy Bypass -File scripts/build-winui-release.ps1 -SkipChecks -RequireInstaller @options
 
       - name: Smoke WinUI NSIS install, launch, and uninstall
         if: inputs.full_installer_smoke
@@ -107,7 +109,6 @@ jobs:
 
       - name: Summarize artifacts
         if: always()
-        shell: pwsh
         run: |
           $patterns = @(
             'dist\winui\SumaFile_*_x64-winui-*',

@@ -1,4 +1,4 @@
-#Requires -Version 5.1
+#Requires -Version 7
 <#
 .SYNOPSIS
 Measures how fast SumaFile copies between two folders, beside robocopy and Windows' own copy, and writes a report.
@@ -135,8 +135,7 @@ function Invoke-Robocopy([string]$From, [string]$To, [string[]]$More) {
     if ($LASTEXITCODE -ge 8) { throw "robocopy failed with code $LASTEXITCODE copying $From" }
 }
 
-# Runs a program and returns everything it printed, as lines. Windows PowerShell turns a program's error output
-# into errors, and with "Stop" the first such line would end the script: cargo prints its progress there.
+# Capture both streams as lines. Cargo writes its progress to stderr.
 function Invoke-Captured([scriptblock]$Command) {
     $ErrorActionPreference = 'Continue'
     return & $Command 2>&1 | ForEach-Object { "$_" }

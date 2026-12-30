@@ -1,4 +1,4 @@
-#requires -Version 5.1
+#requires -Version 7
 # Hold a single read handle for hashing and extraction. Only host-supplied
 # names may become paths, and no entry is written before the full list passes.
 [CmdletBinding()]

@@ -1,15 +1,13 @@
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
-import { fileURLToPath } from 'node:url';
+import { missing, pwsh, root as repoRoot } from './powershell-fixture.mjs';
 import { parseWorkflow } from '../lib/workflow-policy.mjs';
 
 // Plan phase 5, Task 7: a passing UI smoke deletes its test-results\ui-smoke\<run> folder (the 100,000-file fixtures
 // otherwise pile up), keeps it on failure or with -KeepResults, and leaves last-passed-report.json beside it.
-const repoRoot = fileURLToPath(new URL('../..', import.meta.url));
 const script = readFileSync(path.join(repoRoot, 'scripts', 'smoke-winui-ui.ps1'), 'utf8');
 
 // The text of `function <name> { ... }`, by brace matching (the functions hold no braces inside strings).
@@ -163,7 +161,7 @@ test('CI uploads each smoke\'s passed screenshots under its own name', () => {
 test('the helper wait covers the app\'s process tree, its executables and the run folder', () => {
   const body = functionBody(script, 'Get-UiSmokeHelperProcesses') + functionBody(script, 'Get-UiSmokeProcessTable');
   assert.match(body, /Get-UiSmokeProcessTable \|/, 'the helper list reads the process table');
-  // Not Get-CimInstance: CimCmdlets can be missing when Windows PowerShell inherits a pwsh PSModulePath.
+  // Keep the process probe independent of optional modules.
   assert.doesNotMatch(script, /Get-CimInstance|Get-WmiObject/);
   for (const needle of ['Win32_Process', 'ParentProcessId', 'ExecutablePath', 'CommandLine', 'CreationDate']) {
     assert.ok(body.includes(needle), `Get-UiSmokeHelperProcesses reads ${needle}`);
@@ -196,9 +194,8 @@ test('CI uploads the passed report and the startup budget still reads its log', 
   assert.doesNotMatch(readFileSync(path.join(repoRoot, 'scripts', 'check-winui-startup-budget.mjs'), 'utf8'), /ui-smoke/);
 });
 
-const pwsh = ['pwsh', 'powershell'].find(name => spawnSync(name, ['-NoProfile', '-Command', 'exit 0']).status === 0);
 
-test('Remove-UiSmokeRunFolder deletes only a marked run folder directly under the results root', { skip: !pwsh && 'PowerShell is not installed' }, () => {
+test('Remove-UiSmokeRunFolder deletes only a marked run folder directly under the results root', { skip: missing }, () => {
   const dir = mkdtempSync(path.join(tmpdir(), 'sumafile-ui-smoke-cleanup-'));
   try {
     const results = path.join(dir, 'test-results', 'ui-smoke');
@@ -228,7 +225,7 @@ test('Remove-UiSmokeRunFolder deletes only a marked run folder directly under th
       ...[passed, unmarked, misnamed, outside].map(folder =>
         `Write-Output ("{0}={1}" -f '${path.basename(path.dirname(folder))}/${path.basename(folder)}', (Remove-UiSmokeRunFolder -RunRoot '${folder}' -ResultsRoot '${results}'))`),
     ].join('\n'));
-    const result = spawnSync(pwsh, ['-NoProfile', '-NonInteractive', '-File', harness], { encoding: 'utf8' });
+    const result = pwsh(['-NonInteractive', '-File', harness]);
     assert.equal(result.status, 0, result.stderr);
     assert.match(result.stdout, /ui-smoke\/20261110-120000-0123abcd=True/);
     assert.match(result.stdout, /ui-smoke\/20261110-120001-0123abcd=False/);
@@ -255,12 +252,12 @@ function runHarness(dir, functions, lines) {
     ...functions,
     ...lines,
   ].join('\n'));
-  return spawnSync(pwsh, ['-NoProfile', '-NonInteractive', '-File', harness], { encoding: 'utf8' });
+  return pwsh(['-NonInteractive', '-File', harness]);
 }
 
 const psQuote = text => `'${text.replaceAll("'", "''")}'`;
 
-test('a walk or read-only reset that throws warns, keeps the run folder and returns false', { skip: !pwsh && 'PowerShell is not installed' }, () => {
+test('a walk or read-only reset that throws warns, keeps the run folder and returns false', { skip: missing }, () => {
   const original = functionBody(script, 'Remove-UiSmokeRunFolder');
   // Fault injection: the same function with one call replaced by a throw, as an unreadable folder or a file whose
   // attributes cannot be changed would do.
@@ -294,7 +291,7 @@ test('a walk or read-only reset that throws warns, keeps the run folder and retu
   }
 });
 
-test('Clear-UiSmokeLastPassed and Copy-UiSmokePassedScreenshots', { skip: !pwsh && 'PowerShell is not installed' }, () => {
+test('Clear-UiSmokeLastPassed and Copy-UiSmokePassedScreenshots', { skip: missing }, () => {
   const dir = mkdtempSync(path.join(tmpdir(), 'sumafile-ui-smoke-cleanup-'));
   try {
     const results = path.join(dir, 'test-results', 'ui-smoke');

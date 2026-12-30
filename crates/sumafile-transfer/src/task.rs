@@ -12,7 +12,7 @@ use std::sync::{Arc, Condvar, Mutex, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
 
 mod timings;
-pub use timings::{IoPhase, IoSample, IoTimer};
+pub use timings::{IoPhase, IoSample, IoTimer, SLOW_CALL};
 
 /// Where a file that a Replace replaces goes instead of being deleted: the
 /// Recycle Bin, which the engine knows only through this.

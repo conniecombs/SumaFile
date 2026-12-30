@@ -1011,7 +1011,9 @@ fn transfer_with_policy_blocking(
         }
         Request::Selection { .. } => Vec::new(),
     };
-    let topology = adaptive::detect_route(&requested_sources, &destination, &others);
+    let topology = task.measure_io(sumafile_transfer::task::IoPhase::RouteProbe, || {
+        adaptive::detect_route(&requested_sources, &destination, &others)
+    });
     let reservation = if let Some(route) = &topology {
         match route.reserve(&cancel, || {
             // Admission announces a wait once. The progress throttle can
@@ -1592,6 +1594,9 @@ fn transfer_with_policy_blocking(
     }
 
     let final_total = total_bytes.load(Ordering::Relaxed);
+    // Workers have joined. Keep delay evidence even on cancellation or an
+    // unconfirmed publication, when there is no successful tuning sample.
+    reporting::report_slow_io(&progress, session.mounted_cloud());
     #[cfg(test)]
     execute::test_faults::memory_held(&operation_id, session.memory.peak());
     session.display(Vec::new(), true);

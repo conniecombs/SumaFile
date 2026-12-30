@@ -1,4 +1,4 @@
-#requires -Version 5.1
+#requires -Version 7
 [CmdletBinding()]
 param([switch]$Run)
 Set-StrictMode -Version 3.0

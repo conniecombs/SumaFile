@@ -4,7 +4,7 @@ import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { parseArgs } from 'node:util';
-import { buildEnvironment, checkoutPlugins, readJson, root } from './lib/plugin-inputs.mjs';
+import { checkoutPlugins, readJson, root, sourceBuildEnvironment } from './lib/plugin-inputs.mjs';
 import {
   acquireArchive, archivePin, expandArchive, localDirectory, offlineArchive, readBuild, verifyMetadata, verifyOfflineArchive,
 } from './lib/plugin-archives.mjs';
@@ -47,7 +47,7 @@ function buildSource(work, options) {
   const args = ['scripts/build.mjs', '--configuration', 'Debug', '--output', output];
   if (options.test) args.push('--test');
   execFileSync(process.execPath, args, {
-    cwd: dir, stdio: 'inherit', env: { ...buildEnvironment(), CARGO_TARGET_DIR: join(dir, 'target') },
+    cwd: dir, stdio: 'inherit', env: { ...sourceBuildEnvironment(work), CARGO_TARGET_DIR: join(dir, 'target') },
   });
   const record = readBuild(output, dir, 'Debug');
   verifyMetadata(record, 'Debug');

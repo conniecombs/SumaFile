@@ -1,4 +1,4 @@
-#requires -Version 5.1
+#requires -Version 7
 # Tests scripts/lib/plugin-staging.ps1's bundled.json writer and checker with two fake plugins in a temp root:
 # the list is valid JSON without a BOM for more than one plugin, and the checker reports a stale hash and a
 # missing id. Cases 8, 11 and 13 use the selected configuration's existing plugins and marketplace folders.

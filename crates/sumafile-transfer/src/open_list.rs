@@ -28,6 +28,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError, RwLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+pub(crate) mod cloud;
 pub(crate) mod media;
 
 /// What a list file is called after its task's ID.
@@ -255,6 +256,7 @@ struct FolderLine {
 struct Open {
     /// `None` once the list has ended.
     file: Option<File>,
+    cloud: Option<cloud::Directory>,
     entered: HashSet<std::ffi::OsString>,
     flushed: Instant,
     unflushed: bool,
@@ -361,6 +363,7 @@ impl OpenList {
             path,
             open: Mutex::new(Open {
                 file: Some(file),
+                cloud: None,
                 entered: HashSet::new(),
                 flushed: Instant::now(),
                 unflushed: false,
@@ -515,6 +518,8 @@ impl OpenList {
         let Some(file) = open.file.take() else {
             return;
         };
+        // Retire an empty local receipt folder while we still own the list.
+        drop(open.cloud.take());
         if self.cut_short.load(Ordering::Relaxed) {
             // Kept as it is, for the next start. The lines that waited for
             // their flush go out with it; one that does not reach the disk

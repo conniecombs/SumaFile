@@ -13,6 +13,15 @@ const runs = job => steps(job).flatMap(step => (step.run ?? '').split(/\r?\n/))
   .map(line => line.trim()).filter(line => line && !line.startsWith('#'));
 const action = (job, name) => steps(job).find(step => step.uses?.startsWith(`${name}@`));
 
+function usesWindowsRunner(job) {
+  const runner = job['runs-on'];
+  const matrix = job.strategy?.matrix;
+  const labels = runner === '${{ matrix.os }}'
+    ? [...list(matrix?.os), ...list(matrix?.include).map(row => row.os)]
+    : list(runner);
+  return labels.some(label => /^windows(?:-|$)/i.test(label));
+}
+
 const COMMIT = /^[a-f0-9]{40}$/;
 /** The composite action that makes a release's software bill of materials. */
 const MAKE_SBOM = '.github/actions/make-sbom';
@@ -86,11 +95,16 @@ export function validateWorkflows(workflows, dependabot, readScript = () => '') 
     check(workflow.permissions && workflow.permissions !== 'write-all', `${file}: declare scoped permissions`);
     for (const [id, current] of Object.entries(workflow.jobs ?? {})) {
       check(current['continue-on-error'] !== true, `${file}/${id}: cannot ignore job failure`);
+      const windows = usesWindowsRunner(current);
+      const defaultShell = current.defaults?.run?.shell ?? workflow.defaults?.run?.shell;
       // The retired Tauri app's secrets: nothing reads them any more.
       for (const name of [...Object.keys(current.env ?? {}), ...steps(current).flatMap(step => Object.keys(step.env ?? {}))]) {
         check(!/^TAURI_/.test(name), `${file}/${id}: ${name} belongs to the retired app`);
       }
       for (const step of steps(current)) {
+        if (windows && step.run) {
+          check((step.shell ?? defaultShell) === 'pwsh', `${file}/${id}/${step.name}: Windows steps must use pwsh`);
+        }
         check(step['continue-on-error'] !== true, `${file}/${id}/${step.name}: cannot ignore step failure`);
         check(!/dual-stack/i.test(step.name ?? ''), `${file}/${id}: step "${step.name}" names the retired dual stack`);
         // A step kept for one past version never runs again, and reads as a check that is made.
@@ -271,7 +285,7 @@ export function validateWorkflows(workflows, dependabot, readScript = () => '') 
   const releaseAt = predicate => releaseSteps.findIndex(predicate);
   const stagedAt = releaseAt(step => step.name === 'Stage WinUI release assets');
   const signedAt = releaseAt(step => step.if === undefined
-    && /^powershell .* -File scripts\/build-winui-release\.ps1 -SkipChecks -RequireInstaller -RequireUpdaterSignature$/.test(step.run?.trim()));
+    && /^pwsh -NoProfile -ExecutionPolicy Bypass -File scripts\/build-winui-release\.ps1 -SkipChecks -RequireInstaller -RequireUpdaterSignature$/.test(step.run?.trim()));
   check(signedAt >= 0, 'release.yml/build: require a signed installer build with basic smoke enabled');
   const verifiedAt = releaseAt(step => step.if === undefined
     && step.env?.SIMPLEFILE_UPDATER_PUBLIC_KEY === '${{ vars.SIMPLEFILE_UPDATER_PUBLIC_KEY }}'

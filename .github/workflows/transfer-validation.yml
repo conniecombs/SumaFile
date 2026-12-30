@@ -107,6 +107,9 @@ jobs:
       fail-fast: false
       matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
     runs-on: windows-2025
+    defaults:
+      run:
+        shell: pwsh
     timeout-minutes: 350
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -130,7 +133,6 @@ jobs:
         if: matrix.group == 'host' || matrix.group == 'windows'
       - name: Build the service, fixture and bundled plugins for integration tests
         if: matrix.group == 'host'
-        shell: powershell
         run: |
           cargo build -p simplefile-service --locked --release
           if ($LASTEXITCODE) { exit $LASTEXITCODE }

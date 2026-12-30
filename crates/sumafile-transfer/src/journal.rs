@@ -1,7 +1,8 @@
 //! Locked ownership records for temporary files and replacement rollback.
 //! Recovery only touches recorded file identities. It never deletes a source.
 //!
-//! There are two kinds of record, both named `*.sumafile-partial.state`:
+//! Destination records use `*.sumafile-partial.state`. A new, non-resumable
+//! copy to an explicit cloud mount keeps a local receipt instead (see cloud).
 //!
 //! - A file's own record (version 1), beside the file it describes. It is
 //!   written to disk before the step it describes. Writes straight to the
@@ -36,6 +37,7 @@ const RESUME_RECORD: u32 = 3;
 /// of deleting a file on the strength of an earlier checkpoint.
 const REVIEW_RECORD: u32 = 4;
 
+mod cloud;
 mod kept;
 #[cfg(test)]
 mod kept_tests;
@@ -366,8 +368,7 @@ impl StagingLease {
             source,
             destination,
             staged,
-            path,
-            file,
+            Home::Own { path, file },
             Some(stage),
             intent,
             resume,
@@ -386,21 +387,18 @@ impl StagingLease {
             source,
             destination,
             staged,
-            path,
-            file,
+            Home::Own { path, file },
             None,
             Intent::default(),
             None,
         )
     }
 
-    #[allow(clippy::too_many_arguments)]
-    fn with_record(
+    fn prepare_lease(
         source: &str,
         destination: &Path,
         staged: &Path,
-        path: PathBuf,
-        file: File,
+        home: Home,
         staged_file: Option<File>,
         intent: Intent,
         resume: Option<crate::resume::Header>,
@@ -409,7 +407,7 @@ impl StagingLease {
             Some(handle) => identity_from_handle(handle, staged)?,
             None => file_identity(staged)?,
         };
-        let mut lease = Self {
+        Ok(Self {
             kept: resume.as_ref().map(|_| crate::resume::Kept::default()),
             record: Record {
                 version: if resume.is_some() {
@@ -432,10 +430,30 @@ impl StagingLease {
                 resume,
             },
             staged_file,
-            home: Home::Own { path, file },
+            home,
             settled: false,
             list: None,
-        };
+        })
+    }
+
+    fn with_record(
+        source: &str,
+        destination: &Path,
+        staged: &Path,
+        home: Home,
+        staged_file: Option<File>,
+        intent: Intent,
+        resume: Option<crate::resume::Header>,
+    ) -> Result<Self, String> {
+        let mut lease = Self::prepare_lease(
+            source,
+            destination,
+            staged,
+            home,
+            staged_file,
+            intent,
+            resume,
+        )?;
         if let Err(error) = lease.persist() {
             // Nothing was recorded, so nothing must be left behind: an empty
             // record plus an unowned partial would otherwise live on forever.

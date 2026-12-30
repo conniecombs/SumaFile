@@ -11,8 +11,9 @@ Participation is covered by the [code of conduct](CODE_OF_CONDUCT.md).
 
 ## Setup
 
-Work on Windows 10 version 2004 or later, or Windows 11, x64. The tool versions
-are pinned exactly, and CI uses the same ones.
+Work on Windows 10 version 2004 or later, or Windows 11, x64. Install
+PowerShell 7 and put `pwsh.exe` on `PATH`. Use 7.6 or later to run every test.
+CI uses the same version pins for the following tools.
 
 | Tool | Install the version specified by |
 | --- | --- |
@@ -104,7 +105,7 @@ The C# tests start the real service and the plugins, so build those first:
 
 ```powershell
 cargo build --locked -p simplefile-service
-powershell -NoProfile -ExecutionPolicy Bypass -File scripts/build-fixture-plugin.ps1
+pwsh -NoProfile -ExecutionPolicy Bypass -File scripts/build-fixture-plugin.ps1
 npm run build:plugins
 npm run check:winui
 ```
