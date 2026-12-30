@@ -186,5 +186,18 @@ function Assert-BackgroundPackageResults([string] $Results, $Payload, [switch] $
     if (($computed | ConvertTo-Json -Depth 10 -Compress) -cne ($saved | ConvertTo-Json -Depth 10 -Compress)) {
         throw 'The saved transfer measurements disagree with the samples.'
     }
-    if ($PassThru) { $proof }
+    if ($PassThru) {
+        $warnings = foreach ($workload in $computed.workloads) {
+            foreach ($pair in 'verifiedVsOrdinary','backgroundVsVerified','backgroundVsOrdinary','stalledVsBackground') {
+                foreach ($metric in 'publication','total') {
+                    $comparison = $workload.$pair.$metric
+                    if ($comparison.warn) {
+                        [ordered]@{ bytes=$workload.bytes; pair=$pair; metric=$metric
+                            medianLossPercent=$comparison.medianLossPercent; severe=$comparison.severe }
+                    }
+                }
+            }
+        }
+        [ordered]@{ source=$proof.source; modes=$proof.modes; tests=$proof.tests; warnings=@($warnings) }
+    }
 }

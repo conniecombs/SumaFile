@@ -6,7 +6,7 @@ import { readVerifiedReconstruction } from './check-updater-reconstruction.mjs';
 import { replayBridgeEvidence } from './inspect-bridge-package.mjs';
 import { pin } from './lib/plugin-inputs.mjs';
 import { installerComponents } from './lib/updater-components.mjs';
-import { selectionCosts } from './lib/updater-measurement-costs.mjs';
+import { setupSelectionCosts } from './lib/setup-delivery-pricing.mjs';
 import { inventoryOf, projectSelections } from './measure-updater-inventories.mjs';
 import { setupContent, verifyInventory } from './setup-inventory.mjs';
 
@@ -46,13 +46,15 @@ export async function compareSetupDelivery(version, payload, optional, folder, k
       requireContents(scan.direct[i].baseline, source.files, 'Setup predecessor ' + source.version));
     result.releaseQualified = false;
     result.costUnit = 'modeled file and entry bytes, excluding delivery overhead';
+    result.requestUnit = 'rehearsal metadata once plus encoded bodies, excluding transport overhead';
     result.reconstruction = {
       scope: report.scope, index: report.index, key: report.key, candidate: report.candidate,
       measurementFormat: measurements.format, generation: measurements.generation,
+      metadataBytes: report.metadata,
     };
   }
   result.selections = projectSelections(ids, target.components, baselines,
-    verified ? selectionCosts(verified.measurements) : undefined);
+    verified ? setupSelectionCosts(verified) : undefined);
   return result;
 }
 

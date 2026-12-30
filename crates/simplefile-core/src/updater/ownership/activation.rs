@@ -39,15 +39,34 @@ pub fn activate_setup(checkpoint: &str, proof: &str) -> Result<(), String> {
     let installed = owner.activation(proof, key).ok_or(INVALID)?;
     let root = Path::new(&owner.location);
     let desktop = root.join("SumaFile.exe");
-    checkpoint::verify_installed_readers(&desktop, checkpoint)?;
-    installed.verify_membership().map_err(|_| INVALID)?;
-    if Registration::read().as_ref() != Some(&owner) {
-        return Err(INVALID.into());
-    }
-
+    let database = checkpoint::verify_installed_readers(&desktop, checkpoint)?;
     let mut app = Command::new(desktop);
-    app.current_dir(root).env_remove("SIMPLEFILE_SERVICE_PATH");
-    await_startup(&mut app, 90_000).map_err(|e| format!("SumaFile startup was not confirmed: {e}"))
+    app.current_dir(root)
+        .env_remove("SIMPLEFILE_SERVICE_PATH")
+        .env("SIMPLEFILE_METADATA_DB", database);
+    checked_startup(&owner, &installed, Registration::read, || {
+        await_startup(&mut app, checkpoint, 150_000)
+    })
+}
+
+// The first writable session can change the workspace legitimately. Recheck
+// only the pinned installation and registration once the UI is ready.
+pub(super) fn checked_startup(
+    owner: &Registration,
+    installed: &inventory::Installation<'_>,
+    read: impl Fn() -> Option<Registration>,
+    start: impl FnOnce() -> io::Result<()>,
+) -> Result<(), String> {
+    let confirm = || {
+        installed.verify_membership().map_err(|_| INVALID)?;
+        (read().as_ref() == Some(owner))
+            .then_some(())
+            .ok_or(INVALID)
+    };
+    confirm()?;
+    start().map_err(|e| format!("SumaFile startup was not confirmed: {e}"))?;
+    confirm()?;
+    Ok(())
 }
 
 fn create_signal(token: &str, name: &str) -> io::Result<OwnedHandle> {
@@ -69,7 +88,7 @@ fn create_signal(token: &str, name: &str) -> io::Result<OwnedHandle> {
     Ok(event)
 }
 
-fn await_startup(app: &mut Command, timeout_ms: u32) -> io::Result<()> {
+fn await_startup(app: &mut Command, checkpoint: &str, timeout_ms: u32) -> io::Result<()> {
     let mut bytes = [0; 16];
     getrandom::fill(&mut bytes).map_err(|_| invalid())?;
     if bytes == [0; 16] {
@@ -81,7 +100,7 @@ fn await_startup(app: &mut Command, timeout_ms: u32) -> io::Result<()> {
     // Keep Setup's output handles private. Closing the waiter's process
     // handle never terminates a slow desktop or its file operations.
     let mut child = app
-        .env(ACTIVATION_ENV, token)
+        .env(ACTIVATION_ENV, format!("{token}:{checkpoint}"))
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())

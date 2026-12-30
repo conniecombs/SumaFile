@@ -20,7 +20,8 @@ public partial class App : Application
         // Select the mode before logging, shell verbs, plugins, recovery
         // or the ordinary service can touch the user's settings or files.
         var arguments = Environment.GetCommandLineArgs();
-        _activation = UpdateActivation.Take(arguments);
+        try { _activation = UpdateActivation.Take(arguments); }
+        catch (InvalidDataException error) { _writerError = error.Message; return; }
         if (arguments.Contains("--verify-setup-readers"))
         {
             // Never fall back to a normal launch, even for malformed arguments
@@ -40,7 +41,20 @@ public partial class App : Application
 #if DEBUG || SUMAFILE_PILOT_DESKTOP
         _activation?.Failed();
 #endif
-        try { _background = BackgroundActivation.Select(arguments, engine); }
+        try
+        {
+            if (_activation is null) _background = BackgroundActivation.Select(arguments, engine);
+            else
+            {
+                // Setup must not fall back to reattaching a background engine.
+                // Acquire the ordinary writer mode and installation lease before
+                // checking the stopped state again, before logging or migration.
+                if (engine) throw new InvalidOperationException("Cannot activate Setup in engine mode.");
+                WriterModeGate.ProtectProcess(engine: false);
+                using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(60));
+                _activation.VerifyBeforeStartup(Environment.GetEnvironmentVariable("SIMPLEFILE_METADATA_DB"), timeout.Token);
+            }
+        }
         catch (Exception error)
         {
             _activation?.Failed();

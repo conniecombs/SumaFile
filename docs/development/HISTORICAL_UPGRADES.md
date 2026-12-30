@@ -62,10 +62,11 @@ $map | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath $report -NoClobber
 
 The read-only check verifies product identity, upgrade bounds, migration
 flags, directory layout, feature defaults and each file's component owner.
-Compare the `Files` map with the separately extracted inventory. Filter on
-`MainFeature` plus the chosen features for each installation. A new feature
-can be selected only in releases that offered it. Registered feature
-states, repair and removal still require guest tests.
+Preparation records the file count and SHA-256 digest of the sorted
+relative paths for the administrative image and each selection in the
+pinned plan. Each selection includes `MainFeature` and only the optional
+features chosen for that case. Registered feature states, repair and
+removal still require guest tests.
 
 ## Prepare and run
 
@@ -130,7 +131,16 @@ still require separate evidence.
 
 For each returned case, the host checks the reported guest installation
 path and the preserved plugin files, approvals and data. MSI receipts also
-require the seeded log digest. Setup receipts must identify the registry
+require the seeded log digest and four payload checks. After installation,
+repair, upgrade and downgrade refusal the guest compares every installed
+product file with the corresponding administrative image. It excludes
+only the separately checked user seed. Extra files, missing dependencies,
+linked entries and altered bytes fail the check. The host verifies each
+file count and path digest against the selected features. The desktop
+hash and aggregate content hash must both change on upgrade and remain
+unchanged across repair and downgrade refusal.
+
+Setup receipts must identify the registry
 owner, include the roaming settings digest and record the application,
 service and uninstaller digests before and after upgrade. The application
 digest must change. These checks never open guest paths on the host.

@@ -6,11 +6,10 @@ function Invoke-HistoricalMsi {
     param(
         [Parameter(Mandatory = $true)][string]$Previous,
         [Parameter(Mandatory = $true)][string]$Candidate,
-        [Parameter(Mandatory = $true)][string]$FromVersion,
-        [Parameter(Mandatory = $true)][string]$ToVersion,
         [Parameter(Mandatory = $true)][string]$WorkRoot,
         [Parameter(Mandatory = $true)][ValidateSet('Default','Custom')][string]$Location,
-        [Parameter(Mandatory = $true)][string]$EvidenceDir
+        [Parameter(Mandatory = $true)][string]$EvidenceDir,
+        [Parameter(Mandatory = $true)]$Plan
     )
     $ErrorActionPreference = 'Stop'
     Get-Command -Name Assert-HistoricalGuest -CommandType Function -ErrorAction Stop | Out-Null
@@ -29,19 +28,20 @@ function Invoke-HistoricalMsi {
     $selected = @(Get-LifecycleFeatures $Location)
     $legacy = Get-LegacyPluginLocationSnapshot
 
-    function Read-HistoricalPackage([string]$Path, [string]$Version) {
+    function Read-HistoricalPackage([string]$Path, $Record) {
         if ($Path -notmatch '^[A-Za-z]:\\[^:]+\.msi$' -or [IO.Path]::GetFullPath($Path) -cne $Path -or
-            $Version -cnotmatch '^[0-9]+\.[0-9]+\.[0-9]+$') {
+            $Record.Version -cnotmatch '^[0-9]+\.[0-9]+\.[0-9]+$') {
             throw "Invalid MSI path or version for $Path."
         }
         Assert-LifecycleDirectory ([IO.Path]::GetDirectoryName($Path))
         Assert-MsiPluginItem $Path $false
         $identity = Get-HistoricalIdentity $Path
-        if ($identity.Version -cne $Version) { throw "Unexpected MSI version at $Path." }
-        $features = @(Get-MsiFeaturesForVersion $Version)
+        if ($identity.Version -cne $Record.Version) { throw "Unexpected MSI version at $Path." }
+        $features = @(Get-MsiFeaturesForVersion $Record.Version)
         [pscustomobject]@{
             Path = $Path; Code = $identity.ProductCode; Sha256 = Get-HistoricalDigest $Path
-            Version = $Version; Features = $features; Payload = $null
+            Version = $Record.Version; Features = $features; Payload = $null
+            Membership = $Record.Payload; ImageFiles = $null
         }
     }
 
@@ -71,11 +71,9 @@ function Invoke-HistoricalMsi {
         $target = Join-Path $WorkRoot $Step
         New-Item -ItemType Directory -Path $target | Out-Null
         Invoke-HistoricalInstaller $Step ('/a "' + $Package.Path + '" TARGETDIR="' + $target + '"')
-        $apps = @(Get-ChildItem -LiteralPath $target -Filter SumaFile.exe -Recurse -File)
-        if ($apps.Count -ne 1) { throw "Expected one SumaFile.exe in $target." }
-        $Package.Payload = $apps[0].DirectoryName
-        Assert-LifecycleDirectory $Package.Payload
-        $info = [Diagnostics.FileVersionInfo]::GetVersionInfo($apps[0].FullName)
+        $Package.Payload = Get-WinUIMsiPayload $target $Package.Path
+        $Package.ImageFiles = Get-HistoricalMsiFiles $Package.Payload $Package.Membership.Image
+        $info = [Diagnostics.FileVersionInfo]::GetVersionInfo((Join-Path $Package.Payload 'SumaFile.exe'))
         if ("$($info.FileMajorPart).$($info.FileMinorPart).$($info.FileBuildPart)" -cne $Package.Version) {
             throw "Desktop executable in $target does not match the MSI version."
         }
@@ -115,9 +113,7 @@ function Invoke-HistoricalMsi {
 
     function Assert-HistoricalInstall($Package, [Collections.IDictionary]$Before) {
         Assert-HistoricalOwner $Package.Code
-        foreach ($name in 'SumaFile.exe','simplefile-service.exe') {
-            Assert-LifecycleFile (Join-Path $Package.Payload $name) (Join-Path $installDir $name)
-        }
+        $installed = Get-HistoricalMsiFiles $installDir $Package.Membership.$Location $Before
         $selection = @{
             ProductCode = $Package.Code; InstallDir = $installDir; PayloadDir = $Package.Payload
             SetupPluginsDir = Join-Path $Package.Payload "plugins\$script:SetupPluginFolder"
@@ -125,17 +121,19 @@ function Invoke-HistoricalMsi {
         }
         Assert-MsiFeatureSelection @selection
         if ($null -ne $Before) { Assert-AppOwnedPluginStateUnchanged -InstallDir $installDir -Before $Before }
+        $receipt = Get-HistoricalMsiReceipt $installed $Package.ImageFiles
         Write-Host "Confirmed $($Package.Code) in $installDir with $($selected -join ', ')."
+        return $receipt
     }
 
     $programs = Split-Path -Path $default -Parent
     if (Test-Path -LiteralPath $programs) { Assert-LifecycleDirectory $programs }
-    $old = Read-HistoricalPackage $Previous $FromVersion
-    $new = Read-HistoricalPackage $Candidate $ToVersion
-    if ($old.Code -eq $new.Code -or [version]$FromVersion -ge [version]$ToVersion) {
+    $old = Read-HistoricalPackage $Previous $Plan.Previous
+    $new = Read-HistoricalPackage $Candidate $Plan.Candidate
+    if ($old.Code -eq $new.Code -or [version]$old.Version -ge [version]$new.Version) {
         throw 'The two release MSIs must have distinct ProductCodes and increasing versions.'
     }
-    Write-Host "MSI $FromVersion to $ToVersion ($Location)."
+    Write-Host "MSI $($old.Version) to $($new.Version) ($Location)."
     Assert-HistoricalOwner
     Expand-HistoricalPackage $old 'previous-image'
     Expand-HistoricalPackage $new 'candidate-image'
@@ -147,7 +145,7 @@ function Invoke-HistoricalMsi {
     }
     Assert-HistoricalOwner
     Invoke-HistoricalInstaller 'install' $options
-    Assert-HistoricalInstall $old
+    $receipts = [ordered]@{ Install = Assert-HistoricalInstall $old }
     New-UserPluginSeed -InstallDir $installDir
     Set-Content -LiteralPath (Join-Path $installDir 'plugins.log') -Value 'Disposable plugin log'
     $before = Get-AppOwnedPluginState -InstallDir $installDir
@@ -157,21 +155,22 @@ function Invoke-HistoricalMsi {
     Assert-HistoricalOwner $old.Code
     Remove-Item -LiteralPath (Join-Path $installDir 'SumaFile.exe') -Force
     Invoke-HistoricalInstaller 'repair' "/fomus $($old.Code)"
-    Assert-HistoricalInstall $old $before
+    $receipts.Repair = Assert-HistoricalInstall $old $before
 
     # Leave the directory and feature properties unset during migration.
     Invoke-HistoricalInstaller 'upgrade' ('/i "' + $Candidate + '"')
-    Assert-HistoricalInstall $new $before
+    $receipts.Upgrade = Assert-HistoricalInstall $new $before
     Invoke-HistoricalInstaller 'downgrade' ('/i "' + $Previous + '"') -NewerCode $new.Code
-    Assert-HistoricalInstall $new $before
+    $receipts.DowngradeRefused = Assert-HistoricalInstall $new $before
     Invoke-HistoricalInstaller 'uninstall' "/x $($new.Code)"
     Wait-FolderGone -Path $installDir -TimeoutSeconds 60
     Assert-HistoricalOwner
     [ordered]@{
-        Status = 'Passed'; FromVersion = $FromVersion; ToVersion = $ToVersion; Location = $Location
+        Status = 'Passed'; FromVersion = $old.Version; ToVersion = $new.Version; Location = $Location
         PreviousSha256 = $old.Sha256; CandidateSha256 = $new.Sha256
         UpgradeCode = $upgradeCode; PreviousProductCode = $old.Code; CandidateProductCode = $new.Code
         InstallDir = $installDir; SelectedFeatures = $selected; PreservedPluginState = $before
+        Payload = $receipts
         Uninstalled = $true; CleanupVerified = $true
     } | ConvertTo-Json -Depth 5 | Out-File -LiteralPath $report -Encoding utf8 -NoClobber
     Write-Host "Verified MSI repair, upgrade, downgrade refusal and uninstall ($Location)."

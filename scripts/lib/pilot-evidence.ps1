@@ -244,6 +244,13 @@ function Read-PilotMeasurements([string] $Results, $Modes, $Names) {
     $feed = Read-PilotFeedComparison $Results
     $bundles = @(Read-PilotBundleFeed $Results)
     $load = if ($Modes.soak) { Read-PilotCombinedLoad $Results $apphost ($Modes.soakRounds ?? 20) }
+    $impact = if ($Modes.soak) {
+        # Pass the same validated samples to the shared transfer regression
+        # policy. A second disk read could describe a different experiment.
+        $raw = $load | ConvertTo-Json -Depth 8 -Compress | node "$PSScriptRoot/../summarize-update-load.mjs"
+        if ($LASTEXITCODE) { throw 'Invalid paired update load measurements.' }
+        $raw | ConvertFrom-Json
+    }
     $menuLoad = $null
     if ($Modes.menuManifests -and !($Modes.desktopSmoke -and $Modes.menuLoad)) {
         throw 'Menu manifest checks require desktop load evidence.'
@@ -264,7 +271,8 @@ function Read-PilotMeasurements([string] $Results, $Modes, $Names) {
             }
         }
     }
-    [ordered]@{ comparisons=@($edited,$apphost); combinedLoad=$load; menuLoad=$menuLoad; directFeed=$feed; bundleFeed=$bundles }
+    [ordered]@{ comparisons=@($edited,$apphost); combinedLoad=$load; loadImpact=$impact
+        menuLoad=$menuLoad; directFeed=$feed; bundleFeed=$bundles }
 }
 
 function Write-PilotEvidence([string] $Stage, [string] $Results, $Inputs, $Binaries, $Modes, $TestHost) {

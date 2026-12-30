@@ -5,9 +5,10 @@ namespace SimpleFile.Core;
 internal sealed class UpdateActivation
 {
     private const string Variable = "SUMAFILE_SETUP_ACTIVATION";
+    private readonly string? _checkpoint;
     private string? _token;
 
-    private UpdateActivation(string token) => _token = token;
+    private UpdateActivation(string token, string? checkpoint) => (_token, _checkpoint) = (token, checkpoint);
 
     internal static UpdateActivation? Take(string[] arguments)
     {
@@ -15,9 +16,26 @@ internal sealed class UpdateActivation
         if (token is null) return null;
         // Never pass the challenge to a service, plugin or child window.
         Environment.SetEnvironmentVariable(Variable, null);
+        // Portable startup probes send just the nonce. A checked update
+        // includes the original checkpoint. Never discard a malformed
+        // checkpoint and accidentally open the profile as a portable probe.
+        var separator = token.IndexOf(':');
+        var checkpoint = separator < 0 ? null : token[(separator + 1)..];
+        if (separator >= 0) token = token[..separator];
         if (arguments.Length != 1 || !Guid.TryParseExact(token, "N", out var id)
-            || id == Guid.Empty || token != id.ToString("N")) return null;
-        return new(token);
+            || id == Guid.Empty || token != id.ToString("N"))
+        {
+            if (checkpoint is not null) throw new InvalidDataException("Invalid Setup startup request.");
+            return null;
+        }
+        return new(token, checkpoint);
+    }
+
+    internal void VerifyBeforeStartup(string? metadata, CancellationToken ct)
+    {
+        if (_checkpoint is null) return;
+        if (string.IsNullOrEmpty(metadata)) throw new InvalidDataException("Missing update workspace.");
+        UpdateInstallGuard.VerifyStoppedProfile(metadata, _checkpoint, ct);
     }
 
     internal void Connected(string? servicePath, bool connected) =>

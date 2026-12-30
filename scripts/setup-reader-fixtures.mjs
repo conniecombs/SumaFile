@@ -54,10 +54,24 @@ function fixture(name, layoutVersion, damaged = false) {
     job.prepare('INSERT INTO job VALUES(1,0,?,1,?,3,0,NULL)').run(target, source);
     job.prepare('INSERT INTO items VALUES(0,?,?)').run(source, join(damaged ? profile : target, 'one.txt'));
   } finally { job.close(); }
-  const transfers = createHash('sha256').update('SumaFile update transfers v1\0')
+  const checkpoint = () => workspace(values) + createHash('sha256').update('SumaFile update transfers v1\0')
     .update('transfer-queue/' + leaf + '\0')
     .update(createHash('sha256').update(readFileSync(path)).digest()).digest('hex');
-  return { name, checkpoint: workspace(values) + transfers };
+  if (name !== 'current') return { name, checkpoint: checkpoint() };
+
+  // A newer desktop can commit both workspace and queue changes before
+  // losing its startup confirmation. Old consent must not authorize either.
+  const previous = checkpoint();
+  const settings = new DatabaseSync(join(profile, 'metadata.db'));
+  try {
+    const updated = JSON.stringify({ version: layoutVersion, primary: { path: join(profile, 'later') } });
+    settings.prepare("UPDATE settings SET value=? WHERE key='workspace-layout'").run(updated);
+    values.set('workspace-layout', updated);
+  } finally { settings.close(); }
+  const transfer = new DatabaseSync(path);
+  try { transfer.exec('UPDATE job SET created=2'); }
+  finally { transfer.close(); }
+  return { name, previous, checkpoint: checkpoint() };
 }
 
 console.log(JSON.stringify([

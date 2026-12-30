@@ -155,6 +155,9 @@ All signed checks reconstruct the inventory independently, compare the
 trial and installed files and start the extracted service and WinUI readers
 on disposable profiles. Workspace layouts 1 and 2 must pass. A future
 layout or a misdirected queued target must fail even with matching hashes.
+The current fixture also commits a changed layout and queue record. The
+private reader must reject each stale digest separately and accept the
+new pair without rolling back either database.
 All four profiles must remain byte-identical. **-TestSetupGate** repeats
 those cases through a non-installing NSIS probe under its own mutex.
 It supplies a dummy source digest and never queries the host registration.
@@ -311,12 +314,23 @@ desktop reader against the stopped checkpoint before starting a writable
 session. Transfer handles close before startup. The verified application
 files stay open through the readiness check.
 
-The ordinary desktop gets one fresh challenge in its environment. It
-clears the challenge before starting children. A successful response
+The ordinary desktop gets a fresh challenge and the original checkpoint
+in one environment value. It clears that value before starting children.
+After joining ordinary writer mode and acquiring the installation lease,
+it checks the resolved metadata database and saved transfers again. This
+check runs before logging, migrations or startup of the ordinary service.
+A background owner blocks this launch. The desktop cannot reattach to the
+engine instead. Ordinary windows still share writer mode, so this check
+does not grant exclusive access to the profile.
+
+A successful response
 requires the installed service connection, an initialized workspace and
 the first UI synchronization. Deferred folder navigation can still be
-pending. Early exit, startup failure, a changed installation or a missing
-response within 90 seconds of launch returns code 10. Check for a running
+pending. The helper verifies the registration and pinned file membership
+again after readiness. It allows subsequent user writes to the profile.
+Early exit, startup failure, a changed installation or a missing
+response within 150 seconds of launch returns code 10. This includes a
+60-second cancellation budget for the desktop checkpoint. Check for a running
 desktop before starting another copy. Setup leaves a slow process alone,
 never retries the launch and never restores an earlier workspace.
 

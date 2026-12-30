@@ -42,6 +42,20 @@ function New-SetupGateProbe([string]$Folder, [string]$Work, [string]$Portable, [
     return $probe
 }
 
+function Test-StaleSetupConsent([string]$Service, [string]$Profile, [string]$Previous, [string]$Current) {
+    if ($Previous -cnotmatch '\A[0-9a-f]{128}\z' -or $Previous.Substring(0,64) -ceq $Current.Substring(0,64) -or
+        $Previous.Substring(64) -ceq $Current.Substring(64)) {
+        throw 'Expected independent workspace and transfer changes.'
+    }
+    # Isolate each change. A single test with two stale halves could pass
+    # even if the service ignored one half of the checkpoint.
+    $workspace = $Previous.Substring(0,64) + $Current.Substring(64)
+    $transfers = $Current.Substring(0,64) + $Previous.Substring(64)
+    foreach ($stale in $workspace, $transfers) {
+        Invoke-SetupReader $Service "--verify-setup-trial $stale" $Profile 1
+    }
+}
+
 function Test-SetupInventory([string]$Folder, [string]$Work, [string]$Portable, [string]$Plugins, [switch]$TestGate) {
     $trial = Join-Path $Folder '$PLUGINSDIR\checkpoint'
     Assert-TrialFiles $Folder $trial
@@ -60,6 +74,9 @@ function Test-SetupInventory([string]$Folder, [string]$Work, [string]$Portable, 
         $before = Read-Payload $profile
         $checkpoint = $case.checkpoint
         if ($checkpoint -cnotmatch '^[0-9a-f]{128}$') { throw 'Missing fixture checkpoint.' }
+        if ($case.name -ceq 'current') {
+            Test-StaleSetupConsent "$trial\simplefile-service.exe" $profile $case.previous $checkpoint
+        }
         # Even the two semantically invalid snapshots have matching hashes.
         # They must reach and be refused by the packaged desktop reader.
         Invoke-SetupReader "$trial\simplefile-service.exe" "--verify-setup-checkpoint $checkpoint" $profile 0
@@ -79,6 +96,6 @@ function Test-SetupInventory([string]$Folder, [string]$Work, [string]$Portable, 
             throw "The packaged reader changed a disposable profile ($($case.name))."
         }
     }
-    Write-Host 'Verified signed Setup files and four read-only WinUI startup cases.'
+    Write-Host 'Verified signed Setup files, two stale checkpoint refusals and four read-only WinUI startup cases.'
     if ($TestGate) { Write-Host 'Verified all four cases through the non-installing NSIS gate.' }
 }

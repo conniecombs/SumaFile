@@ -8,6 +8,40 @@ const OLD: &str = "0.0.1";
 const MIXED: [bool; 6] = [true, false, true, false, true, false];
 
 #[test]
+fn readiness_requires_the_same_owner_and_inventory_after_the_first_writes() {
+    use activation::checked_startup;
+    with_fixture(|root, signer, public| {
+        write_release(root, signer, NEW, MIXED, &[]);
+        let owner = register(root, NEW, MIXED);
+        let installed = inventory::Installation::open(root, NEW, MIXED, public).unwrap();
+        let current = || Some(registration(root, NEW, MIXED));
+        let settings = root.join("plugins-data");
+        assert!(checked_startup(&owner, &installed, || None, || panic!("lost owner")).is_err());
+        checked_startup(&owner, &installed, current, || fs::create_dir(&settings)).unwrap();
+
+        let changed = std::cell::Cell::new(false);
+        let read = || {
+            Some(registration(
+                root,
+                if changed.get() { OLD } else { NEW },
+                MIXED,
+            ))
+        };
+        let latest = settings.join("after.json");
+        let result = checked_startup(&owner, &installed, read, || {
+            changed.set(true);
+            fs::write(&latest, b"current")
+        });
+        assert!(result.is_err());
+        assert!(checked_startup(&owner, &installed, current, || {
+            fs::write(root.join("late.dll"), b"unlisted")
+        })
+        .is_err());
+        assert_eq!(fs::read(latest).unwrap(), b"current");
+    });
+}
+
+#[test]
 fn activation_binds_the_checked_target_across_registration() {
     with_fixture(|root, signer, public| {
         let installed = root.join("installed");

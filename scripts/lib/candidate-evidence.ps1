@@ -155,7 +155,8 @@ function Read-CandidatePilot([string] $Results, $Source, $Payload) {
             throw "Pilot report changed during verification: $name"
         }
     }
-    [ordered]@{ sha256=$digest; modes=$modes; tests=$tests.counts; scenarios=$tests.scenarios; menuInputs=$inputs }
+    [ordered]@{ sha256=$digest; modes=$modes; tests=$tests.counts; scenarios=$tests.scenarios; menuInputs=$inputs
+        loadImpact=$computed.loadImpact; loadSummary=$computed.combinedLoad.summary }
 }
 
 function Read-CandidateDelivery($Pilot, [string]$Results, [string]$Version,
@@ -192,7 +193,7 @@ function Read-CandidateRuns([string] $Background, [string] $Pilot, $Source, $Pay
     $pilotRun = Read-CandidatePilot $Pilot $Source $Payload
     if ($digest -cne (Get-QualificationHash $file)) { throw 'The background report changed during verification.' }
     [ordered]@{
-        production=[ordered]@{ sha256=$digest; modes=$production.modes; tests=$production.tests }
+        production=[ordered]@{ sha256=$digest; modes=$production.modes; tests=$production.tests; warnings=$production.warnings }
         pilot=$pilotRun
     }
 }

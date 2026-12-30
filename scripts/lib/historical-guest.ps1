@@ -79,11 +79,13 @@ try {
     $parameters = @{
         Previous = Join-Path $local $plan.Previous.File
         Candidate = Join-Path $local $plan.Candidate.File
-        FromVersion = $plan.Previous.Version; ToVersion = $plan.Candidate.Version
         WorkRoot = $work; Location = $location; EvidenceDir = $evidence
     }
-    if ($plan.Kind -ceq 'Setup') { Invoke-HistoricalSetup @parameters -Route $route }
-    else { Invoke-HistoricalMsi @parameters }
+    if ($plan.Kind -ceq 'Setup') {
+        Invoke-HistoricalSetup @parameters -Route $route -FromVersion $plan.Previous.Version -ToVersion $plan.Candidate.Version
+    } else {
+        Invoke-HistoricalMsi @parameters -Plan $plan
+    }
     $result.Status = 'Passed'
 }
 catch {

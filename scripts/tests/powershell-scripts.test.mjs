@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { summarizeUpdateLoad } from '../summarize-update-load.mjs';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -179,10 +180,10 @@ public static bool GetTokenInformation(Microsoft.Win32.SafeHandles.SafeAccessTok
 // VSTest leaves notExecuted at zero in some runs even with skipped results.
 const pilotTrx = `
   function New-TestTrx($modes, $method, $fault) {
-    $prefix = 'SimpleFile.Tests.LocalCopyPilotTests.'
     $passed = 0
     $rows = foreach ($suite in (Get-PilotScenarioRequirements $modes).Values) {
       foreach ($test in $suite.GetEnumerator()) {
+        $prefix = if ($test.Key.Contains('.')) { 'SimpleFile.Tests.' } else { 'SimpleFile.Tests.LocalCopyPilotTests.' }
         foreach ($index in 1..$test.Value) {
           $outcome = 'Passed'
           $name = $prefix + $test.Key + "(case: $index)"
@@ -209,7 +210,7 @@ const pilotTrx = `
 // Pin the expected counts once for both the TRX reader and the saved report.
 const expectedPilotScenarios = {
   DesktopSmoke: 21, Journey: 50, Settings: 29, Replay: 48, Preservation: 43, CrashRecovery: 55,
-  Publication: 38,
+  Publication: 38, CheckedSetup: 44,
 };
 
 test('pilot evidence requires distinct passing rows for every requested suite', { skip: missing }, () => {
@@ -219,7 +220,7 @@ test('pilot evidence requires distinct passing rows for every requested suite', 
     ${pilotTrx}
     $minimal = @{delta=$true; maintenanceOnly=$true}
     $proof = Get-PilotTestSummary (New-TestTrx $minimal) $minimal
-    if (($proof.scenarios.Keys -join ',') -cne 'Publisher,Journey,Settings,Feed,Delta,Portable,Retention,Preservation' -or
+    if (($proof.scenarios.Keys -join ',') -cne 'CheckedSetup,Publisher,Journey,Settings,Feed,Delta,Portable,Retention,Preservation' -or
         $proof.counts.skipped -ne 1) { throw 'Unexpected core suites' }
     $all = @{delta=$true; bridge=$true; desktopSmoke=$true; soak=$true; msi=$true}
     $proof = Get-PilotTestSummary (New-TestTrx $all) $all
@@ -228,6 +229,9 @@ test('pilot evidence requires distinct passing rows for every requested suite', 
       if ($proof.scenarios[$suite.Name] -ne $suite.Value) { throw "Missing cases in $($suite.Name)" }
     }
     foreach ($method in @(
+      'UpdateInstallGuardTests.FailedSaveStopsTheUpdateBeforeLaunch'
+      'UpdateSettingsCheckpointTests.MissingDatabaseAndPendingJournalNeverCreateOrRepairAProfile'
+      'UpdateActivationTests.StartupRefusesStaleConsentAndPreservesTheLatestUserWrites'
       'ManagedTransactionJourneySignedPreparationSurvivesLostCopyAndConflictClient'
       'ManagedTransactionJourneyRequiresAReadableWorkspaceBeforeTrial'
       'ManagedTransactionJourneyProtectsReadableWorkspaceCopies'
@@ -370,6 +374,31 @@ function combinedFixture(target, rounds = 20) {
   return { target, copyBytes: 8 * 1024 ** 2, rounds, summary, samples };
 }
 
+test('update load pairs each copy with its own control and reports missing worker samples', () => {
+  const report = combinedFixture('a'.repeat(64));
+  for (const row of report.samples) {
+    row.CopyMs = 1 + row.Round;
+    if (row.Mode !== 'delta') continue;
+    if (row.Round < 4) row.CopyMs *= 2;
+    else row.PacedChunks = 0;
+    row.Worker.PeakWorkingSetBytes = null;
+  }
+  const impact = summarizeUpdateLoad(report);
+  const delta = impact.comparisons.find(row => row.mode === 'delta');
+  assert.equal(impact.worker.missingPeaks, 20);
+  assert.equal(impact.worker.maxObservedBytes, null);
+  assert.equal(delta.overlap, 4);
+  assert.equal(delta.allRounds.warn, false);
+  assert.equal(delta.overlappingRounds.medianLossPercent, 50);
+  assert.equal(delta.overlappingRounds.severe, true);
+  for (const row of report.samples.filter(row => row.Mode === 'delta' && row.Round >= 2)) row.PacedChunks = 0;
+  assert.equal(summarizeUpdateLoad(report).comparisons[2].overlappingRounds, null);
+  report.samples[1].CopyMs = 0;
+  assert.throws(() => summarizeUpdateLoad(report), /copy duration/u);
+  report.samples[1] = report.samples[0];
+  assert.throws(() => summarizeUpdateLoad(report), /Duplicate/u);
+});
+
 test('candidate evidence compares the menu probe, staged manifests and packaged plugins', { skip: missing }, () => {
   const run = pwsh(['-Command', String.raw`
     $ErrorActionPreference = 'Stop'
@@ -489,7 +518,8 @@ test('pilot evidence separates reports and detects a same-size build change', { 
     if ($candidate.tests.skipped -ne 1 -or !$candidate.scenarios.Preservation) { throw 'Missing pilot observations' }
     $path = Join-Path $results 'pilot-evidence.json'
     $original = Get-Content -LiteralPath $path -Raw
-    function Assert-BackgroundPackageResults { @{source=$source; modes=@{}; tests=@{passed=1}} }
+    if ($candidate.loadImpact.rounds -ne 20 -or $candidate.loadSummary.Count -ne 4) { throw 'Missing paired observations' }
+    function Assert-BackgroundPackageResults { @{source=$source; modes=@{}; tests=@{passed=1}; warnings=@()} }
     Set-Content -LiteralPath (Join-Path $env:TEST_ROOT 'background-evidence.json') '{}'
     $runs = Read-CandidateRuns $env:TEST_ROOT $results $source @{}
     Assert-CandidateRunsUnchanged $env:TEST_ROOT $results $source @{} $runs
@@ -501,7 +531,7 @@ test('pilot evidence separates reports and detects a same-size build change', { 
         if ($_.Exception.Message -notlike 'The pilot evidence changed*') { throw }
     }
     foreach ($case in 'revision','count','bytes','missing','partial','short','altered','scope','stale','summary',
-        'launcher','host','test assembly','duplicate library') {
+        'launcher','host','test assembly','duplicate library','impact') {
         $record = $original | ConvertFrom-Json
         switch ($case) {
             'revision' { $record.source.head = 'f'*40 }
@@ -518,6 +548,7 @@ test('pilot evidence separates reports and detects a same-size build change', { 
             'test assembly' { $record.testHost.PSObject.Properties.Remove('SimpleFile.Tests.dll') }
             'duplicate library' { $record.files += @($record.files | Where-Object path -eq 'SimpleFile.Core.dll') }
             'summary' { $record.combinedLoad.samples[0].Round++ }
+            'impact' { $record.loadImpact.comparisons[0].allRounds.warn = $true }
         }
         $record | ConvertTo-Json -Depth 12 | Set-Content -LiteralPath $path
         try { $null = Read-CandidatePilot $results $source } catch { continue }

@@ -117,6 +117,15 @@ the production runtime against the payload and records the three package
 hashes, updater identity, enabled modes and skips. Add **-TestCommands**
 to include portable startup and command checks in that invocation.
 
+Review `runs.production.warnings` for publication and end-to-end slowdowns,
+grouped by route comparison and file size. The verifier derives these from
+the checked transfer samples. Separately inspect `runs.pilot.loadSummary`
+and [`runs.pilot.loadImpact`](MANAGED_UPDATE_PILOT.md) for copy latency
+during update staging, overlap counts and missing memory observations.
+A missing comparison means the run had too few pairs to assess. Rerun the
+pilot to generate the new measurements and the `CheckedSetup` test counts
+before combining results from this revision.
+
 This record identifies local test inputs. It cannot authenticate the
 reports, prove how a binary was built, verify ignored dependencies or
 replace plugin archive, signed release and installed lifecycle checks.

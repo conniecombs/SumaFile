@@ -168,7 +168,7 @@ export function projectSelections(ids, candidate, baselines, price) {
         identical: change.identical, wholeFile: change.wholeFile,
         reusedFiles: change.reused.length, changedFiles: change.changed.length,
         addedFiles: change.added.length, removedFiles: change.removed.length,
-        ...price?.direct(i, change),
+        ...price?.direct(i, change, { base, next }),
       };
     });
     const entry = { selected, candidateSha256: next.sha256, full: next.bytes, files: next.files.length, direct };

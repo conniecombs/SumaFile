@@ -12,7 +12,7 @@ import { compare, inventoryOf } from '../measure-updater-inventories.mjs';
 const hash = value => createHash('sha256').update(value).digest('hex');
 const encode = value => Buffer.from(JSON.stringify(value).replaceAll('é', '\\u00E9'));
 
-async function rehearsal(t) {
+async function rehearsal(t, encodeWhole = brotliCompressSync) {
   const parent = path.resolve(tmpdir());
   const dir = await mkdtemp(path.join(parent, 'sf-replay-'));
   t.after(async () => {
@@ -33,7 +33,7 @@ async function rehearsal(t) {
   const scan = { format: 2, candidate, direct, full: target.length };
   await save('inventories.json', scan);
   await save('rescan.json', { ...scan, scan: { wallMs: 1 } });
-  const body = brotliCompressSync(target);
+  const body = encodeWhole(target);
   const chunk = { Path: name, Codec: 'br-v1', Length: body.length, Sha256: hash(body),
     BaseLength: 0, BaseSha256: null };
   const price = body.length + encode(chunk).length;
@@ -77,6 +77,17 @@ test('reconstruction counts actual signed bytes for seven deliveries including e
   assert.equal(result.releaseQualified, false);
   assert.equal(result.results.length, 7);
   for (const sample of result.results) assert.equal(sample.totalBytes, body.length + result.metadata);
+});
+
+test('signed whole replacements must decode exactly even when saved output trees match', async t => {
+  const altered = await rehearsal(t, bytes => brotliCompressSync(Buffer.alloc(bytes.length, 5)));
+  await assert.rejects(checkReconstruction(altered.dir), /Fallback output digest differs/);
+  const shortened = await rehearsal(t, bytes => brotliCompressSync(bytes.subarray(1)));
+  await assert.rejects(checkReconstruction(shortened.dir), /Fallback output size differs/);
+  const oversized = await rehearsal(t, bytes => brotliCompressSync(Buffer.alloc(bytes.length + 1)));
+  await assert.rejects(checkReconstruction(oversized.dir), /Invalid or oversized Brotli fallback/);
+  const extra = await rehearsal(t, bytes => Buffer.concat([brotliCompressSync(bytes), Buffer.from([0])]));
+  await assert.rejects(checkReconstruction(extra.dir), /Unexpected Brotli suffix|Invalid or oversized Brotli fallback/);
 });
 
 test('reconstruction refuses changed inventory, signature, predecessor or signed path', async t => {

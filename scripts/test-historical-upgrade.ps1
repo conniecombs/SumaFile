@@ -55,8 +55,10 @@ if ($kind -eq 'MSI') {
     . "$PSScriptRoot\lib\plugin-staging.ps1"
     . "$PSScriptRoot\lib\msi-feature-tables.ps1"
     . "$PSScriptRoot\lib\msi-feature-map.ps1"
-    Get-MsiFeatureMap (Read-MsiFeatureTables $PreviousInstaller) $previous.Version | Out-Null
-    Get-MsiFeatureMap (Read-MsiFeatureTables $CandidateInstaller) $candidate.Version | Out-Null
+    $oldMap = Get-MsiFeatureMap (Read-MsiFeatureTables $PreviousInstaller) $previous.Version
+    $newMap = Get-MsiFeatureMap (Read-MsiFeatureTables $CandidateInstaller) $candidate.Version
+    $previous | Add-Member -NotePropertyName Payload -NotePropertyValue (Get-HistoricalMsiSelections $oldMap.Files)
+    $candidate | Add-Member -NotePropertyName Payload -NotePropertyValue (Get-HistoricalMsiSelections $newMap.Files)
 }
 $run = Join-Path $WorkRoot "run-$($plan.Id)"
 $inputs = Join-Path $run 'inputs'

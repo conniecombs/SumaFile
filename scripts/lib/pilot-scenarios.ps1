@@ -2,6 +2,28 @@
 # contract independent of test discovery, which can lose a whole test class.
 function Get-PilotScenarioRequirements($Modes) {
     $required = [ordered]@{
+        CheckedSetup = @{
+            'UpdateInstallGuardTests.OfferKeepsTheExactCheckedValuesAcrossConfirmation' = 2
+            'UpdateInstallGuardTests.InstallationProofTravelsFromTheResultToTheCheckedCommand' = 1
+            'UpdateInstallGuardTests.IncompleteOrNonInstallableReleasesOnlyOfferTheDownloadPage' = 1
+            'UpdateInstallGuardTests.OnlyKnownIdleCountsPermitAnUpdate' = 1
+            'UpdateInstallGuardTests.BlockCountsRunningAndWaitingTransfers' = 5
+            'UpdateInstallGuardTests.RechecksAfterSavingAndDownloadingBeforeVoluntaryShutdown' = 1
+            'UpdateInstallGuardTests.FailedSaveStopsTheUpdateBeforeLaunch' = 1
+            'UpdateInstallGuardTests.OnlyTheExactSettingsOperationMayBeExcludedFromTheHandoff' = 1
+            'UpdateInstallGuardTests.BackgroundSwitchRequiresCurrentWorkspaceAndIdleCountsThroughClose' = 1
+            'UpdateInstallGuardTests.TransferReadinessIsRequiredBeforeSavingAndClosingAndMayChangeDuringInspection' = 1
+            'UpdateSettingsCheckpointTests.ReadsClosedAndUncheckpointedWorkspacesWithoutCreatingOrModifyingSidecars' = 1
+            'UpdateSettingsCheckpointTests.NewDesktopCannotAcceptAmbiguousSettingsOrUseStartupDefaults' = 5
+            'UpdateSettingsCheckpointTests.MissingDatabaseAndPendingJournalNeverCreateOrRepairAProfile' = 1
+            'UpdateActivationTests.RejectsMalformedOrMissingChallenge' = 7
+            'UpdateActivationTests.AlternateLaunchConsumesChallengeWithoutResponding' = 5
+            'UpdateActivationTests.DamagedCheckpointCannotBecomeAPortableLaunch' = 3
+            'UpdateActivationTests.InvalidCheckedLaunchCannotFallBackToAnotherWriter' = 1
+            'UpdateActivationTests.StartupRefusesStaleConsentAndPreservesTheLatestUserWrites' = 1
+            'UpdateActivationTests.FirstResultWinsEvenIfStartupAndCloseOverlap' = 4
+            'UpdateActivationTests.SetupCanExitBeforeTheDesktopIsReady' = 1
+        }
         Publisher = @{
             ManagedTransactionPublisherRejectsInFlightOldFeed = 2
             ManagedTransactionPublisherCannotClearHoldOrRescue = 2
@@ -247,7 +269,8 @@ function Get-PilotTestSummary([xml] $Trx, $Modes) {
     foreach ($suite in (Get-PilotScenarioRequirements $Modes).GetEnumerator()) {
         $suites[$suite.Key] = 0
         foreach ($test in $suite.Value.GetEnumerator()) {
-            $name = 'SimpleFile.Tests.LocalCopyPilotTests.' + $test.Key
+            $name = if ($test.Key.Contains('.')) { 'SimpleFile.Tests.' + $test.Key }
+                else { 'SimpleFile.Tests.LocalCopyPilotTests.' + $test.Key }
             $cases = $methods[$name]
             $distinct = @($cases.testName | Sort-Object -Unique -CaseSensitive)
             if ($cases.Count -lt $test.Value -or $cases.Count -ne $distinct.Count -or

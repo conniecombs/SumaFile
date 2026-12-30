@@ -75,6 +75,10 @@ fn write_release(
 
 fn register(root: &Path, version: &str, choices: [bool; 6]) -> Registration {
     fs::write(root.join("uninstall.exe"), b"generated").unwrap();
+    registration(root, version, choices)
+}
+
+fn registration(root: &Path, version: &str, choices: [bool; 6]) -> Registration {
     Registration {
         location: root.display().to_string(),
         command: format!("\"{}\"", root.join("uninstall.exe").display()),

@@ -69,8 +69,13 @@ pub fn verify_setup_trial(checkpoint: &str) -> Result<(), String> {
 // Repeat the reader trial from the installed location. The caller keeps
 // the signed installed files pinned. Release the stopped transfer handles
 // before the ordinary desktop starts taking ownership of the profile.
-pub(super) fn verify_installed_readers(app: &Path, checkpoint: &str) -> Result<(), String> {
-    StoppedWorkspace::open(checkpoint)?.trial(|database| run_reader(app, database, checkpoint))
+pub(super) fn verify_installed_readers(app: &Path, checkpoint: &str) -> Result<PathBuf, String> {
+    let workspace = StoppedWorkspace::open(checkpoint)?;
+    let database = workspace.database.clone();
+    workspace.trial(|database| run_reader(app, database, checkpoint))?;
+    // The writable session must use the same resolved metadata location,
+    // including when the stopped service found a legacy database.
+    Ok(database)
 }
 
 fn run_reader(app: &Path, database: &Path, checkpoint: &str) -> io::Result<()> {

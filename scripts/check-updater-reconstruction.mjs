@@ -5,6 +5,7 @@ import { createHash, createPublicKey, verify } from 'node:crypto';
 import { lstat, open } from 'node:fs/promises';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { brotliDecompressSync } from 'node:zlib';
 import { readTrees } from './measure-updater-inventories.mjs';
 import { validateMeasurements } from './lib/updater-measurement-costs.mjs';
 
@@ -32,7 +33,22 @@ async function ordinary(observed, file, limit, inspect) {
   }
 }
 
-async function checkBody(observed, file, plan) {
+// The restored trees and the local signature alone cannot show that the
+// fallback still decodes. Check one bounded entry at a time. All non-patch
+// entries in direct plans must match their counterpart in the full plan.
+function checkFallback(compressed, target) {
+  let decoded;
+  try {
+    decoded = brotliDecompressSync(compressed, { info: true, maxOutputLength: target.bytes });
+  } catch (cause) {
+    throw new Error('Invalid or oversized Brotli fallback: ' + target.path, { cause });
+  }
+  assert.equal(decoded.engine.bytesWritten, compressed.length, 'Unexpected Brotli suffix: ' + target.path);
+  assert.equal(decoded.buffer.length, target.bytes, 'Fallback output size differs: ' + target.path);
+  assert.equal(digest(decoded.buffer), target.sha256, 'Fallback output digest differs: ' + target.path);
+}
+
+async function checkBody(observed, file, plan, targets) {
   await ordinary(observed, file, 2 ** 31, async handle => {
     assert.equal((await handle.stat()).size, plan.Length, 'Body length differs');
     const hash = createHash('sha256');
@@ -41,6 +57,7 @@ async function checkBody(observed, file, plan) {
     for (const part of plan.Entries) {
       assert.ok(Number.isSafeInteger(part.Length) && part.Length >= 0 && part.Length <= 64 * mib);
       const content = createHash('sha256');
+      const fallback = plan.Kind === 'full' && part.Codec === 'br-v1' ? Buffer.alloc(part.Length) : null;
       let remaining = part.Length;
       while (remaining > 0) {
         const { bytesRead } = await handle.read(buffer, 0, Math.min(remaining, buffer.length), null);
@@ -48,10 +65,12 @@ async function checkBody(observed, file, plan) {
         const chunk = buffer.subarray(0, bytesRead);
         hash.update(chunk);
         content.update(chunk);
+        if (fallback) chunk.copy(fallback, part.Length - remaining);
         remaining -= bytesRead;
         total += bytesRead;
       }
       assert.equal(content.digest('hex'), part.Sha256, 'Entry digest differs');
+      if (fallback) checkFallback(fallback, targets.get(part.Path));
     }
     assert.equal(total, plan.Length, 'Unexpected body suffix');
     assert.equal(hash.digest('hex'), plan.Sha256, 'Body digest differs');
@@ -141,6 +160,9 @@ export async function readVerifiedReconstruction(dir, pending = false) {
   assert.deepEqual(first, last, 'Input inventories changed');
   const costs = parse(await get(pending ? 'measurements.pending' : 'measurements.json'));
   validateMeasurements(scan, costs);
+  // Same output limits as DistributionArchive and PilotInventory.MaxFile.
+  assert.ok(scan.candidate.files.length <= 4096 && scan.candidate.bytes <= 1024 * mib &&
+    scan.candidate.files.every(file => file.bytes <= 64 * mib), 'Distribution exceeds rehearsal limits');
   assert.equal(costs.reconstructed, true);
   const signature = await get('replay.sig', 64);
   const keyBytes = await get('replay.spki', 256);
@@ -160,7 +182,7 @@ export async function readVerifiedReconstruction(dir, pending = false) {
     target: new Map(scan.candidate.files.map(f => [f.path, f])) };
   for (const [i, plan] of index.Plans.entries()) {
     checkPlan(i, plan, samples[i], scan, costs, evidence);
-    await checkBody(observed, path.join(root, 'body-' + i + '.bin'), plan);
+    await checkBody(observed, path.join(root, 'body-' + i + '.bin'), plan, evidence.target);
     results.push({ ...samples[i], totalBytes: metadata + plan.Length });
   }
   evidence.size();
@@ -173,7 +195,7 @@ export async function readVerifiedReconstruction(dir, pending = false) {
     key: digest(keyBytes), index: digest(raw), candidate: scan.candidate.sha256,
     files: scan.candidate.files.length, metadata, results,
   };
-  return { report, scan, measurements: costs };
+  return { report, scan, measurements: costs, plans: index.Plans };
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {

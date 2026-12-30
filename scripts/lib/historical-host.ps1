@@ -1,6 +1,7 @@
 #requires -Version 7.2
 # Host side only. Read package metadata without registering, extracting or
 # invoking either product. The guest writes exclusively to one case folder.
+. "$PSScriptRoot\historical-msi-payload.ps1"
 
 function Assert-HistoricalDirectory([string]$Path) {
     if ($Path -notmatch '^[A-Za-z]:\\[^:]+$' -or [IO.Path]::GetFullPath($Path) -cne $Path -or
@@ -99,6 +100,15 @@ function Read-HistoricalRunPlan([string]$CheckRun, [string]$PlanSha256, [switch]
     if ($plan.HostName -ine [Environment]::MachineName) { throw 'Run prepared for a different host.' }
     foreach ($package in $plan.Previous, $plan.Candidate) {
         Assert-HistoricalTextFields $package @('File','Version','Sha256')
+        if ($plan.Kind -ceq 'MSI') {
+            foreach ($set in @('Image') + @(Get-HistoricalCases 'MSI')) {
+                $membership = $package.Payload.$set
+                Assert-HistoricalDigestFields $membership @('PathsSha256')
+                if ($membership.FileCount -isnot [long] -or $membership.FileCount -le 0) {
+                    throw "Invalid MSI file count for $set."
+                }
+            }
+        }
     }
     Assert-HistoricalInputs $inputs $plan
     Assert-HistoricalDigestFields $plan @('PowerShellSha256')
@@ -175,6 +185,22 @@ function Assert-HistoricalSetupEvidence($Detail, [string]$Route) {
     }
 }
 
+function Assert-HistoricalMsiReceipts($Receipts, $Plan, [string]$Location) {
+    foreach ($step in 'Install','Repair','Upgrade','DowngradeRefused') {
+        $record = if ($step -in 'Install','Repair') { $Plan.Previous } else { $Plan.Candidate }
+        $receipt = $Receipts.$step
+        Assert-HistoricalDigestFields $receipt @('PathsSha256','ContentSha256','DesktopSha256')
+        Assert-HistoricalMsiMembership $receipt $record.Payload.$Location $step
+    }
+    foreach ($hash in 'ContentSha256','DesktopSha256') {
+        if ($Receipts.Install.$hash -ine $Receipts.Repair.$hash -or
+            $Receipts.Upgrade.$hash -ine $Receipts.DowngradeRefused.$hash -or
+            $Receipts.Install.$hash -ieq $Receipts.Upgrade.$hash) {
+            throw "Inconsistent MSI repair or upgrade payload for $hash."
+        }
+    }
+}
+
 function Read-HistoricalResult([string]$Folder, $Plan, [string]$Case, [string]$PlanSha256) {
     Assert-HistoricalDirectory $Folder
     $expected = @(Get-HistoricalEvidence $Plan.Kind $Case)
@@ -213,6 +239,7 @@ function Read-HistoricalResult([string]$Folder, $Plan, [string]$Case, [string]$P
             (Compare-Object @(Get-LifecycleFeatures $location) @($detail.SelectedFeatures) -CaseSensitive)) {
             throw "Incorrect MSI products or features for $Case."
         }
+        Assert-HistoricalMsiReceipts $detail.Payload $Plan $location
     } else {
         Assert-HistoricalSetupEvidence $detail $route
     }

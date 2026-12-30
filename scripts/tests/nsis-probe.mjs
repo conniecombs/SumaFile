@@ -4,13 +4,20 @@ import { existsSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'no
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
+export function nsisCompiler() {
+  if (process.platform !== 'win32') return;
+  return [process.env['ProgramFiles(x86)'], process.env.ProgramFiles]
+    .filter(Boolean).map(dir => join(dir, 'NSIS', 'makensis.exe')).find(path => existsSync(path));
+}
+
 // Compile only a decision probe with simulated inputs. Fail before compiling
 // if a fixture accidentally retains registry access or process control.
 export function compileNsisProbe(t, body) {
-  assert.doesNotMatch(body, /(?:advapi32|OpenProcess|TerminateProcess|WriteUninstaller|\bExec\w*|\b\w*Reg(?:Key|Str|DWORD|Value)|\bRMDir\b|\bDelete\b)/iu);
-  if (process.platform !== 'win32') return t.skip('Windows NSIS probe');
-  const compiler = [process.env['ProgramFiles(x86)'], process.env.ProgramFiles]
-    .filter(Boolean).map(dir => join(dir, 'NSIS', 'makensis.exe')).find(path => existsSync(path));
+  // The account gate reads only the current process identity. Keep registry
+  // access and every other advapi32 entry point out of executable probes.
+  const checked = body.replace(/advapi32::(?:GetTokenInformation|ConvertSidToStringSidW)\(/gu, '(');
+  assert.doesNotMatch(checked, /(?:advapi32|OpenProcess|TerminateProcess|WriteUninstaller|\bExec\w*|\b\w*Reg(?:Key|Str|DWORD|Value)|\bRMDir\b|\bDelete\b)/iu);
+  const compiler = nsisCompiler();
   if (!compiler) return t.skip('NSIS compiler unavailable');
   const dir = mkdtempSync(join(realpathSync.native(tmpdir()), 'sf-nsis-probe-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));

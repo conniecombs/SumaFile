@@ -164,6 +164,10 @@ test('package verification replays measurements and rejects stale or partial evi
     Assert-Report
     $runs = Read-CandidateRuns $dir $dir $source $payload
     if ($runs.production.sha256 -cne (Get-QualificationHash $proof)) { throw 'Missing background proof' }
+    $warnings = $runs.production.warnings
+    if ($warnings.Count -ne 4 -or @($warnings | Where-Object { !$_.severe -or $_.pair -cne 'stalledVsBackground' }).Count) {
+        throw 'Missing production slowdown observations'
+    }
     # Optional checks extend the record between the two reads.
     $runs.delivery = @{selections=64}
     $runs.transfer = @{passed=1}

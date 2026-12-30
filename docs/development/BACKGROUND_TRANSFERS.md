@@ -350,6 +350,27 @@ desktop use the same Core and IPC binaries. Use **-Desktop** with an
 absolute path to a verified Release payload to exercise the packaged
 desktop and workers using the same tests. Run from the same source revision.
 
+For an offline rehearsal when the plugin test tools are unavailable,
+build the same `BackgroundEngineTests` sources in the pilot test project.
+Choose a fresh local `$workRoot` on NTFS and set `$payload` to an existing
+desktop with the production service, engine and supervisor. Use the same
+checkout for both. With the required packages in your local NuGet cache,
+run the following from the repository root.
+
+~~~powershell
+$tests = Join-Path $workRoot 'test-host'
+$build = Join-Path $workRoot 'build'
+$packages = Join-Path $HOME '.nuget\packages'
+dotnet build tools/SumaFile.PilotTests -c Release -p:SumaFileBackgroundTests=true "-p:RestoreSources=$packages" -p:NuGetAudit=false --artifacts-path $build -o $tests
+if ($LASTEXITCODE) { throw 'Test build failed.' }
+./scripts/test-background-transfers.ps1 -Desktop $payload -Tests $tests -WorkRoot $workRoot -DesktopSmoke -InstallationGate -TransferLoad
+~~~
+
+The runner stages those tests with the specified runtime and selects only
+the production process suite. Run it separately from the managed pilot
+because the two modes contend for the account's writer lease. This route
+leaves the plugin archive and full solution checks open.
+
 The runner copies the build to a unique test directory and isolates app
 state. Keep **results/background-evidence.json** with **background.trx**
 and any transfer measurements. The report binds each option to completed

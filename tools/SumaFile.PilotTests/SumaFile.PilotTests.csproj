@@ -5,6 +5,9 @@
     <AssemblyName>SimpleFile.Tests</AssemblyName>
     <IsPackable>false</IsPackable>
     <IsTestProject>true</IsTestProject>
+    <!-- The shared entry point dispatches isolated writer and crash workers.
+         The test SDK's empty Main would silently skip those child processes. -->
+    <GenerateProgramFile Condition="'$(SumaFileBackgroundTests)' == 'true'">false</GenerateProgramFile>
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
     <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
@@ -17,6 +20,8 @@
     <ProjectReference Include="../../src-winui/SimpleFile.Core/SimpleFile.Core.csproj" />
     <Compile Include="../../src-winui/SimpleFile.Tests/LocalCopy*Tests.cs" />
     <Compile Include="../../src-winui/SimpleFile.Tests/UpdateActivationTests.cs" />
+    <Compile Include="../../src-winui/SimpleFile.Tests/UpdateInstallGuardTests.cs" />
+    <Compile Include="../../src-winui/SimpleFile.Tests/UpdateSettingsCheckpointTests.cs" />
     <Compile Include="../../src-winui/SimpleFile.Tests/NtfsTestFile.cs" />
     <Compile Include="../../src-winui/SimpleFile.Tests/PowerShellTestHost.cs" />
     <Compile Include="../../src-winui/SimpleFile.Tests/FakeExplorerBackend.cs" />
@@ -27,5 +32,13 @@
     <PackageReference Include="Microsoft.NET.Test.Sdk" Version="18.13.0" />
     <PackageReference Include="xunit" Version="2.9.3" />
     <PackageReference Include="xunit.runner.visualstudio" Version="4.0.2" PrivateAssets="all" />
+  </ItemGroup>
+  <!-- The production process runner supplies the real desktop and workers.
+       Keep its tests out of pilot discovery unless explicitly requested. -->
+  <ItemGroup Condition="'$(SumaFileBackgroundTests)' == 'true'">
+    <Compile Include="../../src-winui/SimpleFile.Tests/BackgroundEngineTests*.cs" />
+    <Compile Include="../../src-winui/SimpleFile.Tests/SyncShutdownTests.cs" />
+    <Compile Include="../../src-winui/SimpleFile.Tests/TransferTestFile.cs" />
+    <Compile Include="../../src-winui/SimpleFile.Tests/TransferLoadSample.cs" />
   </ItemGroup>
 </Project>

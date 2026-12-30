@@ -585,7 +585,10 @@ The runner records `pilot.trx` and `pilot-evidence.json` under a unique
 source hashes and staged binaries before and after the tests. A changed
 input invalidates that comparison. The [scenario requirements](../../scripts/lib/pilot-scenarios.ps1)
 check distinct passing test rows by name and requested mode. Missing,
-duplicate or skipped required cases invalidate the report. Full runs require
+duplicate or skipped required cases invalidate the report. Both maintenance
+and full runs require the `CheckedSetup` group. It covers the ordinary offer,
+voluntary shutdown, read-only settings, desktop challenge and refusal to
+reuse a checkpoint after user writes. Full runs require
 the [publication and recovery cases](ENGINE_PILOT.md#process-interruption-coverage)
 even when the maintenance-only checks pass. Skipped optional
 checks are counted from the individual results. The report also checks
@@ -752,6 +755,14 @@ recovery. Neither test enrolls the ZIP for managed updates.
   verifies the exact ticket against the reopened selection. Preserve both
   images and the selection on any ambiguity.
   Never overwrite the running launcher or silently downgrade.
+- `loadImpact` in the pilot report pairs each copy with the copy-only
+  control in its round. [The comparison](../../scripts/summarize-update-load.mjs)
+  reports the median change in admission time, host and worker CPU, and
+  missing worker memory samples. Review both the complete series and the
+  subset where the updater observed an unfinished copy. Fewer than three
+  overlapping pairs leave that comparison null. The shared transfer rule
+  flags 5% median throughput loss. A severe result requires at least 15%
+  median loss and at least 15% loss in three quarters of the pairs.
 - `combined-load.json` defaults to 20 rounds each of an 8 MiB copy alone and
   alongside full, whole-file and hybrid staging in rotated order. Each copy
   needs a published receipt and matching output hash. The nearest-rank p95

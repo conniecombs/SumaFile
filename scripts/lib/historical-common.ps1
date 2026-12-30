@@ -31,7 +31,7 @@ function Get-HistoricalHelpers([string]$Kind) {
     'msi-lifecycle.ps1','msi-feature-state.ps1','wix-msi.ps1'
     switch ($Kind) {
         'Setup' { 'historical-setup.ps1' }
-        'MSI'   { 'historical-msi.ps1' }
+        'MSI'   { 'historical-msi.ps1','historical-msi-payload.ps1','msi-image.ps1' }
         default { throw "Unsupported installer family $Kind." }
     }
 }

@@ -22,6 +22,7 @@ if ((Test-Path -LiteralPath "$previous\dist\winui\payload\$archive") -or
     throw 'Build a pre-tagger payload and a current payload first.'
 }
 . "$PSScriptRoot\lib\wix-msi.ps1"
+. "$PSScriptRoot\lib\nsis-lifecycle.ps1"
 $nonce = [guid]::NewGuid().ToString('N')
 $parent = (Resolve-Path -LiteralPath ([IO.Path]::GetTempPath())).Path.TrimEnd('\')
 # The temporary directory will be a literal in the private NSIS definition.
@@ -70,32 +71,7 @@ function New-Fixture([string]$Source, [string]$Label, [string]$Version) {
     New-SetupPluginStage -Marketplace "$payload\marketplace" -Destination $stage
 
     if ($Type -ne 'MSI') {
-        # Relocate the default and registry key. Omit shell links and the process
-        # stopper so the fixture can neither affect another copy nor relaunch.
-        $sourceText = [IO.File]::ReadAllText("$Source\packaging\winui\sumafile-winui.nsi")
-        $text = $sourceText.Replace('Software\Microsoft\Windows\CurrentVersion\Uninstall\SumaFile-WinUI', $nsisKey).
-            Replace('$LOCALAPPDATA\Programs\SumaFile-WinUI', $nsis).
-            Replace('!define MsiKey "Software\SumaFile\WinUI"', '!define MsiKey "' + $msiKey + '"').
-            Replace('SetCompressor /SOLID lzma', 'SetCompressor zlib')
-        if ($text.Contains('!include "SetupOwnership.nsh"') -and !$text.Contains('!define MsiKey "' + $msiKey + '"')) {
-            throw 'Unexpected MSI ownership key.'
-        }
-        foreach ($header in 'SetupOwnership.nsh','InstallationGate.nsh','UpdateHandoff.nsh','SetupHost.nsh') {
-            if ($text.Contains('!include "' + $header + '"')) {
-                Copy-Item -LiteralPath "$Source\packaging\winui\$header" -Destination $dir
-            }
-        }
-        $text = $text -replace '(?m)^.*\$(?:SMPROGRAMS|DESKTOP).*$',''
-        $text = $text -replace '(?ms)^Function \.onInstSuccess.*?^FunctionEnd',''
-        # This is a manual component test. Do not compile a service launcher
-        # or allow a checked handoff into the isolated registration fixture.
-        $text = $text -replace '(?m)^.*!insertmacro VerifyUpdate(?:Checkpoint|Source)\b.*$','      Abort'
-        $text = $text -replace '(?m)^.*(?:InstalledProcesses\.nsh|UpdateCheckpoint\.nsh|DefineProcessScan|DefineStopInstalledProcesses|Call (?:un\.)?(?:WaitFor|Stop)InstalledProcesses|Var WasRunning).*$',''
-        if (!$text.Contains('InstallDir "' + $nsis + '"') -or !$text.Contains('!define PluginKey "' + $nsisKey + '"') -or
-            $text -match 'SumaFile-WinUI|CreateShortCut|InstalledProcesses|VerifyUpdate(?:Checkpoint|Source)|\$LOCALAPPDATA|\$DESKTOP|\$SMPROGRAMS|\bExec(?:Wait|ToStack)?\b') {
-            throw 'Unexpected NSIS definition. Review fixture isolation before running.'
-        }
-        [IO.File]::WriteAllText("$dir\fixture.nsi", $text)
+        New-NsisLifecycleSource -SourceDirectory "$Source\packaging\winui" -Destination $dir -InstallDirectory $nsis -Id $nonce
         & $MakeNsis /V2 "/DVERSION=$Version" "/DNUMERIC_VERSION=$Version" "/DPAYLOAD=$payload" "/DSETUP_PLUGINS=$stage" "/DOUTFILE=$dir\setup.exe" "/DICON=$icon" "$dir\fixture.nsi"
         if ($LASTEXITCODE) { throw "NSIS compilation failed for $Label." }
     }

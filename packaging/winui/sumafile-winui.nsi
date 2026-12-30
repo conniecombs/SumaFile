@@ -5,6 +5,7 @@ Unicode True
 !include "Sections.nsh"
 !include "InstalledProcesses.nsh"
 !include "InstallationGate.nsh"
+!include "RegistrationGate.nsh"
 !include "UpdateHandoff.nsh"
 !include "SetupHost.nsh"
 !include "UpdateCheckpoint.nsh"
@@ -87,6 +88,7 @@ Var WasRunning
 !endif
 !define PluginKey "Software\Microsoft\Windows\CurrentVersion\Uninstall\SumaFile-WinUI"
 !define MsiKey "Software\SumaFile\WinUI"
+!define SetupRegistration "Global\SumaFile.Setup.v1"
 !insertmacro DefineSetupOwnership ""
 !insertmacro DefineSetupOwnership "un."
 !insertmacro DefineInstallationGate ""
@@ -223,6 +225,7 @@ SectionEnd
 Function .onInit
   ${GetParameters} $R0
   !insertmacro ParseUpdateHandoff
+  !insertmacro ReserveSetupRegistration
   ReadRegStr $R1 HKCU "${PluginKey}" "InstallLocation"
   !insertmacro LoadPlugin SevenZip
   !insertmacro LoadPlugin Remote
@@ -350,6 +353,7 @@ Section -Register
 SectionEnd
 
 Section "Uninstall"
+  !insertmacro ReserveSetupRegistration
   Call un.SetupOwnership
   ${If} $0 == "registered"
     Call un.EnterMaintenance

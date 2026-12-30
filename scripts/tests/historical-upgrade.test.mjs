@@ -42,14 +42,51 @@ test('PowerShell 7 refuses the guest entry point and both helpers on the host', 
     . ./scripts/lib/historical-msi.ps1
     . ./scripts/lib/historical-setup.ps1
     $p = @{
-      Previous='old'; Candidate='new'; FromVersion='0.8.0'; ToVersion='0.8.6'
+      Previous='old'; Candidate='new'
       WorkRoot=$work; EvidenceDir=$work; Location='Custom'
     }
     function Assert-HistoricalGuest { throw 'guest only' }
     function Start-Process { throw 'unexpected process' }
-    Refuses { Invoke-HistoricalMsi @p } 'guest only'
-    Refuses { Invoke-HistoricalSetup @p -Route Registry } 'guest only'
+    Refuses { Invoke-HistoricalMsi @p -Plan @{} } 'guest only'
+    Refuses { Invoke-HistoricalSetup @p -Route Registry -FromVersion '0.8.0' -ToVersion '0.8.6' } 'guest only'
     if (Get-ChildItem -LiteralPath $work -Force) { throw 'Host guard wrote files.' }
+  `);
+});
+
+test('MSI receipts cover the selected files and reject stale, substituted and altered bytes', windows, t => {
+  check(t, String.raw`
+    . ./scripts/lib/msi-lifecycle.ps1
+    . ./scripts/lib/msi-feature-state.ps1
+    . ./scripts/lib/historical-msi-payload.ps1
+    $map = [ordered]@{
+      'SumaFile.exe' = 'MainFeature'; 'resources/runtime.dll' = 'MainFeature'
+      'plugins/git.dll' = 'Git'; 'plugins/filemix.dll' = 'FileMix'
+    }
+    $sets = Get-HistoricalMsiSelections $map
+    if ($sets.Image.FileCount -ne 4 -or $sets.Default.FileCount -ne 3 -or
+        $sets.Default.PathsSha256 -ceq $sets.Custom.PathsSha256) { throw 'Incorrect feature selection.' }
+    $source = "$work\source"
+    $target = "$work\target"
+    foreach ($root in $source,$target) {
+      New-Item -ItemType Directory -Path "$root\resources","$root\plugins" | Out-Null
+      foreach ($path in $map.Keys) {
+        if ($root -eq $target -and $map[$path] -eq 'FileMix') { continue }
+        Set-Content -LiteralPath (Join-Path $root $path) -Value $path
+      }
+    }
+    $image = Get-HistoricalMsiFiles $source $sets.Image
+    Refuses { Get-HistoricalMsiFiles $target $sets.Image } 'membership'
+    Refuses { Get-HistoricalMsiFiles $target $sets.Custom } 'membership'
+    Set-Content -LiteralPath "$target\plugins\seed.txt" -Value 'private'
+    $seed = @{ 'plugins\seed.txt' = Get-HistoricalDigest "$target\plugins\seed.txt" }
+    $read = { Get-HistoricalMsiReceipt (Get-HistoricalMsiFiles $target $sets.Default $seed) $image }
+    $receipt = & $read
+    if ($receipt.FileCount -ne 3 -or $receipt.PathsSha256 -cne $sets.Default.PathsSha256 -or
+        $receipt.DesktopSha256 -ine (Get-HistoricalDigest "$target\SumaFile.exe")) { throw 'Bad MSI receipt.' }
+    Set-Content -LiteralPath "$target\resources\runtime.dll" -Value 'changed'
+    Refuses $read 'differs from the administrative image'
+    Set-Content -LiteralPath "$target\plugins\stale.dll" -Value 'old release'
+    Refuses $read 'membership'
   `);
 });
 
@@ -174,6 +211,15 @@ function Read-MsiFeatureTables($path) {
       $detail.PreviousProductCode = $plan.Previous.ProductCode
       $detail.CandidateProductCode = $plan.Candidate.ProductCode
       $detail.SelectedFeatures = @(Get-LifecycleFeatures $location)
+      $detail.Payload = @{}
+      foreach ($step in 'Install','Repair','Upgrade','DowngradeRefused') {
+        $record = if ($step -in 'Install','Repair') { $plan.Previous } else { $plan.Candidate }
+        $membership = $record.Payload.$location
+        $detail.Payload[$step] = @{
+          FileCount=$membership.FileCount; PathsSha256=$membership.PathsSha256
+          ContentSha256=$record.Sha256; DesktopSha256=$record.Sha256
+        }
+      }
     } else {
       if ($location -eq 'Custom') { $detail.InstallDir = 'C:\SumaTest\work\Historical SumaFile' }
       $detail.Route = $route
@@ -293,6 +339,14 @@ function Get-HistoricalIdentity($path) {
     $null = Write-GuestEvidence $jobs[0] 'Custom-Registry'
     $null = Write-GuestEvidence $jobs[1] 'Default' { $args[0].InstallDir = 'C:\SumaTest\work\Historical MSI' }
     Refuses $verify 'default installation path'
+    $null = Write-GuestEvidence $jobs[1] 'Default' { $args[0].Payload.Upgrade.PathsSha256 = '0' * 64 }
+    Refuses $verify 'membership for Upgrade'
+    $null = Write-GuestEvidence $jobs[1] 'Default' { $args[0].Payload.Install.FileCount = $true }
+    Refuses $verify 'membership for Install'
+    $null = Write-GuestEvidence $jobs[1] 'Default' { $args[0].Payload.Repair.ContentSha256 = '1' * 64 }
+    Refuses $verify 'inconsistent MSI repair'
+    $null = Write-GuestEvidence $jobs[1] 'Default' { $args[0].Payload.DowngradeRefused.DesktopSha256 = '2' * 64 }
+    Refuses $verify 'inconsistent MSI repair'
     $null = Write-GuestEvidence $jobs[1] 'Default'
     Add-Content -LiteralPath "$($jobs[-1].CheckRun)\results\Custom\repair.log" -Value 'changed'
     $published = [Collections.Generic.List[object]]::new()

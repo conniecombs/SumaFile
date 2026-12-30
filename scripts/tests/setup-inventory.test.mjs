@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { pin } from '../lib/plugin-inputs.mjs';
+import { planRequests } from '../lib/setup-delivery-pricing.mjs';
 import { installerLists } from '../lib/updater-components.mjs';
 import { compareSetupDelivery } from '../compare-setup-delivery.mjs';
 import { inventoryName, setupInventory, verifyInventory } from '../setup-inventory.mjs';
@@ -138,6 +139,16 @@ test('Setup delivery binds every reconstructed whole and delta path to the signe
   assert.equal(report.format, 2);
   assert.equal(report.releaseQualified, false);
   assert.equal(report.reconstruction.index, index);
+  const metadata = report.reconstruction.metadataBytes;
+  assert.equal(metadata, (await readFile(join(dir, 'inventories.json'))).length +
+    (await readFile(join(dir, 'replay.json'))).length + 64);
+  const all = report.selections.at(-1).direct;
+  const size = async n => (await readFile(join(dir, 'body-' + n + '.bin'))).length;
+  for (let i = 0; i < 3; i++) {
+    assert.deepEqual(all[i].bodyBytes, { full: await size(0), whole: await size(1 + 2 * i), delta: await size(2 + 2 * i) });
+    const rollback = sources[i].files.reduce((bytes, file) => bytes + file.bytes, 0);
+    assert.equal(all[i].retainedAndStagedBytes, rollback + report.selections.at(-1).full);
+  }
   assert.equal(report.selections.length, 64);
   assert.equal(report.selections.at(-1).fullCost, fullCost);
   assert.ok(report.selections[0].fullCost < fullCost);
@@ -149,8 +160,16 @@ test('Setup delivery binds every reconstructed whole and delta path to the signe
       assert.equal(row.wholeCost, row.selectedCost);
       assert.ok(row.selectedCost < choice.fullCost);
       assert.equal(row.addedFiles, Number(choice.selected.includes('com.sumafile.intelligentautotagger')));
+      assert.deepEqual(row.withDecoder, row.withoutDecoder);
+      const { full, whole, delta } = row.bodyBytes;
+      assert.equal(delta, whole);
+      assert.ok(full > whole);
+      assert.equal(row.noBaseRequestBytes, metadata + full);
+      assert.equal(row.withDecoder.estimatedBytes, metadata + row.bodyBytes[row.withDecoder.order[0]]);
     }
   }
+  const none = report.selections[0].direct[0].bodyBytes;
+  assert.ok(none.full < all[0].bodyBytes.full && none.whole < all[0].bodyBytes.whole);
   // Each alternative is coherent on its own. Neither can describe this run.
   sources.reverse();
   await assert.rejects(run(), /Setup predecessor 0.8.5/u);
@@ -160,4 +179,21 @@ test('Setup delivery binds every reconstructed whole and delta path to the signe
   await assert.rejects(run(), /differs from signed Setup inventory/u);
   await writeFile(join(dir, 'body-6.bin'), 'bad');
   await assert.rejects(run(), /Body length differs/u);
+});
+
+test('delivery prices include metadata once and retain smaller repairs after a failed delta', () => {
+  // The 5% threshold is inclusive for both direct representations.
+  const bodies = { full: 1900, whole: 1800, delta: 1705 };
+  assert.deepEqual(planRequests(100, bodies, true), {
+    order: ['delta', 'whole', 'full'], estimatedBytes: 1805, maxRequestedBytes: 5505,
+  });
+  const noDecoder = { order: ['whole', 'full'], estimatedBytes: 1900, maxRequestedBytes: 3800 };
+  assert.deepEqual(planRequests(100, bodies, false), noDecoder);
+  assert.deepEqual(planRequests(100, { ...bodies, delta: 1706 }, true), noDecoder);
+  const close = { ...bodies, whole: 1801 };
+  assert.deepEqual(planRequests(100, close, true).order, ['delta', 'whole', 'full']);
+  assert.deepEqual(planRequests(100, close, false).order, ['full']);
+  assert.deepEqual(planRequests(100, { ...bodies, whole: 1900 }, true).order, ['delta', 'full']);
+  assert.deepEqual(planRequests(20000, bodies, true).order, ['full']);
+  assert.deepEqual(planRequests(20000, { full: 10, whole: 0, delta: 0 }, true).order, ['whole', 'full']);
 });

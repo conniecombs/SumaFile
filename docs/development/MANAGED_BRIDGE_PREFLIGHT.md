@@ -56,6 +56,15 @@ verified path. A scan alone cannot fence legacy clients on a shared profile.
   final unquoted `/D=<running service folder>`. Three digests bind the saved
   settings, transfers and installed source to that handoff.
   The caller gets no setup completion or health result.
+* The [registration gate](../../packaging/winui/RegistrationGate.nsh)
+  coordinates Setup and Uninstall for the Windows account. Two fresh
+  installations in different folders would otherwise share one registration
+  and set of shortcuts. Setup reserves the account before reading component
+  choices. Uninstall reserves it before evaluating the registered path.
+  Windows releases the handle on process exit, including cancellation or
+  failure. A competing owner, missing identity or conflicting object stops
+  maintenance with code 3. This protects cooperating Setup versions only.
+  Older installers and Windows Installer do not participate.
 * The [installation gate](../../packaging/winui/InstallationGate.nsh)
   uses the same volume serial and directory file index as both launchers.
   The service gives Setup its account mode handle. Setup needs to claim
@@ -105,13 +114,16 @@ verified path. A scan alone cannot fence legacy clients on a shared profile.
 With Node, PowerShell 7 and NSIS on Windows, run
 
 ```powershell
-node --test scripts/tests/installer-ownership.test.mjs scripts/tests/installer-processes.test.mjs scripts/tests/installer-selection.test.mjs
+node --test scripts/tests/installer-ownership.test.mjs scripts/tests/installer-processes.test.mjs scripts/tests/installer-registration.test.mjs scripts/tests/installer-selection.test.mjs
 ```
 
 These tests compile the production decision logic against a synthetic
-registration and simulated process calls. They use disposable files.
-They do not run Setup, change HKCU or stop real applications. Check for
-skips when NSIS is unavailable.
+registration and simulated process calls. The account probe uses the current
+Windows SID and private, randomly named objects. It checks contention, object
+type conflicts and retry after release. Another check compiles the isolated
+[plugin lifecycle definition](../../scripts/lib/nsis-lifecycle.ps1)
+with inert payloads. The tests do not run Setup, change HKCU or stop real
+applications. Check for skips when NSIS is unavailable.
 
 The legacy checks do not authenticate the whole installation, prove
 identity across drive aliases or hold every path through extraction.

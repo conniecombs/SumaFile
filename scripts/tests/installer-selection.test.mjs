@@ -87,11 +87,12 @@ function selectionProbe(script, checked = false) {
 
   const init = body('Function .onInit', 'FunctionEnd');
   assert.deepEqual(init, [
-    '${GetParameters} $R0', '!insertmacro ParseUpdateHandoff', 'ReadRegStr $R1 HKCU "${PluginKey}" "InstallLocation"',
+    '${GetParameters} $R0', '!insertmacro ParseUpdateHandoff', '!insertmacro ReserveSetupRegistration',
+    'ReadRegStr $R1 HKCU "${PluginKey}" "InstallLocation"',
     ...plugins.map(name => '!insertmacro LoadPlugin ' + name), 'ClearErrors',
   ]);
-  // The separate handle-only installation probe executes the handoff parser.
-  init.splice(1, 2, 'StrCpy $INSTDIR "fixture"', 'ReadEnvStr $R1 SF_LOCATION');
+  // The handoff and account gate have separate compiled probes.
+  init.splice(1, 3, 'StrCpy $INSTDIR "fixture"', 'ReadEnvStr $R1 SF_LOCATION');
   const registration = body('Section -Register', 'SectionEnd');
   assert.deepEqual(registration.slice(0, 2), ['!insertmacro VerifyUpdateTarget', 'SetOutPath "$INSTDIR"']);
   const saves = registration.slice(2, 2 + plugins.length);
