@@ -1,4 +1,4 @@
-use super::{admission, directory, staging, Submit};
+use super::{admission, directory, staging};
 use std::fs::{self, File};
 use std::os::windows::fs::MetadataExt;
 use std::path::{Path, PathBuf};
@@ -9,14 +9,11 @@ pub(super) fn background(root: &Path) -> bool {
 }
 
 fn overlaps(a: &Path, b: &Path) -> Result<bool, String> {
+    fn name(part: std::path::Component<'_>) -> Result<&str, &'static str> {
+        part.as_os_str().to_str().ok_or("Invalid transfer path")
+    }
     for (left, right) in a.components().zip(b.components()) {
-        let name = |part: std::path::Component<'_>| {
-            part.as_os_str()
-                .to_str()
-                .map(str::to_owned)
-                .ok_or("Invalid transfer path")
-        };
-        if !admission::same_name(&name(left)?, &name(right)?)? {
+        if !admission::same_name(name(left)?, name(right)?)? {
             return Ok(false);
         }
     }
@@ -119,25 +116,22 @@ fn relative<'a>(base: &Path, raw: &'a str) -> Result<(&'a str, bool), String> {
     last.ok_or_else(|| "Missing copy name".into())
 }
 
-pub(super) fn validate_scope(root: &Path, request: &Submit) -> Result<bool, String> {
+pub(super) fn validate_scope(root: &Path, source: &str, destination: &str) -> Result<bool, String> {
     // Historical v4 proposals allowed names that the nested picker hides.
     // Preserve their original scope for recovery and Undo.
-    if let Some(name) = Path::new(&request.source)
-        .file_name()
-        .and_then(|part| part.to_str())
-    {
+    if let Some(name) = Path::new(source).file_name().and_then(|part| part.to_str()) {
         if !background(root)
             && !name.contains(':')
             && !name.ends_with(['.', ' '])
-            && root.join("input").join(name).to_str() == Some(request.source.as_str())
-            && root.join("output").join(name).to_str() == Some(request.destination.as_str())
+            && root.join("input").join(name).to_str() == Some(source)
+            && root.join("output").join(name).to_str() == Some(destination)
         {
             return Ok(false);
         }
     }
-    let (source, from_child) = selected(root, "input", &request.source)?;
-    let (destination, to_child) = selected(root, "output", &request.destination)?;
-    if source != destination || admission::same_name(&request.source, &request.destination)? {
+    let (from, from_child) = selected(root, "input", source)?;
+    let (to, to_child) = selected(root, "output", destination)?;
+    if from != to || admission::same_name(source, destination)? {
         return Err("The copy must keep its original file name".into());
     }
     Ok(from_child || to_child)
@@ -350,14 +344,10 @@ mod tests {
         }
         assert!(!admission::pending_overlap(r"R:\out\bar\x", r"R:\out\bar\y").unwrap());
         let root = Path::new(r"R:\work");
-        let mut proposal = Submit {
-            operation_id: String::new(),
-            source: r"R:\work\input\item.txt".into(),
-            destination: r"R:\work\output\item.txt".into(),
-        };
-        assert!(!validate_scope(root, &proposal).unwrap());
-        proposal.source = r"R:\work\input\写真\🌿\item.txt".into();
-        assert!(validate_scope(root, &proposal).unwrap());
+        let destination = r"R:\work\output\item.txt";
+        assert!(!validate_scope(root, r"R:\work\input\item.txt", destination).unwrap());
+        let source = r"R:\work\input\写真\🌿\item.txt";
+        assert!(validate_scope(root, source, destination).unwrap());
         for suffix in [
             r"sub\..\item.txt",
             r"sub\\item.txt",
@@ -372,11 +362,11 @@ mod tests {
             r"LPT²\item.txt",
             r"other.txt",
         ] {
-            proposal.destination = format!(r"R:\work\output\{suffix}");
-            assert!(validate_scope(root, &proposal).is_err(), "{suffix}");
+            let target = format!(r"R:\work\output\{suffix}");
+            assert!(validate_scope(root, source, &target).is_err(), "{suffix}");
         }
-        proposal.destination = format!(r"R:\work\output\{}item.txt", r"a\".repeat(33));
-        assert!(validate_scope(root, &proposal).is_err());
+        let target = format!(r"R:\work\output\{}item.txt", r"a\".repeat(33));
+        assert!(validate_scope(root, source, &target).is_err());
         assert!(
             admission::pending_overlap(r"R:\output\old\ITEM.TXT", r"R:\output\new\item.txt")
                 .unwrap()

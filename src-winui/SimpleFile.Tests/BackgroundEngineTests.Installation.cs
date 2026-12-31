@@ -39,6 +39,20 @@ public sealed partial class BackgroundEngineTests
             Assert.Equal(expected, probe.ExitCode);
         }
 
+        async Task RejectService(string reason)
+        {
+            using var service = Process.Start(new ProcessStartInfo(Path.Combine(app, "simplefile-service.exe"))
+            {
+                UseShellExecute = false, CreateNoWindow = true, RedirectStandardInput = true, RedirectStandardError = true,
+                ArgumentList = { "--pipe-name", "SumaFile.Test." + Guid.NewGuid().ToString("N") },
+            })!;
+            containment.Assign(service);
+            service.StandardInput.Close();
+            await service.WaitForExitAsync(ct);
+            Assert.NotEqual(0, service.ExitCode);
+            Assert.Contains(reason, await service.StandardError.ReadToEndAsync(ct));
+        }
+
         Assert.Equal(FileRevision.InstallationKey(app), FileRevision.InstallationKey(Path.Combine(app, "..", "APP")));
         Assert.NotEqual(FileRevision.InstallationKey(app), FileRevision.InstallationKey(root));
         await Probe(0);
@@ -62,16 +76,7 @@ public sealed partial class BackgroundEngineTests
                 Assert.True(ready.WaitOne(5000));
                 Assert.Throws<IOException>(WriterModeGate.EnterInstallation);
                 await Probe(3);
-                using var service = Process.Start(new ProcessStartInfo(Path.Combine(app, "simplefile-service.exe"))
-                {
-                    UseShellExecute = false, CreateNoWindow = true, RedirectStandardInput = true, RedirectStandardError = true,
-                    ArgumentList = { "--pipe-name", "SumaFile.Test." + Guid.NewGuid().ToString("N") },
-                })!;
-                containment.Assign(service);
-                service.StandardInput.Close();
-                await service.WaitForExitAsync(ct);
-                Assert.NotEqual(0, service.ExitCode);
-                Assert.Contains("maintenance", await service.StandardError.ReadToEndAsync(ct));
+                await RejectService("maintenance");
             }
             finally
             {
@@ -81,6 +86,18 @@ public sealed partial class BackgroundEngineTests
             Assert.Equal(0, setup.ExitCode);
         }
         await Probe(0);
+        // Simulate loss of Setup's exclusive handle during replacement.
+        // Neither launcher may consume the marker or prevent repair.
+        var pending = Path.Combine(app, "SumaFile.Setup.pending");
+        Assert.Equal(PathExistence.Missing, NativePath.Existence(pending));
+        Directory.CreateDirectory(pending);
+        try
+        {
+            Assert.Contains("signed SumaFile Setup", Assert.Throws<IOException>(WriterModeGate.EnterInstallation).Message);
+            await RejectService("signed SumaFile Setup");
+            await Probe(0);
+        }
+        finally { Directory.Delete(pending); }
         using (WriterModeGate.EnterInstallation()) { }
         Checked("installation gate");
         await CheckSetupCheckpointAsync(root, app, ct);

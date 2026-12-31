@@ -62,7 +62,7 @@ internal static class LocalCopyReplay
                 foreach (var saved in earlier) projection.RequireExisting(saved);
                 foreach (var change in page.Entries)
                 {
-                    RecordChange(db, change);
+                    projection.RecordChange(change);
                     if (change.Receipt is { } receipt)
                     {
                         projection.Write(receipt);
@@ -240,30 +240,4 @@ internal static class LocalCopyReplay
         "acknowledged" => 3,
         _ => throw new InvalidDataException("Unknown local copy change."),
     };
-
-    private static void RecordChange(LocalDatabase db, LocalCopyChange change)
-    {
-        var phase = Phase(change.State);
-        // A terminal change or ACK may follow its predecessor on another page. Verify it
-        // inside the page transaction even when another window already committed the page.
-        if (phase > 1)
-        {
-            using var prior = db.Prepare("""
-                SELECT 1 FROM copy_replay_events WHERE operation_id=? AND phase=? AND sequence<?
-                """);
-            if (!prior.Bind(1, change.OperationId).Bind(2, phase - 1).Bind(3, change.Sequence).Read())
-                throw new InvalidDataException("Missing prior local copy change.");
-        }
-        using var insert = db.Prepare("""
-            INSERT INTO copy_replay_events(sequence,operation_id,phase,state)
-            VALUES(?,?,?,?) ON CONFLICT DO NOTHING
-            """);
-        insert.Bind(1, change.Sequence).Bind(2, change.OperationId).Bind(3, phase).Bind(4, change.State).Run();
-        if (db.Changes != 0) return;
-        using var saved = db.Prepare("""
-            SELECT 1 FROM copy_replay_events WHERE sequence=? AND operation_id=? AND phase=? AND state=?
-            """);
-        if (!saved.Bind(1, change.Sequence).Bind(2, change.OperationId).Bind(3, phase).Bind(4, change.State).Read())
-            throw new InvalidDataException("A previously recorded local copy change was replaced.");
-    }
 }

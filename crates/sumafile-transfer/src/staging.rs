@@ -230,16 +230,22 @@ pub fn undo_revision(path: &Path, expected: Option<FileIdentity>) -> Option<Stri
 /// Record a new folder before its contents and inherited timestamps change.
 #[cfg(windows)]
 pub fn directory_revision(path: &Path) -> Option<(FileIdentity, String)> {
-    let file = open_for_identity(path).ok()?;
-    let identity = file_id_from_handle(&file)?;
-    Some((identity, handle_revision(&file, identity)?))
+    identity_and_revision(&open_for_identity(path).ok()?)
+}
+
+/// Bind a revision to the exact ID observed on the open file. Call again
+/// after a rename or a pause rather than carrying this observation across it.
+#[cfg(windows)]
+pub fn identity_and_revision(file: &fs::File) -> Option<(FileIdentity, String)> {
+    let identity = file_id_from_handle(file)?;
+    Some((identity, handle_revision(file, identity)?))
 }
 
 /// Called after a successful rename by handle. Looking up the name again here
 /// both costs an extra open and can accidentally adopt a replacement.
 #[cfg(windows)]
 pub fn published_revision(file: &fs::File) -> Option<String> {
-    handle_revision(file, file_id_from_handle(file)?)
+    identity_and_revision(file).map(|(_, revision)| revision)
 }
 
 #[cfg(windows)]

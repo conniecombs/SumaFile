@@ -31,7 +31,7 @@
 ; An unsigned target may be used manually, never for this checked handoff.
 !macro VerifyUpdateSource
   !ifdef SETUP_INVENTORY
-    nsExec::ExecToStack /TIMEOUT=120000 '"$PLUGINSDIR\checkpoint\simplefile-service.exe" --verify-setup-source $UpdateSource'
+    nsExec::ExecToStack /TIMEOUT=240000 '"$PLUGINSDIR\checkpoint\simplefile-service.exe" --verify-setup-source $UpdateCheckpoint $UpdateSource'
     Pop $0
     Pop $UpdateContinuity
     StrCmp $0 "0" 0 sourceFailed

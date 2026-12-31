@@ -1,12 +1,11 @@
 #requires -Version 7
-# Older updaters identify Setup by this file alone. Only NSIS may add it,
-# after the shared payload is built.
+# Only NSIS owns the uninstaller and the interrupted-update marker.
 function Assert-WinUIPayloadOwnership {
     param([Parameter(Mandatory = $true)][string]$Path)
 
     foreach ($entry in Get-ChildItem -LiteralPath $Path -Force -ErrorAction Stop) {
-        if ($entry.Name.TrimEnd([char[]]' .') -ieq 'uninstall.exe') {
-            throw "The payload root '$Path' contains uninstall.exe, which is reserved for NSIS."
+        if ($entry.Name.TrimEnd([char[]]' .') -in 'uninstall.exe','SumaFile.Setup.pending') {
+            throw "The payload root '$Path' contains $($entry.Name), which is reserved for NSIS."
         }
     }
 }

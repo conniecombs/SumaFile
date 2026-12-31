@@ -43,7 +43,11 @@ fn check(tx: &Transaction<'_>, indexed: bool) -> Result<(), String> {
     } else {
         "SELECT EXISTS(SELECT 1 FROM main.sqlite_schema WHERE type='trigger')"
     };
-    let unexpected: bool = tx.query_one(sql, [], |row| row.get(0)).map_err(error)?;
+    let unexpected: bool = tx
+        .prepare_cached(sql)
+        .map_err(error)?
+        .query_one([], |row| row.get(0))
+        .map_err(error)?;
     if unexpected {
         return Err("Unsupported trigger in transfer storage".into());
     }

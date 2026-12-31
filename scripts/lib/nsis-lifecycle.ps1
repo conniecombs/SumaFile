@@ -28,7 +28,8 @@ function New-NsisLifecycleSource {
     $text = $text -replace '(?m)^.*\$(?:SMPROGRAMS|DESKTOP).*$',''
     $text = $text -replace '(?ms)^Function \.onInstSuccess.*?^FunctionEnd',''
     $text = $text -replace '(?m)^.*!insertmacro VerifyUpdate(?:Checkpoint|Source)\b.*$','      Abort'
-    $text = $text -replace '(?m)^ *!insertmacro VerifyUpdateTarget *\r?$',''
+    $text = $text -replace '(?m)^ *!insertmacro (?:VerifyUpdateTarget|(?:Begin|Finish)UpdateAdmission) *\r?$',''
+    $text = $text -replace '(?m)^!include "UpdateAdmission\.nsh"\r?$',''
     $text = $text -replace '(?m)^.*(?:InstalledProcesses\.nsh|UpdateCheckpoint\.nsh|DefineProcessScan|DefineStopInstalledProcesses|Call (?:un\.)?(?:WaitFor|Stop)InstalledProcesses|Var WasRunning).*$',''
     if (!$text.Contains('InstallDir "' + $InstallDirectory + '"') -or !$text.Contains('!define PluginKey "' + $nsisKey + '"') -or
         $text -match 'SumaFile-WinUI|Global\\SumaFile\.Setup\.|CreateShortCut|InstalledProcesses|VerifyUpdate|ActivateCheckedSetup|\$LOCALAPPDATA|\$DESKTOP|\$SMPROGRAMS|\bExec(?:Wait|ToStack)?\b') {

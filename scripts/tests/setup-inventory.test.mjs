@@ -65,7 +65,7 @@ test('Setup signs exact host and optional paths, bytes and version independently
 
 test('a shared inventory, missing service, unknown files or altered plugin cannot be signed', async t => {
   const { payload, extra, build } = await fixture(t);
-  for (const name of [inventoryName, 'uninstall.exe']) {
+  for (const name of [inventoryName, 'uninstall.exe', 'SumaFile.Setup.pending']) {
     const path = join(payload, name);
     await writeFile(path, 'stale');
     await assert.rejects(build(), /reserved/u);

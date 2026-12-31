@@ -31,7 +31,7 @@ public sealed partial class LocalCopyPilotTests
             if (pending.IsCompleted) await pending;
             Assert.False(pending.IsCompleted);
             var monitor = new LocalCopyMonitor(id);
-            await monitor.RefreshAsync(client, f.Profile, ct);
+            Assert.Null(await monitor.RefreshAsync(client, f.Profile, ct));
             var sample = Assert.IsType<LocalCopyProgress>(monitor.Progress);
             Assert.True(sample.Active);
             Assert.Equal(payload.LongLength, sample.TotalBytes);
@@ -55,7 +55,9 @@ public sealed partial class LocalCopyPilotTests
             var receipt = await pending;
             Assert.Equal(early ? "cancelledBeforeStart" : "published", receipt.Reason);
             Assert.Equal(!early, receipt.UndoEligible);
-            await monitor.RefreshAsync(client, f.Profile, ct);
+            var transfer = await monitor.RefreshAsync(client, f.Profile, ct);
+            Assert.Equal(LocalCopyPilot.ReadTransfer(f.Profile, id, ct), transfer);
+            Assert.True(transfer!.Accepted);
             Assert.Equal(receipt, monitor.Snapshot?.Receipt);
             Assert.Null(monitor.Progress);
             Assert.True((await client.GetLocalCopyAdmissionAsync(ct)).Drained);

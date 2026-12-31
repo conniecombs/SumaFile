@@ -75,6 +75,9 @@ test('the shared payload guard refuses a root marker and leaves nested files alo
   rmSync(marker);
   mkdirSync(marker);
   assert.notEqual(check().status, 0);
+  rmSync(marker, { recursive: true });
+  mkdirSync(join(dir, 'SumaFile.Setup.pending'));
+  assert.notEqual(check().status, 0);
   assert.equal(readFileSync(join(nested, 'uninstall.exe'), 'utf8'), 'nested');
 });
 
@@ -108,7 +111,7 @@ test('checked updates run the new readers from private staging and refuse a fail
   assert.doesNotMatch(host + checkpoint, /\$INSTDIR|WriteReg|RMDir|Delete |StopInstalledProcesses/u);
   assert.match(checkpoint, /!ifdef SETUP_INVENTORY\s+!insertmacro ExtractSetupHost "\$PLUGINSDIR\\checkpoint"[\s\S]*?IfErrors checkpointFailed\s+nsExec::ExecToStack .*"\$PLUGINSDIR\\checkpoint\\simplefile-service\.exe" --verify-setup-trial \$UpdateCheckpoint/u);
   assert.match(checkpoint, /StrCmp \$0 "0" checkpointPassed\s+checkpointFailed:\s+SetErrorLevel 6\s+Abort /u);
-  assert.match(checkpoint, /!macro VerifyUpdateSource\s+!ifdef SETUP_INVENTORY\s+nsExec::ExecToStack .*"\$PLUGINSDIR\\checkpoint\\simplefile-service\.exe" --verify-setup-source \$UpdateSource'\s+Pop \$0\s+Pop \$UpdateContinuity\s+StrCmp \$0 "0" 0 sourceFailed/u);
+  assert.match(checkpoint, /!macro VerifyUpdateSource\s+!ifdef SETUP_INVENTORY\s+nsExec::ExecToStack .*"\$PLUGINSDIR\\checkpoint\\simplefile-service\.exe" --verify-setup-source \$UpdateCheckpoint \$UpdateSource'\s+Pop \$0\s+Pop \$UpdateContinuity\s+StrCmp \$0 "0" 0 sourceFailed/u);
   assert.match(checkpoint, /!insertmacro RequireUpdateHex \$UpdateContinuity 64 sourceFailed\s+Goto sourcePassed\s+sourceFailed:\s+!endif\s+SetErrorLevel 6\s+Abort /u);
   assert.match(checkpoint, /SetOutPath "\$PLUGINSDIR\\checkpoint"\s+IfErrors targetFailed\s+nsExec::ExecToStack .*"\$PLUGINSDIR\\checkpoint\\simplefile-service\.exe" --verify-setup-target \$UpdateCheckpoint \$UpdateContinuity'/u);
   assert.match(nsis, /Section -Register\s+!insertmacro VerifyUpdateTarget\s+SetOutPath "\$INSTDIR"\s+!insertmacro SavePlugin/u);

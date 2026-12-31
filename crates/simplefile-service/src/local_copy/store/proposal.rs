@@ -2,7 +2,7 @@
 //! without opening either data volume. Live validation belongs to admission.
 
 use super::{checksum, storage_error};
-use crate::local_copy::{self, catalog, folder, membership, scope};
+use crate::local_copy::{catalog, folder, membership, scope};
 use rusqlite::{params, Connection};
 use std::path::Path;
 
@@ -132,39 +132,36 @@ impl Proposal {
     }
 
     pub(super) fn read(db: &Connection, operation_id: &str) -> Result<Self, String> {
-        let proposal = Self::identity(db, operation_id)?;
+        let (proposal, attempt_tables) = Self::identity(db, operation_id)?;
         // The acceptance flag and attempt table must agree after recovery.
-        let has_attempt: i64 = db
-            .query_one(
-                "SELECT count(*) FROM sqlite_schema
-                 WHERE type='table' AND name='copy_attempt'",
-                [],
-                |row| row.get(0),
-            )
-            .map_err(storage_error)?;
-        if proposal.accepted != has_attempt {
+        if proposal.accepted != attempt_tables {
             return Err("Damaged or mismatched local copy proposal".into());
         }
         Ok(proposal)
     }
 
-    pub(super) fn identity(db: &Connection, operation_id: &str) -> Result<Self, String> {
+    // The same ticket is checked at claim, attach, acceptance, promotion
+    // and settlement. Reuse the SQL, never the rows from a previous check.
+    pub(super) fn identity(db: &Connection, operation_id: &str) -> Result<(Self, i64), String> {
         let version: i64 = db
             .query_one("PRAGMA user_version", [], |row| row.get(0))
             .map_err(storage_error)?;
-        let guarded: bool = db
-            .query_one(
-                "SELECT EXISTS(SELECT 1 FROM main.sqlite_schema WHERE type='table' AND name='skip_choice')",
-                [],
-                |row| row.get(0),
+        let (guarded, attempt_tables): (bool, i64) = db
+            .prepare_cached(
+                "SELECT count(*) FILTER (WHERE name='skip_choice')>0,
+                        count(*) FILTER (WHERE name='copy_attempt')
+                 FROM main.sqlite_schema WHERE type='table'",
             )
+            .map_err(storage_error)?
+            .query_one([], |row| Ok((row.get(0)?, row.get(1)?)))
             .map_err(storage_error)?;
         if guarded != (version == 6) {
             return Err("Mismatched skip-only proposal".into());
         }
         let choice = guarded.then(|| SkipChoice::read(db)).transpose()?;
         let layout = choice.as_ref().map_or(version, |choice| choice.layout);
-        Self::read_layout(db, operation_id, layout, choice)
+        let proposal = Self::read_layout(db, operation_id, layout, choice)?;
+        Ok((proposal, attempt_tables))
     }
 
     fn read_layout(
@@ -180,7 +177,9 @@ impl Proposal {
             _ => return Err("Unsupported local copy proposal layout".into()),
         };
         let mut proposal = db
-            .query_one(fields, [], |row| {
+            .prepare_cached(fields)
+            .map_err(storage_error)?
+            .query_one([], |row| {
                 Ok(Self {
                     id: row.get(0)?,
                     source: row.get(1)?,
@@ -289,7 +288,8 @@ impl Proposal {
                 return Ok((Self::read_layout(db, id, layout, None)?, true));
             }
         }
-        Ok((Self::identity(db, id)?, version == 6))
+        let (proposal, _) = Self::identity(db, id)?;
+        Ok((proposal, version == 6))
     }
 
     // Convert a reviewed skip to the ordinary receipt layout only inside
@@ -364,14 +364,7 @@ impl Proposal {
         if self.reviewed.is_some() {
             return scope::validate_replacement(root, &self.source, &self.destination);
         }
-        let nested = local_copy::validate_scope(
-            root,
-            &local_copy::Submit {
-                operation_id: self.id.clone(),
-                source: self.source.clone(),
-                destination: self.destination.clone(),
-            },
-        )?;
+        let nested = scope::validate_scope(root, &self.source, &self.destination)?;
         if (nested || self.action != Action::Copy) != self.selection.is_some() {
             return Err("Wrong ticket version for this copy scope".into());
         }

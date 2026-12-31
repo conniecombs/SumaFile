@@ -36,12 +36,31 @@ internal static class WriterModeGate
 
     internal static SafeWaitHandle EnterInstallation(string directory)
     {
+        directory = Path.GetFullPath(directory);
         var key = FileRevision.InstallationKey(directory);
         var lease = CreateEventExW(IntPtr.Zero, key, 0, Synchronize);
-        if (!lease.IsInvalid) return lease;
-        var error = new Win32Exception(Marshal.GetLastPInvokeError());
-        lease.Dispose();
-        throw new IOException("Cannot open this installation. Wait for SumaFile maintenance to finish.", error);
+        if (lease.IsInvalid)
+        {
+            var error = new Win32Exception(Marshal.GetLastPInvokeError());
+            lease.Dispose();
+            throw new IOException("Cannot open this installation. Wait for SumaFile maintenance to finish.", error);
+        }
+        try { RequireCompletedSetup(directory); return lease; }
+        catch { lease.Dispose(); throw; }
+    }
+
+    // Setup's mutex disappears on a crash. Check the durable marker only
+    // after joining the shared event, without following a final link.
+    private static void RequireCompletedSetup(string directory)
+    {
+        const string repair = "Cannot confirm this installation. Run the signed SumaFile Setup again to repair it.";
+        try { _ = File.GetAttributes(Path.Combine(directory, "SumaFile.Setup.pending")); }
+        catch (FileNotFoundException) { return; }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            throw new IOException(repair, e);
+        }
+        throw new IOException(repair);
     }
 
     internal static SafeWaitHandle EnterOrdinary()

@@ -2,6 +2,7 @@
 //! No registry writes, installed executable or real Setup are involved.
 use super::*;
 use crate::APP_DISPLAY_VERSION as NEW;
+use activation::Check;
 use inventory::Phase::{Original, Replaced};
 
 const OLD: &str = "0.0.1";
@@ -13,7 +14,8 @@ fn readiness_requires_the_same_owner_and_inventory_after_the_first_writes() {
     with_fixture(|root, signer, public| {
         write_release(root, signer, NEW, MIXED, &[]);
         let owner = register(root, NEW, MIXED);
-        let installed = inventory::Installation::open(root, NEW, MIXED, public).unwrap();
+        let installed =
+            inventory::Installation::open(root, NEW, MIXED, public, Admission::Current).unwrap();
         let current = || Some(registration(root, NEW, MIXED));
         let settings = root.join("plugins-data");
         assert!(checked_startup(&owner, &installed, || None, || panic!("lost owner")).is_err());
@@ -55,30 +57,51 @@ fn activation_binds_the_checked_target_across_registration() {
             .unwrap()
             .proof;
         write_release(&installed, signer, NEW, MIXED, &[]);
+        let marker = installed.join(inventory::PENDING);
+        assert!(old.transition(&trial, public, Replaced, &proof).is_none());
+        fs::create_dir(&marker).unwrap();
         let activation = old
             .transition(&trial, public, Replaced, &proof)
             .unwrap()
             .installed
             .activation_proof()
             .unwrap();
-        assert!(old.activation(&activation, public).is_none());
+        let host = inventory::Trial::open(&trial, public).unwrap();
+        let active = |owner: &Registration, proof| {
+            owner
+                .generation(&host, public, Check::Activation(proof))
+                .is_some()
+        };
+        assert!(!active(&old, &activation));
         fs::rename(installed.join("uninstall.exe"), root.join("saved.exe")).unwrap();
         let mut current = register(&installed, NEW, MIXED);
         fs::write(installed.join("uninstall.exe"), b"new uninstaller").unwrap();
-        assert!(current.activation(&activation, public).is_some());
-        assert!(current.activation(&proof, public).is_none());
+        assert!(!active(&current, &activation));
+        assert!(current.verify(None, public).is_none());
+        assert!(current
+            .generation(&host, public, Check::Registration(&proof))
+            .is_none());
+        assert!(current
+            .generation(&host, public, Check::Registration(&activation))
+            .is_some());
+        fs::remove_dir(marker).unwrap();
+        assert!(current
+            .generation(&host, public, Check::Registration(&activation))
+            .is_none());
+        assert!(active(&current, &activation));
+        assert!(!active(&current, &proof));
         current.msi = Some(current.location.clone());
-        assert!(current.activation(&activation, public).is_none());
+        assert!(!active(&current, &activation));
         current.msi = None;
         current.choices[0] = false;
-        assert!(current.activation(&activation, public).is_none());
+        assert!(!active(&current, &activation));
         current.choices = MIXED;
         // A different file with the same bytes still breaks continuity.
         let app = installed.join("SumaFile.exe");
         let other = root.join("replaced.exe");
         fs::rename(&app, &other).unwrap();
         fs::copy(other, app).unwrap();
-        assert!(current.activation(&activation, public).is_none());
+        assert!(!active(&current, &activation));
     });
 }
 
@@ -109,6 +132,7 @@ fn retired_host_files_and_mutable_path_claims_stop_the_original_check() {
             &["lib/old.dll", "plugins-data/user.json"],
             &["lib/old.dll", "Plugin-approvals.json"],
             &["lib/old.dll", "uninstall.exe/data"],
+            &["lib/old.dll", "SumaFile.Setup.pending/data"],
         ]
         .into_iter()
         .enumerate()
@@ -145,6 +169,7 @@ fn component_refresh_allows_retired_plugin_files_but_requires_exact_installed_se
             .unwrap()
             .proof;
         assert_eq!(proof.len(), 64);
+        fs::create_dir(installed.join(inventory::PENDING)).unwrap();
         assert!(reg.transition(&trial, public, Replaced, &proof).is_none());
         fs::rename(
             installed.join("plugins/com.sumafile.git"),
@@ -199,6 +224,7 @@ fn previous_owner_version_and_generated_uninstaller_survive_until_registration()
             .unwrap()
             .proof;
         write_release(&installed, signer, NEW, reg.choices, &[]);
+        fs::create_dir(installed.join(inventory::PENDING)).unwrap();
         assert!(reg.transition(&trial, public, Replaced, &proof).is_some());
         for version in ["0.0.2", NEW, "99.0.0"] {
             reg.version = version.into();
@@ -230,11 +256,50 @@ fn a_different_signed_package_for_the_same_version_cannot_replace_the_private_ta
             .proof;
         let alternate = ["alternate.dll"];
         write_release(&installed, signer, NEW, reg.choices, &alternate);
+        fs::create_dir(installed.join(inventory::PENDING)).unwrap();
         assert!(reg.transition(&trial, public, Replaced, &proof).is_none());
         write_release(&trial, signer, NEW, [false; 6], &alternate);
         assert!(reg.transition(&trial, public, Replaced, &proof).is_none());
         assert!(reg
             .transition(&trial, public, Replaced, &"0".repeat(64))
+            .is_none());
+    });
+}
+
+#[test]
+fn manual_repair_requires_an_empty_marker_and_the_exact_private_generation() {
+    with_fixture(|root, signer, public| {
+        let installed = root.join("installed");
+        let trial = root.join("private");
+        write_release(&trial, signer, NEW, [false; 6], &[]);
+        write_release(&installed, signer, NEW, MIXED, &[]);
+        let current = register(&installed, NEW, MIXED);
+        let host = inventory::Trial::open(&trial, public).unwrap();
+        let repair = || current.generation(&host, public, Check::Repair);
+        let marker = installed.join(inventory::PENDING);
+        assert!(repair().is_none());
+        fs::write(&marker, b"unexpected").unwrap();
+        assert!(repair().is_none());
+        fs::remove_file(&marker).unwrap();
+        fs::create_dir(&marker).unwrap();
+        let pending = repair().unwrap();
+        assert!(fs::remove_dir(&marker).is_err());
+        assert!(fs::write(trial.join("SumaFile.exe"), b"change").is_err());
+        fs::write(marker.join("unexpected"), b"user data").unwrap();
+        assert!(pending.verify_membership().is_err());
+        drop(pending);
+        assert!(repair().is_none());
+        fs::remove_file(marker.join("unexpected")).unwrap();
+        write_release(&installed, signer, NEW, MIXED, &["alternate.dll"]);
+        assert!(repair().is_none());
+        fs::remove_dir(marker).unwrap();
+        let proof =
+            inventory::Installation::open(&installed, NEW, MIXED, public, Admission::Current)
+                .unwrap()
+                .activation_proof()
+                .unwrap();
+        assert!(current
+            .generation(&host, public, Check::Activation(&proof))
             .is_none());
     });
 }

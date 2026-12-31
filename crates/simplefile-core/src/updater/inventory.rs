@@ -11,9 +11,10 @@ use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 
 mod installation;
-pub(super) use installation::{Installation, Phase};
+pub(super) use installation::{Admission, Installation, Phase};
 
 pub(super) const MANIFEST: &str = "SumaFile.Setup.inventory.json";
+pub(super) const PENDING: &str = "SumaFile.Setup.pending";
 pub(super) const REQUIRED: [&str; 6] = [
     "SumaFile.exe",
     "simplefile-service.exe",
@@ -63,6 +64,7 @@ fn decode(bytes: &[u8], version: &str) -> io::Result<Entries> {
             || matches!(
                 name.split('/').next().unwrap_or_default().to_ascii_lowercase().as_str(),
                 "plugins-data" | "plugin-approvals.json" | "plugins.log" | "uninstall.exe"
+                    | "sumafile.setup.pending"
             )
             || !names.insert(name.to_ascii_lowercase())
             || hash.len() != 64
@@ -214,9 +216,9 @@ impl Pinned<'_> {
 
     // Both checks bind every selected file and directory in stable path
     // order. Only the generated uninstaller changes during registration.
-    fn bind_identities(&self, digest: &mut Sha256, except: Option<&Path>) -> io::Result<()> {
+    fn bind_identities(&self, digest: &mut Sha256, except: &[PathBuf]) -> io::Result<()> {
         for (path, file) in self.dirs.iter().chain(&self.files) {
-            if Some(path.as_path()) == except {
+            if except.contains(path) {
                 continue;
             }
             let id = sumafile_transfer::staging::open_file_identity(file).ok_or_else(invalid)?;
@@ -250,16 +252,29 @@ fn signed<'a>(
 }
 
 // The extracted reader tree contains the signed host without any optional
-// plugins or user files. Keep every file pinned until the desktop exits.
-pub(super) fn with_trial(
-    root: &Path,
-    key: &str,
-    run: impl FnOnce(&Path) -> io::Result<()>,
-) -> io::Result<()> {
-    let _ancestors = files::hold_root(root)?;
-    let (pins, _) = signed(root, crate::APP_DISPLAY_VERSION, [false; 6], key)?;
-    pins.check_members(Layout::Trial)?;
-    run(&root.join("SumaFile.exe"))
+// plugins or user files. Keep the private generation pinned throughout
+// each comparison, reader invocation or desktop startup.
+pub(super) struct Trial<'a> {
+    _ancestors: Vec<File>,
+    pins: Pinned<'a>,
+    manifest: Vec<u8>,
+}
+
+impl<'a> Trial<'a> {
+    pub(super) fn open(root: &'a Path, key: &str) -> io::Result<Self> {
+        let ancestors = files::hold_root(root)?;
+        let (pins, manifest) = signed(root, crate::APP_DISPLAY_VERSION, [false; 6], key)?;
+        pins.check_members(Layout::Trial)?;
+        Ok(Self {
+            _ancestors: ancestors,
+            pins,
+            manifest,
+        })
+    }
+
+    pub(super) fn verify_membership(&self) -> io::Result<()> {
+        self.pins.check_members(Layout::Trial)
+    }
 }
 
 pub(super) fn verify_extracted(root: &Path, key: &str) -> io::Result<()> {

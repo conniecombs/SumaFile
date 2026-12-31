@@ -1,4 +1,5 @@
 using SimpleFile.Core;
+using SimpleFile.Core.Storage;
 using SimpleFile.Ipc;
 using Xunit;
 
@@ -35,6 +36,41 @@ public sealed class LocalCopyReplayTests
     {
         Epoch = "service", HighWater = 3, NextSequence = 2, HasMore = true, Entries = [Accepted, Completed],
     };
+
+    [Fact]
+    public void ReusedReplayStatementsRecheckPredecessorsAndDuplicateEventsAcrossPages()
+    {
+        var folder = Directory.CreateTempSubdirectory("sumafile-events-");
+        try
+        {
+            using var db = new LocalDatabase(Path.Combine(folder.FullName, "history.db"));
+            db.Execute("""
+                CREATE TABLE copy_replay_events(
+                    sequence INTEGER PRIMARY KEY, operation_id TEXT NOT NULL, phase INTEGER NOT NULL,
+                    state TEXT NOT NULL, UNIQUE(operation_id,phase));
+                """);
+            using var projection = new LocalCopyProjection(db);
+            var second = Accepted with { OperationId = Other, Sequence = 4 };
+            var prematureAck = Acknowledged with { OperationId = Other, Sequence = 5 };
+            using (var first = db.Begin())
+            {
+                projection.RecordChange(Accepted);
+                projection.RecordChange(Completed);
+                first.Commit();
+            }
+            using var next = db.Begin();
+            projection.RecordChange(Acknowledged);
+            projection.RecordChange(second);
+            Assert.Throws<InvalidDataException>(() => projection.RecordChange(prematureAck));
+            projection.RecordChange(Accepted);
+            projection.RecordChange(Completed);
+            projection.RecordChange(second);
+            Assert.Throws<InvalidDataException>(() => projection.RecordChange(Completed with { Sequence = 5 }));
+            next.Commit();
+            Assert.Equal(4, db.Scalar("SELECT count(*) FROM copy_replay_events"));
+        }
+        finally { folder.Delete(recursive: true); }
+    }
 
     [Fact]
     public void ActiveListBelongsOnlyToTheInitialSnapshotAndExcludesCompletedWork()

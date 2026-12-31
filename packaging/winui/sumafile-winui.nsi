@@ -9,6 +9,7 @@ Unicode True
 !include "UpdateHandoff.nsh"
 !include "SetupHost.nsh"
 !include "UpdateCheckpoint.nsh"
+!include "UpdateAdmission.nsh"
 !include "SetupOwnership.nsh"
 
 !ifndef PAYLOAD
@@ -138,6 +139,7 @@ Section "SumaFile (required)" CoreSection
     ; Another setup may have changed ownership while this one waited.
     Call SetupOwnership
     StrCmp $0 "registered" 0 foreign
+    !insertmacro BeginUpdateAdmission
   ${ElseIf} $0 == "fresh"
     StrCmp $UpdateRequested 1 foreign
     CreateDirectory "$INSTDIR"
@@ -335,6 +337,7 @@ Section -Register
   Call SetupOwnership
   StrCmp $0 "registered" 0 registrationFailed
   !insertmacro SaveSetupString DisplayVersion "${VERSION}"
+  !insertmacro FinishUpdateAdmission
 
   ; A checked upgrade keeps the executable at the same path. Preserve
   ; removed or customized shortcuts, including redirected desktop folders.

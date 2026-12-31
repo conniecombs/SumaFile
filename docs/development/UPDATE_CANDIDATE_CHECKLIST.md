@@ -140,6 +140,16 @@ remains a rehearsal even when every check passes.
   default and custom paths, signed in-app installation, plugin choices,
   repair and uninstall separately. Manifest overrides can still initiate
   downloads. Leave that path blocked in an offline run.
+- **Interrupted checked Setup** — In separate disposable VM snapshots,
+  stop Setup during component replacement and after the version write
+  before admission reopens. Check the [pending marker](UPDATER_RELEASE.md#interrupted-replacement-and-repair)
+  after restart. With participating binaries, confirm the desktop,
+  supervisor and workers refuse launch without changing the profile.
+  Verify an unsigned repair cannot clear the marker. With intact
+  ownership, run the signed repair and compare the installed selection
+  against its inventory. Reopen twice and check the latest receipts,
+  settings and plugin data. Record a missing owner or essential executable
+  separately. A startup timeout after registration is a different case.
 - **MSI** — Verify product and upgrade identities, registered path and
   features against [the WiX definition](../../packaging/winui/Product.wxs).
   Repair a missing owned file, then perform a major upgrade without

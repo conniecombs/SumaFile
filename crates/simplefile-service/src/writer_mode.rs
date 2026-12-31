@@ -55,11 +55,7 @@ fn join(mode: Mode) -> Result<(), String> {
     }
     simplefile_core::writer_child::protect(
         handle,
-        installation().map_err(|error| {
-            format!(
-                "Cannot open this installation. Wait for SumaFile maintenance to finish. {error}"
-            )
-        })?,
+        installation().map_err(|error| format!("Cannot open this installation. {error}"))?,
         !matches!(mode, Mode::Ordinary),
     )
 }
@@ -98,10 +94,27 @@ fn installation() -> std::io::Result<OwnedHandle> {
     // an exclusive maintenance session and any launcher exclude each other.
     let raw = unsafe { CreateEventExW(std::ptr::null(), key.as_ptr(), 0, 0x0010_0000) };
     if raw.is_null() {
-        return Err(std::io::Error::last_os_error());
+        let error = std::io::Error::last_os_error();
+        return Err(std::io::Error::other(format!(
+            "Wait for SumaFile maintenance to finish. {error}"
+        )));
     }
     // SAFETY: CreateEventExW returned one owned handle.
-    Ok(unsafe { OwnedHandle::from_raw_handle(raw) })
+    let lease = unsafe { OwnedHandle::from_raw_handle(raw) };
+    require_completed_setup(path)?;
+    Ok(lease)
+}
+
+// Setup's mutex disappears on a crash. Under the shared installation
+// event, only a missing final entry admits writers. Never follow links.
+fn require_completed_setup(root: &std::path::Path) -> std::io::Result<()> {
+    use windows_sys::Win32::Foundation::ERROR_FILE_NOT_FOUND;
+    match std::fs::symlink_metadata(root.join("SumaFile.Setup.pending")) {
+        Err(e) if e.raw_os_error() == Some(ERROR_FILE_NOT_FOUND as i32) => Ok(()),
+        _ => Err(std::io::Error::other(
+            "Run the signed SumaFile Setup again to repair it.",
+        )),
+    }
 }
 
 // Must match BackgroundRelease.cs and SumaFilePaths.DataDirectory. Check
@@ -179,4 +192,27 @@ pub(crate) fn claim_engine() -> Result<OwnedHandle, String> {
         return Err("A background transfer engine is already active".into());
     }
     Ok(handle)
+}
+
+#[test]
+fn only_an_absent_setup_marker_allows_launch() {
+    use std::fs;
+    let root = std::env::temp_dir().join(format!(
+        "sumafile-setup-gate-{}",
+        sumafile_transfer::ids::generate_transfer_operation_id()
+    ));
+    let pending = root.join("SumaFile.Setup.pending");
+    fs::create_dir(&root).unwrap();
+    require_completed_setup(&root).unwrap();
+    fs::create_dir(&pending).unwrap();
+    assert!(require_completed_setup(&root).is_err());
+    fs::remove_dir(&pending).unwrap();
+    fs::write(&pending, b"unexpected").unwrap();
+    assert!(require_completed_setup(&root).is_err());
+    assert_eq!(fs::read(&pending).unwrap(), b"unexpected");
+    fs::remove_file(pending).unwrap();
+    require_completed_setup(&root).unwrap();
+    fs::remove_dir(&root).unwrap();
+    // A missing installation directory is a failed lookup, not admission.
+    assert!(require_completed_setup(&root).is_err());
 }

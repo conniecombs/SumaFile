@@ -135,6 +135,7 @@ internal static partial class LocalCopyPilot
             alternate: reviewed is { Replace: false }, replace: reviewed is { Replace: true }, verifiedMove: move is { Verified: true });
         LocalCopyScope.RequireSelectable(source, destination);
         if (nested && !shared) throw new InvalidDataException("Subfolders require shared admission.");
+        if (!nested && reviewed is not null) throw new InvalidOperationException("A reviewed copy requires both parents.");
         var bindParents = nested || move is not null;
         using var parents = move is { Verified: true } ? LocalCopyScope.HoldVerifiedMove(profile, source, destination)
             : bindParents ? LocalCopyScope.Hold(profile, Path.GetDirectoryName(source)!, Path.GetDirectoryName(destination)!) : null;
@@ -164,7 +165,12 @@ internal static partial class LocalCopyPilot
             }
         }
         if (bindParents) RequireSelectedSource(input, source, destination, move?.Revision, move is { Verified: true });
-        return WriteTicket(profile, source, destination, shared, nested, skip, move, reviewed);
+        // Bind a guarded copy to the same handle we just validated. The
+        // engine still compares the selected revision when it accepts it.
+        var action = move;
+        if (nested && action is null && reviewed is null)
+            action = new(FileRevision.ViewerVersion(input), ActionKind.Copy);
+        return WriteTicket(profile, source, destination, shared, skip, action, reviewed);
     }
 
     internal static void RequireSelectedSource(FileStream input, string source, string destination,
@@ -267,11 +273,16 @@ internal static partial class LocalCopyPilot
     }
 
     internal static async Task<LocalCopySnapshot> ReadSnapshotAsync(NamedPipeJsonClient client, string profile,
-        Guid id, CancellationToken ct, LocalCopySnapshot? previous = null)
+        Guid id, CancellationToken ct, LocalCopySnapshot? previous = null) =>
+        (await ReadSnapshotWithIntentAsync(client, profile, id, previous, ct).ConfigureAwait(false)).Snapshot;
+
+    internal static async Task<(LocalCopySnapshot Snapshot, Intent? Transfer)> ReadSnapshotWithIntentAsync(
+        NamedPipeJsonClient client, string profile, Guid id, LocalCopySnapshot? previous, CancellationToken ct)
     {
         var snapshot = await FetchSnapshotAsync(client, id, previous, ct).ConfigureAwait(false);
-        if (snapshot.Receipt is { } receipt) ValidateReceipt(profile, id, receipt, ct, snapshot.Acknowledged);
-        return snapshot;
+        var transfer = snapshot.Receipt is { } receipt
+            ? ValidateReceipt(profile, id, receipt, ct, snapshot.Acknowledged) : null;
+        return (snapshot, transfer);
     }
 
     private static async Task<LocalCopySnapshot> FetchSnapshotAsync(NamedPipeJsonClient client, Guid id,
@@ -454,12 +465,13 @@ internal static partial class LocalCopyPilot
 
     internal const string CopyIntentTag = "local-copy-v1:create-only:staged:flush";
 
-    internal static void ValidateReceipt(string profile, Guid id, LocalCopyReceipt receipt, CancellationToken ct,
+    internal static Intent ValidateReceipt(string profile, Guid id, LocalCopyReceipt receipt, CancellationToken ct,
         bool requireAcknowledged = false)
     {
         ValidateReceiptShape(id, receipt);
         var proposal = ReadIntent(profile, id, ct, receipt, requireAcknowledged);
         ValidateOutcome(profile, proposal, receipt);
+        return proposal;
     }
 
     private static (string Tag, string Success) Contract(long layout) => layout switch
@@ -515,9 +527,8 @@ internal static partial class LocalCopyPilot
     {
         // A legacy copy Undo would remove the only remaining file after a move.
         // Only a flat v4 copy is safe here. Replacements must restore the retained original.
-        if (!HasProjectedCopy(profile, id, receipt, ct)
+        if (ReadProjectedCopy(profile, id, receipt, ct) is not { SourceParent: null }
             || receipt.Reason != "published"
-            || ReadIntent(profile, id, ct).SourceParent is not null
             || FileRevision.Read(receipt.Destination) != receipt.Revision)
             return null;
         return new TransferResult
@@ -528,18 +539,21 @@ internal static partial class LocalCopyPilot
         };
     }
 
-    internal static bool HasProjectedCopy(string profile, Guid id, LocalCopyReceipt receipt, CancellationToken ct)
+    internal static bool HasProjectedCopy(string profile, Guid id, LocalCopyReceipt receipt, CancellationToken ct) =>
+        ReadProjectedCopy(profile, id, receipt, ct) is not null;
+
+    private static Intent? ReadProjectedCopy(string profile, Guid id, LocalCopyReceipt receipt, CancellationToken ct)
     {
         // The monitor can reuse a terminal snapshot. Check the current ticket
         // and projection again before offering or dispatching Undo or Redo.
-        ValidateReceipt(profile, id, receipt, ct, requireAcknowledged: true);
-        if (!receipt.UndoEligible) return false;
+        var transfer = ValidateReceipt(profile, id, receipt, ct, requireAcknowledged: true);
+        if (!receipt.UndoEligible) return null;
         using var db = new LocalDatabase(Path.Combine(profile, "copy-history.db"), ct, readOnly: true);
         using var snapshot = db.BeginRead();
         using var projection = new LocalCopyProjection(db);
         projection.RequireCompatibleSchema();
         var found = projection.Contains(receipt);
         snapshot.Commit();
-        return found;
+        return found ? transfer : null;
     }
 }

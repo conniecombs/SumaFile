@@ -263,14 +263,19 @@ impl Job {
     ) -> Result<Self, String> {
         let path = Self::ticket_path(profile, operation_id)?;
         let lease = lease(&path.with_extension("busy"), timeout, true)?;
-        let db = Connection::open_with_flags(
+        let mut db = Connection::open_with_flags(
             path,
             OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NOFOLLOW,
         )
         .map_err(storage_error)?;
         db.execute_batch("PRAGMA trusted_schema=OFF; PRAGMA synchronous=FULL;")
             .map_err(storage_error)?;
-        let proposal = Proposal::read(&db, operation_id)?;
+        // Read the layout, guard, proposal and attempt flag under one SQLite
+        // read lock. Release it before probing any paths or attaching the
+        // catalog. Later transitions still validate their own snapshots.
+        let tx = db.transaction().map_err(storage_error)?;
+        let proposal = Proposal::read(&tx, operation_id)?;
+        tx.commit().map_err(storage_error)?;
         proposal.check_scope(profile)?;
         Ok(Self {
             db,

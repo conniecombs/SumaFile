@@ -108,15 +108,18 @@ fn insert_attempt(
 ) -> Result<(), String> {
     // Deliberately no IF NOT EXISTS. A leftover attempt cannot be
     // silently re-admitted, even if the proposal flag was damaged.
+    // Each table holds at most one record. Use its digest as the storage
+    // key to avoid a separate index page per table on every small copy.
+    // Existing tickets are read by column and need no conversion.
     tx.execute_batch(
         "CREATE TABLE copy_attempt (
             source_revision TEXT NOT NULL, intent_digest TEXT PRIMARY KEY,
             status TEXT NOT NULL, reason TEXT NOT NULL, revision TEXT, checksum TEXT NOT NULL,
             sequence INTEGER NOT NULL, acknowledged INTEGER NOT NULL DEFAULT 0
-        );
+        ) WITHOUT ROWID;
         CREATE TABLE copy_stage (
             intent_digest TEXT PRIMARY KEY, path TEXT NOT NULL, file_id TEXT NOT NULL
-        );",
+        ) WITHOUT ROWID;",
     )
     .map_err(storage_error)?;
     proposal.mark_accepted(tx)?;

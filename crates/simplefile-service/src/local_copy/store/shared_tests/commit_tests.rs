@@ -9,6 +9,69 @@ use crate::local_copy::catalog;
 use crate::local_copy::store::WriteIntent;
 
 #[test]
+fn compact_and_legacy_tickets_reopen_and_acknowledge_the_same_receipt() {
+    for legacy in [false, true] {
+        fixture(|profile, shared| {
+            let mut job = attached(profile, &shared, FIRST);
+            job.accept("source-revision").unwrap();
+            job.record_test_stage();
+            let receipt = job
+                .finish("completed", "published", Some("owned".into()))
+                .unwrap();
+            for table in ["copy_attempt", "copy_stage"] {
+                let ddl: String = job
+                    .db
+                    .query_one(
+                        "SELECT sql FROM sqlite_schema WHERE type='table' AND name=?1",
+                        [table],
+                        |row| row.get(0),
+                    )
+                    .unwrap();
+                let original = ddl.strip_suffix(" WITHOUT ROWID").unwrap();
+                if legacy {
+                    job.db
+                        .execute_batch(&format!(
+                            "ALTER TABLE {table} RENAME TO compact;
+                         {original};
+                         INSERT INTO {table} SELECT * FROM compact;
+                         DROP TABLE compact;"
+                        ))
+                        .unwrap();
+                }
+            }
+            drop(job);
+            let mut reopened = attached(profile, &shared, FIRST);
+            reopened.acknowledge(&ack(&receipt)).unwrap();
+            assert_committed(profile, &shared, 3);
+        });
+    }
+}
+
+#[test]
+fn ticket_queries_release_the_read_lock_and_observe_external_schema_changes() {
+    fixture(|profile, shared| {
+        let mut job = Job::claim(profile, FIRST).unwrap();
+        let other = rusqlite::Connection::open(Job::ticket_path(profile, FIRST).unwrap()).unwrap();
+        other.busy_timeout(std::time::Duration::ZERO).unwrap();
+        // The claim must have released its initial read transaction already.
+        other.execute_batch("BEGIN EXCLUSIVE; COMMIT;").unwrap();
+        job.attach(&shared).unwrap();
+        job.accept("source-revision").unwrap();
+        job.record_test_stage();
+        job.require_publication().unwrap();
+
+        // A layout 4 ticket cannot gain a skip guard during a pause.
+        other.execute_batch("CREATE TABLE skip_choice(id)").unwrap();
+        assert!(job.require_publication().is_err());
+        other.execute_batch("DROP TABLE skip_choice").unwrap();
+        job.require_publication().unwrap();
+        job.finish("completed", "published", Some("owned".into()))
+            .unwrap();
+        assert_committed(profile, &shared, 2);
+    });
+}
+
+#[test]
 fn a_change_to_the_catalog_schema_blocks_admission_and_control() {
     fixture(|profile, shared| {
         let mut job = attached(profile, &shared, FIRST);

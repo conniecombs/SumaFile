@@ -34,7 +34,7 @@ impl Job {
             return Ok(attempt);
         }
         let mut query = db
-            .prepare(
+            .prepare_cached(
                 "SELECT seq,phase,digest,body,checksum FROM catalog.changes
              WHERE operation=?1 ORDER BY seq LIMIT 4",
             )

@@ -1,6 +1,6 @@
 //! The old registration and generated uninstaller must survive the checked
 //! replacement intact until NSIS has verified the newly written files.
-use super::{files, hex_encode, invalid, signed, Layout, Pinned, COMPONENTS};
+use super::{files, hex_encode, invalid, signed, Layout, Pinned, Trial, COMPONENTS, PENDING};
 use sha2::{Digest, Sha256};
 use std::fs::File;
 use std::io;
@@ -11,6 +11,12 @@ use sumafile_transfer::staging::open_file_identity;
 pub(in crate::updater) enum Phase {
     Original,
     Replaced,
+}
+
+#[derive(Clone, Copy)]
+pub(in crate::updater) enum Admission {
+    Current,
+    Pending,
 }
 
 pub(in crate::updater) struct Installation<'a> {
@@ -27,12 +33,20 @@ impl<'a> Installation<'a> {
         version: &str,
         choices: [bool; 6],
         key: &str,
+        admission: Admission,
     ) -> io::Result<Self> {
         let ancestors = files::hold_root(root)?;
         let (mut pins, manifest) = signed(root, version, choices, key)?;
         // NSIS generates its uninstaller after packaging. It is not publisher
         // evidence. Bind its bytes to the handoff without executing it.
         let uninstall = pins.read("uninstall.exe", 16 * 1024 * 1024)?;
+        // Only the maintenance checks accept the marker. Pinning it as
+        // a directory also makes exact membership require it to be empty.
+        if matches!(admission, Admission::Pending) {
+            let marker = root.join(PENDING);
+            let pin = files::hold_folder(&marker)?;
+            pins.dirs.insert(marker, pin);
+        }
         pins.check_members(Layout::Installed)?;
         Ok(Self {
             ancestors,
@@ -45,6 +59,10 @@ impl<'a> Installation<'a> {
 
     pub(in crate::updater) fn verify_membership(&self) -> io::Result<()> {
         self.pins.check_members(Layout::Installed)
+    }
+
+    pub(in crate::updater) fn matches_trial(&self, trial: &Trial<'_>) -> bool {
+        self.manifest == trial.manifest
     }
 
     fn bind_root(&self, digest: &mut Sha256) -> io::Result<()> {
@@ -67,7 +85,7 @@ impl<'a> Installation<'a> {
         self.bind_root(&mut binding)?;
         binding.update(Sha256::digest(&self.manifest));
         binding.update(self.uninstaller);
-        self.pins.bind_identities(&mut binding, None)?;
+        self.pins.bind_identities(&mut binding, &[])?;
         Ok(hex_encode(binding.finalize()))
     }
 
@@ -78,8 +96,14 @@ impl<'a> Installation<'a> {
         binding.update(b"SumaFile.Setup.Activation.v1\0");
         self.bind_root(&mut binding)?;
         binding.update(Sha256::digest(&self.manifest));
-        self.pins
-            .bind_identities(&mut binding, Some(&self.pins.root.join("uninstall.exe")))?;
+        // The empty maintenance directory must be gone at ordinary launch.
+        self.pins.bind_identities(
+            &mut binding,
+            &[
+                self.pins.root.join("uninstall.exe"),
+                self.pins.root.join(PENDING),
+            ],
+        )?;
         Ok(hex_encode(binding.finalize()))
     }
 
@@ -93,12 +117,10 @@ impl<'a> Installation<'a> {
         registration: &[u8],
         phase: Phase,
     ) -> io::Result<String> {
-        let _ancestors = files::hold_root(trial)?;
-        let (host, manifest) = signed(trial, crate::APP_DISPLAY_VERSION, [false; 6], key)?;
-        host.check_members(Layout::Trial)?;
+        let host = Trial::open(trial, key)?;
         match phase {
-            Phase::Original => self.require_supported_transition(&host)?,
-            Phase::Replaced if self.manifest != manifest => return Err(invalid()),
+            Phase::Original => self.require_supported_transition(&host.pins)?,
+            Phase::Replaced if !self.matches_trial(&host) => return Err(invalid()),
             Phase::Replaced => (),
         }
         let id = self
@@ -111,7 +133,7 @@ impl<'a> Installation<'a> {
         binding.update(b"SumaFile.Setup.Transition.v1\0");
         self.bind_root(&mut binding)?;
         binding.update(Sha256::digest(registration));
-        binding.update(Sha256::digest(manifest));
+        binding.update(Sha256::digest(&host.manifest));
         binding.update(id.0.to_le_bytes());
         binding.update(id.1.to_le_bytes());
         binding.update(self.uninstaller);

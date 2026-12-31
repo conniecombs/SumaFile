@@ -8,7 +8,9 @@ Var UpdateRequested
 !macro DefineInstallationGate PREFIX
 Function ${PREFIX}EnterMaintenance
   ; The caller checks ownership first and repeats it under the gate.
-  System::Call 'kernel32::CreateFileW(w "$INSTDIR", i 0x80, i 3, p 0, i 3, i 0x02200000, p 0) p.r0'
+  ; Include FILE_LIST_DIRECTORY so withholding FILE_SHARE_DELETE pins the
+  ; directory across reader processes, registration and marker removal.
+  System::Call 'kernel32::CreateFileW(w "$INSTDIR", i 0x81, i 3, p 0, i 3, i 0x02200000, p 0) p.r0'
   StrCmp $0 -1 unavailable
   StrCpy $InstallationDirectory $0
   System::Alloc 52

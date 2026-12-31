@@ -39,6 +39,7 @@ const generation = readText('crates/simplefile-core/src/updater/generation.rs');
 const inventory = readText('crates/simplefile-core/src/updater/transfers.rs');
 const gate = readText('packaging/winui/UpdateHandoff.nsh');
 const checkpoint = readText('packaging/winui/UpdateCheckpoint.nsh');
+const admission = readText('packaging/winui/UpdateAdmission.nsh');
 const serviceReader = readText('crates/simplefile-service/src/setup_reader.rs');
 const readiness = readText('scripts/lib/setup-readiness.ps1');
 const setup = readText('packaging/winui/sumafile-winui.nsi');
@@ -59,6 +60,11 @@ if (serviceSchema !== setupSchema || ![gate, commandLine].every(file => file.inc
     ![serviceReader, checkpoint].every(file => file.includes('--activate-setup')) ||
     !['checkpoint', 'source', 'trial', 'target'].every(role =>
       [serviceReader, checkpoint].every(file => file.includes('--verify-setup-' + role))) ||
+    !['registration', 'repair'].every(role =>
+      [serviceReader, admission].every(file => file.includes('--verify-setup-' + role))) ||
+    ![admission, readText('crates/simplefile-core/src/updater/inventory.rs'),
+      readText('crates/simplefile-service/src/writer_mode.rs'), readText('src-winui/SimpleFile.Core/WriterModeGate.cs')]
+      .every(file => file.includes('SumaFile.Setup.pending')) ||
     ![serviceReader, readiness].every(file => file.includes('--verify-setup-inventory')) ||
     !readiness.includes('--verify-setup-trial') || !packages.includes('Test-SetupInventory')) {
   fail('The signed Setup generation must match the launch switch, source and target checks and packaged reader.');

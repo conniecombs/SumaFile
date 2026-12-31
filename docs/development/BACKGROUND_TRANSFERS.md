@@ -461,6 +461,19 @@ separately.
 
 ### Measure admission with a long history
 
+For guarded copies the desktop records the source revision from the
+handle it already checked. The service reads the ticket in one SQLite
+snapshot at claim and rechecks the current data at each later boundary.
+Replay can reuse prepared statements within a projection. It still
+checks the preceding event and exact duplicate contents.
+
+New tickets store the attempt and staging records directly under their
+digest primary keys using `WITHOUT ROWID`. This saves two index pages
+for ordinary short paths. Existing tickets keep their layout. Both
+layouts use the same receipt, staging and acknowledgement protocol.
+The rollback journals, full synchronization, file flush and verified
+publication are unchanged.
+
 Use a disposable fixed NTFS test directory for `TEMP` and `TMP`. Run
 the following with a warm Release build on an idle machine.
 

@@ -65,6 +65,32 @@ public sealed class UpdateActivationTests
     }
 
     [Fact]
+    public void InterruptedSetupBlocksLaunchAndReleasesTheRepairGate()
+    {
+        var root = Directory.CreateTempSubdirectory("setup gate # ").FullName;
+        var pending = Path.Combine(root, "SumaFile.Setup.pending");
+        void Refused()
+        {
+            var failure = Assert.Throws<IOException>(() => WriterModeGate.EnterInstallation(Path.Combine(root, ".")));
+            Assert.Contains("signed SumaFile Setup", failure.Message);
+            using var repair = new Mutex(false, FileRevision.InstallationKey(root), out var created);
+            Assert.True(created);
+        }
+        try
+        {
+            Directory.CreateDirectory(pending);
+            Refused();
+            Directory.Delete(pending);
+            File.WriteAllText(pending, "unexpected");
+            Refused();
+            Assert.Equal("unexpected", File.ReadAllText(pending));
+            File.Delete(pending);
+            using var admitted = WriterModeGate.EnterInstallation(root);
+        }
+        finally { Directory.Delete(root, recursive: true); }
+    }
+
+    [Fact]
     public void StartupRefusesStaleConsentAndPreservesTheLatestUserWrites()
     {
         const string variable = "SIMPLEFILE_APP_DATA_DIR";

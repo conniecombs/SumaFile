@@ -13,7 +13,7 @@ import { verifySetup } from './lib/updater-artifacts.mjs';
 export const inventoryName = 'SumaFile.Setup.inventory.json';
 const signatureName = inventoryName + '.sig';
 const required = ['SumaFile.exe', 'simplefile-service.exe', 'sumafile-engine.exe', 'SumaFile.Supervisor.exe'];
-const reserved = new Set([inventoryName, signatureName, 'uninstall.exe'].map(name => name.toLowerCase()));
+const reserved = new Set([inventoryName, signatureName, 'uninstall.exe', 'SumaFile.Setup.pending'].map(name => name.toLowerCase()));
 const byPath = (a, b) => a.path < b.path ? -1 : a.path > b.path ? 1 : 0;
 
 export async function setupInventory(version, payload, optional) {
@@ -25,7 +25,7 @@ export async function setupContent(version, payload, optional) {
   const prefix = 'plugins/.sumafile-setup/';
   const extra = new Map([['bundled.json', null]]);
   const [host, plugins] = await readTrees([payload, optional], [lists, extra]);
-  if (lists.get(prefix + 'bundled.json') || host.files.some(file => reserved.has(file.path.toLowerCase()))) {
+  if (lists.get(prefix + 'bundled.json') || host.files.some(file => reserved.has(file.path.split('/')[0].toLowerCase()))) {
     throw new Error('Shared payload contains a reserved Setup file.');
   }
   lists.set(prefix + 'bundled.json', extra.get('bundled.json'));

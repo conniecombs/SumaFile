@@ -8,12 +8,12 @@ mod tests;
 #[cfg(windows)]
 mod activation;
 #[cfg(windows)]
-pub use activation::activate_setup;
-#[cfg(windows)]
 pub(super) use activation::ACTIVATION_ENV;
+#[cfg(windows)]
+pub use activation::{activate_setup, verify_setup_registration, verify_setup_repair};
 
 #[cfg(windows)]
-use super::{configured_public_key, inventory, InstalledSetup};
+use super::{configured_public_key, inventory, inventory::Admission, InstalledSetup};
 
 #[cfg(windows)]
 const SETUP: &str = r"Software\Microsoft\Windows\CurrentVersion\Uninstall\SumaFile-WinUI";
@@ -73,8 +73,14 @@ impl Registration {
 
     fn verify(&self, running: Option<&Path>, key: &str) -> Option<InstalledSetup> {
         let folder = self.checked_folder(running)?;
-        let installed =
-            inventory::Installation::open(folder, &self.version, self.choices, key).ok()?;
+        let installed = inventory::Installation::open(
+            folder,
+            &self.version,
+            self.choices,
+            key,
+            Admission::Current,
+        )
+        .ok()?;
         Some(InstalledSetup {
             folder: folder.to_owned(),
             proof: installed.source_proof().ok()?,
@@ -94,11 +100,12 @@ impl Registration {
             return None;
         }
         let folder = self.checked_folder(None)?;
-        let version = match phase {
-            inventory::Phase::Original => &self.version,
-            inventory::Phase::Replaced => crate::APP_DISPLAY_VERSION,
+        let (version, admission) = match phase {
+            inventory::Phase::Original => (self.version.as_str(), Admission::Current),
+            inventory::Phase::Replaced => (crate::APP_DISPLAY_VERSION, Admission::Pending),
         };
-        let installed = inventory::Installation::open(folder, version, self.choices, key).ok()?;
+        let installed =
+            inventory::Installation::open(folder, version, self.choices, key, admission).ok()?;
         if matches!(phase, inventory::Phase::Original) && installed.source_proof().ok()? != expected
         {
             return None;
@@ -126,7 +133,7 @@ pub(super) fn registered_setup(running: &Path) -> Option<InstalledSetup> {
 fn check_transition(
     phase: inventory::Phase,
     expected: &str,
-    check_workspace: impl FnOnce() -> Result<(), String>,
+    workspace: super::checkpoint::StoppedWorkspace<'_>,
 ) -> Option<String> {
     super::validate_sha256(expected).ok()?;
     let exe = std::env::current_exe().ok()?;
@@ -135,7 +142,7 @@ fn check_transition(
         registration.transition(exe.parent()?, configured_public_key()?, phase, expected)?;
     // Retain every installed pin during the workspace and ownership checks.
     // A new file can still have appeared while hashing the private host.
-    check_workspace().ok()?;
+    workspace.verify().ok()?;
     checked.installed.verify_membership().ok()?;
     if Registration::read()? != registration {
         return None;
@@ -150,8 +157,9 @@ fn check_transition(
 /// gate after the old service exits. Return a binding to the state which
 /// must survive replacement, without running code from the installation.
 #[cfg(windows)]
-pub fn verify_setup_source(expected: &str) -> Result<String, String> {
-    check_transition(inventory::Phase::Original, expected, || Ok(()))
+pub fn verify_setup_source(checkpoint: &str, expected: &str) -> Result<String, String> {
+    let workspace = super::checkpoint::StoppedWorkspace::open(checkpoint)?;
+    check_transition(inventory::Phase::Original, expected, workspace)
         .ok_or_else(|| "Could not verify the original Setup installation or transition.".into())
 }
 
@@ -159,7 +167,7 @@ pub fn verify_setup_source(expected: &str) -> Result<String, String> {
 #[cfg(windows)]
 pub fn verify_setup_target(checkpoint: &str, proof: &str) -> Result<String, String> {
     let workspace = super::checkpoint::StoppedWorkspace::open(checkpoint)?;
-    check_transition(inventory::Phase::Replaced, proof, || workspace.verify())
+    check_transition(inventory::Phase::Replaced, proof, workspace)
         .ok_or_else(|| "Could not verify the installed Setup target.".into())
 }
 

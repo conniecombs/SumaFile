@@ -24,7 +24,8 @@ mod ownership;
 pub use checkpoint::{verify_setup_checkpoint, verify_setup_trial};
 #[cfg(windows)]
 pub use ownership::{
-    activate_setup, verify_setup_inventory, verify_setup_source, verify_setup_target,
+    activate_setup, verify_setup_inventory, verify_setup_registration, verify_setup_repair,
+    verify_setup_source, verify_setup_target,
 };
 mod profile;
 mod transfers;

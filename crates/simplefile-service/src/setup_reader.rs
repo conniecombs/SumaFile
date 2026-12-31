@@ -26,9 +26,12 @@ pub(super) fn run(mode: &OsStr, mut args: impl Iterator<Item = OsString>) -> Res
         (Some("--verify-setup-trial"), Some(v), None) => {
             updater::verify_setup_trial(v.to_str().ok_or("Invalid Setup checkpoint.")?)
         }
-        (Some("--verify-setup-source"), Some(v), None) => {
-            updater::verify_setup_source(v.to_str().ok_or("Invalid Setup source.")?)
-                .and_then(send_proof)
+        (Some("--verify-setup-source"), Some(checkpoint), Some(source)) => {
+            updater::verify_setup_source(
+                checkpoint.to_str().ok_or("Invalid Setup checkpoint.")?,
+                source.to_str().ok_or("Invalid Setup source.")?,
+            )
+            .and_then(send_proof)
         }
         (Some("--verify-setup-target"), Some(checkpoint), Some(proof)) => {
             updater::verify_setup_target(
@@ -37,6 +40,13 @@ pub(super) fn run(mode: &OsStr, mut args: impl Iterator<Item = OsString>) -> Res
             )
             .and_then(send_proof)
         }
+        (Some("--verify-setup-registration"), Some(checkpoint), Some(proof)) => {
+            updater::verify_setup_registration(
+                checkpoint.to_str().ok_or("Invalid Setup checkpoint.")?,
+                proof.to_str().ok_or("Invalid Setup activation proof.")?,
+            )
+        }
+        (Some("--verify-setup-repair"), None, None) => updater::verify_setup_repair(),
         (Some("--activate-setup"), Some(checkpoint), Some(proof)) => updater::activate_setup(
             checkpoint.to_str().ok_or("Invalid Setup checkpoint.")?,
             proof.to_str().ok_or("Invalid Setup activation proof.")?,
@@ -52,8 +62,10 @@ fn rejects_missing_or_extra_arguments_before_reading_any_installation() {
         ("--verify-setup-inventory", 0),
         ("--verify-setup-checkpoint", 1),
         ("--verify-setup-trial", 1),
-        ("--verify-setup-source", 1),
+        ("--verify-setup-source", 2),
         ("--verify-setup-target", 2),
+        ("--verify-setup-registration", 2),
+        ("--verify-setup-repair", 0),
         ("--activate-setup", 2),
     ] {
         for count in (0..=3).filter(|&count| count != required) {

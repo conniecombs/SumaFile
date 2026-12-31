@@ -62,7 +62,9 @@ pub fn verify_setup_trial(checkpoint: &str) -> Result<(), String> {
     let service = std::env::current_exe().map_err(|_| INVALID)?;
     let root = service.parent().ok_or(INVALID)?;
     StoppedWorkspace::open(checkpoint)?.trial(|database| {
-        inventory::with_trial(root, key, |app| run_reader(app, database, checkpoint))
+        let trial = inventory::Trial::open(root, key)?;
+        run_reader(&root.join("SumaFile.exe"), database, checkpoint)?;
+        trial.verify_membership()
     })
 }
 

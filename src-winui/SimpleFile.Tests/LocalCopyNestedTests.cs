@@ -27,6 +27,36 @@ public sealed partial class LocalCopyPilotTests
         Assert.False(LocalCopyScope.Accepts(from, to, $@"{from}\file", @"\\server\share"));
     }
 
+    [Fact]
+    public void GuardedProposalBindsEverySelectedFieldByNameAndRejectsDrift()
+    {
+        var folder = Directory.CreateTempSubdirectory("sumafile-proposal-");
+        try
+        {
+            var id = Guid.NewGuid();
+            var path = Path.Combine(folder.FullName, "guarded.queue");
+            var profile = Path.Combine(folder.FullName, "profile");
+            var source = Path.Combine(folder.FullName, "input", "photos", "one.jpg");
+            var target = Path.Combine(folder.FullName, "output", "one.jpg");
+            LocalCopyPilot.CreateBackgroundProposal(path, id, source, target, "selected", new("from", "to"), false);
+            using var db = new LocalDatabase(path);
+            var saved = LocalCopyPilot.ReadStoredIntent(db, profile, id);
+            Assert.Equal(5, saved.Layout);
+            Assert.Equal("selected", saved.Revision);
+            Assert.Equal("from", saved.SourceParent);
+            Assert.Equal("to", saved.DestinationParent);
+            db.Execute("""
+                ALTER TABLE proposal RENAME TO original;
+                CREATE TABLE proposal AS SELECT selected_revision,destination_parent,source_parent,
+                    checksum,accepted,destination,source,id FROM original;
+                """);
+            Assert.Equal(saved, LocalCopyPilot.ReadStoredIntent(db, profile, id));
+            db.Execute("UPDATE proposal SET destination_parent='changed'");
+            Assert.Throws<InvalidDataException>(() => LocalCopyPilot.ReadStoredIntent(db, profile, id));
+        }
+        finally { folder.Delete(recursive: true); }
+    }
+
     private static (ProfileFixture Fixture, string Source, string Target, Guid Id) NestedTicket()
     {
         var f = new ProfileFixture();

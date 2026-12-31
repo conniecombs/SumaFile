@@ -29,7 +29,6 @@ pub(crate) use live::{
 pub(crate) use move_file::{submit_move, SubmitMove};
 pub(crate) use replacement::{owns_ready, submit_replace, SubmitReplace};
 pub(crate) use review::{preserve, reviews, ReviewCommand, ReviewRequest};
-use scope::validate_scope;
 
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -374,8 +373,8 @@ pub(crate) fn before_promotion(
         return Ok(());
     };
     let handle = handle.ok_or("Missing staging handle")?;
-    let id = staging::file_id_from_handle(handle).ok_or("Unknown staging file")?;
-    let revision = staging::published_revision(handle).ok_or("Unknown staging revision")?;
+    let (id, revision) =
+        staging::identity_and_revision(handle).ok_or("Unknown staging revision")?;
     let (operation_id, worker) = {
         let claim = fixture.execution(pass)?;
         let mut copy = claim.lock().map_err(|_| "Copy worker failed")?;
@@ -456,10 +455,10 @@ pub(crate) fn after_promotion(pass: &str, handle: Option<&File>) {
     if let Ok(claim) = fixture.execution(pass) {
         if let Ok(mut copy) = claim.lock() {
             boundary(fixture, &copy.operation_id, "after-promotion");
-            let Some(file) = handle else { return };
-            if copy.staged.is_some() && copy.staged == staging::file_id_from_handle(file) {
-                copy.published = staging::published_revision(file);
-            }
+            copy.published = handle
+                .and_then(staging::identity_and_revision)
+                .filter(|(id, _)| Some(*id) == copy.staged)
+                .map(|(_, revision)| revision);
         }
     }
 }
@@ -541,6 +540,10 @@ pub(crate) fn acknowledge(request: Acknowledge) -> Result<bool, String> {
 }
 
 fn open_input(path: &str) -> Result<File, String> {
+    open_input_with_length(path).map(|(file, _)| file)
+}
+
+fn open_input_with_length(path: &str) -> Result<(File, u64), String> {
     // A read-only sharing mode pins the accepted source against writes and
     // replacement until the worker has settled and committed its outcome.
     let file = OpenOptions::new()
@@ -556,7 +559,7 @@ fn open_input(path: &str) -> Result<File, String> {
     if simplefile_core::file_ops::has_alternate_streams(&file).map_err(|e| e.to_string())? {
         return Err("The copy pilot does not accept alternate data streams".into());
     }
-    Ok(file)
+    Ok((file, meta.len()))
 }
 
 pub(crate) fn submit(request: Submit) -> Result<LocalCopyReceipt, String> {
@@ -611,11 +614,9 @@ fn run_copy(
     } else if job.nested() {
         return Err("Nested copies require shared admission".into());
     }
-    let source = open_input(&request.source)?;
+    let (source, length) = open_input_with_length(&request.source)?;
     let stamp = staging::published_revision(&source).ok_or("Cannot identify the copy source")?;
-    let worker = Arc::new(live::Worker::new(
-        source.metadata().map_err(|e| e.to_string())?.len(),
-    ));
+    let worker = Arc::new(live::Worker::new(length));
     boundary(fixture, id, "before-acceptance");
     let conflict = if verified.is_some() {
         job.accept_verified_move(

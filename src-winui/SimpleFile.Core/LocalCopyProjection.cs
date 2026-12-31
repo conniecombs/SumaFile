@@ -10,6 +10,9 @@ internal sealed class LocalCopyProjection(LocalDatabase db) : IDisposable
     private LocalDatabase.Statement? _insert;
     private LocalDatabase.Statement? _match;
     private LocalDatabase.Statement? _lookup;
+    private LocalDatabase.Statement? _prior;
+    private LocalDatabase.Statement? _insertEvent;
+    private LocalDatabase.Statement? _matchEvent;
 
     // Check inside the same snapshot as the read, write or update trial.
     // A trigger could change another receipt, even when saving the cursor.
@@ -38,6 +41,37 @@ internal sealed class LocalCopyProjection(LocalDatabase db) : IDisposable
         if (!Contains(receipt))
             throw new InvalidDataException("Missing or conflicting projected receipt.");
     }
+
+    internal void RecordChange(LocalCopyChange change)
+    {
+        var phase = LocalCopyReplay.Phase(change.State);
+        // A terminal change or ACK may follow its predecessor on another page. Verify it
+        // inside the page transaction even when another window already committed the page.
+        if (phase > 1)
+        {
+            _prior ??= db.Prepare("""
+                SELECT 1 FROM copy_replay_events WHERE operation_id=? AND phase=? AND sequence<?
+                """);
+            var found = _prior.Bind(1, change.OperationId).Bind(2, phase - 1).Bind(3, change.Sequence).Read();
+            _prior.Reset();
+            if (!found) throw new InvalidDataException("Missing prior local copy change.");
+        }
+        _insertEvent ??= db.Prepare("""
+            INSERT INTO copy_replay_events(sequence,operation_id,phase,state)
+            VALUES(?,?,?,?) ON CONFLICT DO NOTHING
+            """);
+        BindEvent(_insertEvent, change, phase).Run();
+        if (db.Changes != 0) return;
+        _matchEvent ??= db.Prepare("""
+            SELECT 1 FROM copy_replay_events WHERE sequence=? AND operation_id=? AND phase=? AND state=?
+            """);
+        var exact = BindEvent(_matchEvent, change, phase).Read();
+        _matchEvent.Reset();
+        if (!exact) throw new InvalidDataException("A previously recorded local copy change was replaced.");
+    }
+
+    private static LocalDatabase.Statement BindEvent(LocalDatabase.Statement row, LocalCopyChange change, int phase) =>
+        row.Bind(1, change.Sequence).Bind(2, change.OperationId).Bind(3, phase).Bind(4, change.State);
 
     // Match both identities and every saved field, including a null
     // revision. A row count cannot establish that the values survived.
@@ -87,6 +121,9 @@ internal sealed class LocalCopyProjection(LocalDatabase db) : IDisposable
 
     public void Dispose()
     {
+        _prior?.Dispose();
+        _insertEvent?.Dispose();
+        _matchEvent?.Dispose();
         _lookup?.Dispose();
         _match?.Dispose();
         _insert?.Dispose();

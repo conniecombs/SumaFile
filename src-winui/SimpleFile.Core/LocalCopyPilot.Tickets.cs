@@ -38,7 +38,7 @@ internal static partial class LocalCopyPilot
     }
 
     private static Guid WriteTicket(string profile, string source, string destination, bool shared,
-        bool nested, SkipChoice? skip, SelectedAction? action, ReviewedCopy? reviewed)
+        SkipChoice? skip, SelectedAction? action, ReviewedCopy? reviewed)
     {
         var id = Guid.NewGuid();
         var operation = id.ToString("N");
@@ -47,7 +47,7 @@ internal static partial class LocalCopyPilot
         using var owner = shared ? OpenSharedProfile(profile) : CreateOwner(profile, operation);
         using var lease = TransferTicket.AcquireLease(prefix);
         var path = prefix + ".queue";
-        CreateProposal(path, operation, source, destination, nested, skip, action, reviewed);
+        CreateProposal(path, operation, source, destination, skip, action, reviewed);
         return id;
     }
 
@@ -67,58 +67,57 @@ internal static partial class LocalCopyPilot
     // Migration may create a flat v4 copy. Every guarded layout must go
     // through reservation before reading a selected parent or writing a ticket.
     internal static void CreateProposal(string path, string operation, string source, string destination) =>
-        CreateProposal(path, operation, source, destination, false, null, null, null);
+        CreateProposal(path, operation, source, destination, null, null, null);
 
     private static ActionKind HandoffKind(bool move, string source, string destination, TransferParents parents) =>
         !move ? ActionKind.Copy : parents.RequiresVerifiedMove(source, destination) ? ActionKind.VerifiedMove : ActionKind.Move;
 
     internal static void CreateBackgroundProposal(string path, Guid id, string source, string destination,
         string revision, TransferParents parents, bool move) =>
-        CreateProposal(path, id.ToString("N"), source, destination, true, null,
+        CreateProposal(path, id.ToString("N"), source, destination, null,
             new(revision, HandoffKind(move, source, destination, parents), parents), null);
 
     private static void CreateProposal(string path, string operation, string source, string destination,
-        bool nested, SkipChoice? skip, SelectedAction? action, ReviewedCopy? reviewed)
+        SkipChoice? skip, SelectedAction? action, ReviewedCopy? reviewed)
     {
-        if (reviewed is not null && (!nested || skip is not null || action is not null))
+        if (reviewed is not null && (skip is not null || action is not null))
             throw new InvalidOperationException("A reviewed copy requires its own proposal and both parents.");
-        if (skip is not null && action is not null)
+        if (skip is not null && action is { Kind: not ActionKind.Copy })
             throw new InvalidOperationException("This action cannot use a copy conflict choice.");
+        var layout = reviewed switch
+        {
+            { Replace: true } => 9,
+            { Replace: false } => 8,
+            _ when action is not null => (int)action.Kind,
+            _ => 4,
+        };
         var version = skip?.Version(operation);
         string Seal(string digest) => skip is null ? digest :
-            Checksum("skip-only-v1", digest, skip.CommandId, version!, nested ? "5" : "4");
+            Checksum("skip-only-v1", digest, skip.CommandId, version!, layout == 5 ? "5" : "4");
 
         using var pin = File.Open(path, FileMode.CreateNew, FileAccess.ReadWrite, FileShare.ReadWrite);
         using var db = new LocalDatabase(path);
         db.Execute("PRAGMA synchronous=FULL;");
         using var transaction = db.Begin();
-        // There is never a version of this job that a legacy Claim can resume or forget.
-        db.Execute("""
-            PRAGMA user_version=4;
+        // Create the final layout once per file. Only the skip envelope has
+        // a different on-disk version from its underlying copy proposal.
+        const string parents = ", source_parent TEXT, destination_parent TEXT, selected_revision TEXT";
+        const string conflict = ", existing_revision TEXT NOT NULL DEFAULT ''";
+        db.Execute($"""
+            PRAGMA user_version={(skip is null ? layout : 6)};
             CREATE TABLE proposal(
                 id TEXT PRIMARY KEY, source TEXT NOT NULL, destination TEXT NOT NULL,
-                checksum TEXT NOT NULL, accepted INTEGER NOT NULL DEFAULT 0);
+                checksum TEXT NOT NULL, accepted INTEGER NOT NULL DEFAULT 0
+                {(layout == 4 ? "" : parents)}{(reviewed is null ? "" : conflict)});
             """);
-        if (nested || action is not null)
+        if (layout != 4)
         {
             // Persist the verified review even if a drive disappears after
             // preflight. The service must see the exact folders confirmed.
             var from = action?.ReviewedParents?.Source ?? LocalCopyScope.Identity(source);
             var to = action?.ReviewedParents?.Destination ?? LocalCopyScope.Identity(destination);
-            var revision = action?.Revision ?? reviewed?.SourceRevision ?? FileRevision.Read(source);
-            if (revision.Length == 0) throw new IOException("Cannot identify the selected source.");
-            db.Execute("""
-                ALTER TABLE proposal ADD COLUMN source_parent TEXT;
-                ALTER TABLE proposal ADD COLUMN destination_parent TEXT;
-                ALTER TABLE proposal ADD COLUMN selected_revision TEXT;
-                PRAGMA user_version=5;
-                """);
-            if (action is not null) db.Execute($"PRAGMA user_version={(int)action.Kind};");
-            if (reviewed is not null) db.Execute("""
-                ALTER TABLE proposal ADD COLUMN existing_revision TEXT NOT NULL DEFAULT '';
-                PRAGMA user_version=8;
-                """);
-            if (reviewed is { Replace: true }) db.Execute("PRAGMA user_version=9;");
+            var revision = action?.Revision ?? reviewed?.SourceRevision;
+            if (string.IsNullOrEmpty(revision)) throw new IOException("Cannot identify the selected source.");
             using var insert = db.Prepare(reviewed is null ? """
                 INSERT INTO proposal(id,source,destination,checksum,source_parent,destination_parent,selected_revision)
                 VALUES(?,?,?,?,?,?,?)
@@ -127,7 +126,7 @@ internal static partial class LocalCopyPilot
                 VALUES(?,?,?,?,?,?,?,?)
                 """);
             insert.Bind(1, operation).Bind(2, source).Bind(3, destination)
-                .Bind(4, Seal(SelectedDigest(db.Scalar("PRAGMA user_version"), operation, source, destination, from, to,
+                .Bind(4, Seal(SelectedDigest(layout, operation, source, destination, from, to,
                     revision, reviewed?.ExistingRevision)))
                 .Bind(5, from).Bind(6, to).Bind(7, revision);
             if (reviewed is not null) insert.Bind(8, reviewed.ExistingRevision);
@@ -144,11 +143,10 @@ internal static partial class LocalCopyPilot
             // A crash before resolution must never leave an ordinary copy proposal.
             // Only the engine can consume this choice, atomically with its receipt.
             db.Execute("""
-                PRAGMA user_version=6;
                 CREATE TABLE skip_choice(command TEXT PRIMARY KEY, version TEXT NOT NULL, layout INTEGER NOT NULL);
                 """);
             using var choice = db.Prepare("INSERT INTO skip_choice(command,version,layout) VALUES(?,?,?)");
-            choice.Bind(1, skip.CommandId).Bind(2, version!).Bind(3, nested ? 5 : 4).Run();
+            choice.Bind(1, skip.CommandId).Bind(2, version!).Bind(3, layout).Run();
         }
         transaction.Commit();
     }
@@ -191,12 +189,20 @@ internal static partial class LocalCopyPilot
         var version = db.Scalar("PRAGMA user_version");
         if (!TransferStorage.Proposal.Supports(version) && !TransferStorage.Reviewed.Supports(version))
             throw new InvalidDataException("This queue record is not a local copy proposal.");
-        using var query = db.Prepare("""
+        // Read the selected identities and revisions from the very same row,
+        // including when an older ticket has a different physical column order.
+        const string common = """
             SELECT id,source,destination,checksum,accepted,
                 typeof(id)='text' AND typeof(source)='text' AND typeof(destination)='text'
                 AND typeof(checksum)='text' AND typeof(accepted)='integer' AND accepted IN (0,1)
-            FROM proposal
-            """);
+            """;
+        const string guarded = common + ",source_parent,destination_parent,selected_revision";
+        using var query = db.Prepare(version switch
+        {
+            4 => common + " FROM proposal",
+            8 or 9 => guarded + ",existing_revision FROM proposal",
+            _ => guarded + " FROM proposal",
+        });
         var operation = id.ToString("N");
         if (!query.Read() || query.Int(5) != 1 || query.Text(0) != operation)
             throw new InvalidDataException("Missing or mismatched local copy proposal.");
@@ -212,11 +218,9 @@ internal static partial class LocalCopyPilot
         if (!move && nested != (folder || version is 5 or 8 or 9)) throw new InvalidDataException("Copy ticket has the wrong scope.");
         if (nested || move)
         {
-            using var parents = db.Prepare("SELECT source_parent,destination_parent,selected_revision FROM proposal");
-            if (!parents.Read()) throw new InvalidDataException("Missing copy folder identities.");
-            from = parents.Text(0);
-            to = parents.Text(1);
-            revision = parents.Text(2);
+            from = query.Text(6);
+            to = query.Text(7);
+            revision = query.Text(8);
             if (from.Length == 0 || to.Length == 0 || revision.Length == 0 || version == 10 && !BoundRevision(revision)
                 || folder && !FolderRevision(revision)
                 || version == 12 && (!BackgroundTransfers.IsProfile(profile) || !CrossFolderParents(from, to, revision)))
@@ -225,8 +229,8 @@ internal static partial class LocalCopyPilot
         string? existing = null;
         if (version is 8 or 9)
         {
-            using var conflict = db.Prepare("SELECT existing_revision FROM proposal");
-            if (!conflict.Read() || (existing = conflict.Text(0)).Length == 0 || existing.Contains('\0') ||
+            existing = query.Text(9);
+            if (existing.Length == 0 || existing.Contains('\0') ||
                 version == 9 && (!BoundRevision(existing) || !BoundRevision(revision!)))
                 throw new InvalidDataException("Missing existing file revision.");
         }

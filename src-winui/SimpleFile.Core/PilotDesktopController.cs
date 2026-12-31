@@ -204,11 +204,11 @@ internal sealed partial class PilotDesktopController(string root, string profile
         LocalCopyHistory? prior, HashSet<Guid> reviews, CancellationToken ct)
     {
         var client = session.Client;
-        if (monitor.Snapshot is not { Receipt: not null, Acknowledged: true })
-            await monitor.RefreshAsync(client, profile, ct).ConfigureAwait(false);
+        var transfer = monitor.Snapshot is { Receipt: not null, Acknowledged: true }
+            ? null : await monitor.RefreshAsync(client, profile, ct).ConfigureAwait(false);
         var snapshot = monitor.Snapshot!;
         if (snapshot.Epoch != session.Epoch) throw new InvalidDataException("Stale copy snapshot.");
-        var transfer = LocalCopyPilot.ReadTransfer(profile, id, ct);
+        transfer ??= LocalCopyPilot.ReadTransfer(profile, id, ct);
         var move = transfer.Move;
         var replace = transfer.Replace;
         LocalCopyPause? pause = null;

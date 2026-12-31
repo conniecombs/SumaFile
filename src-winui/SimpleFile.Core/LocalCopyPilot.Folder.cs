@@ -20,7 +20,7 @@ internal static partial class LocalCopyPilot
             !CrossFolderParents(parents.Source, parents.Destination, sourceRevision)))
             throw new InvalidDataException("Creating a folder across volumes requires a background workspace and two verified parents.");
         var kind = parents.CrossVolume ? ActionKind.CrossFolder : ActionKind.CreateFolder;
-        return WriteTicket(profile, source, destination, shared: true, nested: true, skip: null,
+        return WriteTicket(profile, source, destination, shared: true, skip: null,
             action: new(sourceRevision, kind, parents), reviewed: null);
     }
 

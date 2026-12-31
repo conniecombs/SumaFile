@@ -1,7 +1,7 @@
 //! Optional preflight for an existing destination. Inspection holds neither
 //! handles nor a worker while the caller decides. This create-only policy
 //! permits an explicit skip, never replacement or a fallback to a new name.
-use super::{catalog, claim, open_input, shared_session, validate_scope, LocalCopyReceipt, Submit};
+use super::{catalog, claim, open_input, scope, shared_session, LocalCopyReceipt, Submit};
 use serde::{Deserialize, Serialize};
 use simplefile_core::checksum::sha256_bytes;
 use std::fs::File;
@@ -45,10 +45,10 @@ fn version(id: &str, source: &str, destination: &str) -> String {
     )
 }
 
-fn revision(handle: &File) -> Result<String, String> {
+fn revision(handle: &File) -> Result<(staging::FileIdentity, String), String> {
     // Do not fall back to size/last-write time if NTFS change time is unavailable.
-    staging::published_revision(handle)
-        .filter(|stamp| !stamp.ends_with(".0"))
+    staging::identity_and_revision(handle)
+        .filter(|(_, stamp)| !stamp.ends_with(".0"))
         .ok_or_else(|| "Missing conflict identity or change time".into())
 }
 
@@ -60,14 +60,14 @@ fn with_current<T>(
     root: &Path,
     apply: impl FnOnce(LocalCopyConflict) -> Result<T, String>,
 ) -> Result<T, String> {
-    validate_scope(root, proposal)?;
+    scope::validate_scope(root, &proposal.source, &proposal.destination)?;
     let source = open_input(&proposal.source)?;
     let destination = open_input(&proposal.destination)?;
-    if staging::file_id_from_handle(&source) == staging::file_id_from_handle(&destination) {
+    let (source_id, source_revision) = revision(&source)?;
+    let (destination_id, destination_revision) = revision(&destination)?;
+    if source_id == destination_id {
         return Err("The source and destination identify the same file".into());
     }
-    let source_revision = revision(&source)?;
-    let destination_revision = revision(&destination)?;
     let id = &proposal.operation_id;
     apply(LocalCopyConflict {
         epoch: epoch.into(),

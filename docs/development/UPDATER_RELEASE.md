@@ -283,36 +283,65 @@ The private reader process takes its own handles for the trial and
 rechecks workspace settings and transfer membership after the reader
 signals readiness. These handles do not span separate processes.
 
-Before a checked replacement, the private service verifies the original
-installation and all six choices again. Setup overlays the host files,
+Before a checked replacement, the private service pins the stopped
+transfers again, verifies the original installation and all six choices,
+then rechecks the workspace and queue membership. This catches a change
+during the source scan even if the earlier reader trial passed.
+Setup overlays the host files,
 so an update that would leave obsolete host files behind stops here.
 The service returns a digest binding the registration, installation
 directory identity, choices, original uninstaller and signed target
 inventory. Failure at this stage exits before Setup replaces files.
 
+### Interrupted replacement and repair
+
+Under exclusive maintenance, [Setup](../../packaging/winui/UpdateAdmission.nsh)
+creates an empty `SumaFile.Setup.pending` directory in the registered
+installation before the first component removal. The name is reserved.
+If Setup exits unexpectedly, the installation mutex disappears but the
+directory remains. On builds with this guard the desktop, supervisor,
+service and engine check the name after joining the installation gate.
+Any object there or an uncertain lookup blocks startup. Older binaries
+that predate this guard cannot enforce it.
+
 After copying files and before writing the new registration, the same
 private service checks the installed selection against the signed target,
 the saved workspace and transfer checkpoint, and the earlier digest. If
 this check fails, Setup exits with code 8 and requests a repair. Files
-may already have changed. Rerun Setup manually to repair the installation
-before opening SumaFile. There is no automatic rollback at this point.
+may already have changed.
+
+For a pending installation, rerun the signed Setup manually in the
+registered folder. Keep the pending directory in place. Repair requires
+intact ownership records and an ordinary empty marker. The private
+service must confirm the new registration, selected files and exact
+signed inventory against the repair package before Setup removes the
+empty directory. A missing owner, extra content or a failed check
+requires investigation. Repair cannot replay the original consent or
+launch a checked session. It does not roll back files or user data.
 
 ### Checked startup after registration
 
 For a checked V2 handoff, Setup carries a separate digest across the
 registration write. It binds the installation directory, signed manifest,
 selected components and physical identities of the verified files. The
-generated uninstaller changes during registration and is excluded only
-from this digest. Setup checks each component flag, the uninstaller write,
+generated uninstaller changes during registration and the temporary
+directory disappears at commit. Both are excluded from this digest.
+Setup checks each component flag, the uninstaller write,
 the registration strings and ownership before publishing the new version.
-Registration failure stops the update with exit code 9.
+While maintenance still excludes launches, the private service reopens
+the new registration and checks the digest, signed membership and
+stopped workspace. Setup checks the owner and component flags once more
+before removing the empty directory. Failure stops the update with exit
+code 9. The displayed version alone cannot establish a successful update.
 
 Once maintenance ends, the [private service](../../crates/simplefile-core/src/updater/ownership/activation.rs)
 opens the registered installation again. It requires the new version, the
 same signed selection and the same file identities. It runs the installed
 desktop reader against the stopped checkpoint before starting a writable
 session. Transfer handles close before startup. The verified application
-files stay open through the readiness check.
+files and the matching private host stay open through the readiness
+check. The helper compares the full signed inventories even for two
+packages with the same display version.
 
 The ordinary desktop gets a fresh challenge and the original checkpoint
 in one environment value. It clears that value before starting children.
