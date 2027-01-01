@@ -23,10 +23,17 @@ internal static class PluginTestInputs
         {
             using var pin = ReadPin();
             var commit = pin.RootElement.GetProperty("commit").GetString()!;
-            var path = Path.Combine(HostRoot, "target", "plugin-source", commit[..12]);
+            // Direct local dotnet test runs use the default checkout without the Node launcher.
+            var path = Environment.GetEnvironmentVariable("SUMAFILE_TEST_PLUGIN_SOURCE")
+                ?? Path.Combine(HostRoot, "target", "plugin-source", commit[..12]);
+            if (!Path.IsPathFullyQualified(path) || Path.GetFileName(path) != commit[..12])
+            {
+                throw new InvalidDataException($"Expected the pinned plugin checkout for {commit}.");
+            }
+
             if (!File.Exists(Path.Combine(path, "sdk.lock.json")))
             {
-                throw new DirectoryNotFoundException($"Run scripts/build-plugins.ps1 to prepare {path}.");
+                throw new DirectoryNotFoundException($"Run node scripts/prepare-plugins.mjs --checkout-only to prepare {path}.");
             }
 
             return path;
