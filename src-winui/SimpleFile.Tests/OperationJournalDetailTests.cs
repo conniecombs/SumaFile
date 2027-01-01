@@ -40,7 +40,7 @@ public sealed class OperationJournalDetailTests : IDisposable
             });
             ipc.Emit(Protocol.OperationProgressEvent, new ProgressUpdate
             {
-                OperationId = operationId!, Current = 300, Total = 300, CurrentFiles = 3, TotalFiles = 3, Status = "completed",
+                OperationId = operationId!, Current = 300, Total = 300, Transferred = 210, CurrentFiles = 3, TotalFiles = 3, Status = "completed",
             });
             return Task.FromResult(new[]
             {
@@ -55,12 +55,43 @@ public sealed class OperationJournalDetailTests : IDisposable
         Assert.NotNull(completed.DurationMs);
         Assert.True(completed.DurationMs >= 0);
         Assert.Equal(300UL, completed.Bytes);
+        Assert.Null(completed.PeakBytes);
+        Assert.Equal(210UL, completed.TransferredBytes);
         Assert.Equal(300UL, completed.TotalBytes);
         Assert.Equal(3UL, completed.Files);
         Assert.Equal(3UL, completed.TotalFiles);
         Assert.Equal(2, completed.Items);
         Assert.Null(completed.Failures);
         Assert.Null(completed.FailureCount);
+    }
+
+    [Fact]
+    public async Task UnconfirmedCancellationKeepsFinalProgressSeparateFromPeakAndWrites()
+    {
+        var journal = new OperationJournal(_path);
+        var ipc = new ConfigurableIpc();
+        ipc.CopyWithProgressHandler = (sources, destination, id, _, _) =>
+        {
+            void Report(string status, ulong current) => ipc.Emit(Protocol.OperationProgressEvent,
+                new ProgressUpdate { OperationId = id!, Status = status, Current = current, Total = 500, Transferred = 450 });
+            Report("running", 400);
+            Report("cancelled", 120);
+            var outcome = new TransferBatchOutcome
+            {
+                OperationId = id!, Status = "cancelled",
+                Failed = [new() { Source = sources[0], Destination = Path.Combine(destination, "a"),
+                    Kind = "uncertain", Error = "UNCERTAIN_DESTINATION: Rename reported an error" }],
+            };
+            throw new IpcException(Protocol.ErrApplication, "Operation cancelled", JsonSerializer.SerializeToElement(outcome));
+        };
+        await Assert.ThrowsAsync<TransferOperationException>(() =>
+            new FileOperationService(ipc, journal).CopyAsync([@"C:\a"], @"C:\dest", "error"));
+
+        var failed = journal.ReadEntries().Single(entry => entry.State == "failed");
+        Assert.Equal(120UL, failed.Bytes);
+        Assert.Equal(400UL, failed.PeakBytes);
+        Assert.Equal(450UL, failed.TransferredBytes);
+        Assert.Equal("uncertain", Assert.Single(failed.Failures!).Kind);
     }
 
     [Fact]
@@ -93,6 +124,8 @@ public sealed class OperationJournalDetailTests : IDisposable
 
         var failed = journal.ReadEntries().Single(entry => entry.State == "failed");
         Assert.Equal("Read source: timed out", failed.Error);
+        Assert.Null(failed.PeakBytes);
+        Assert.Null(failed.TransferredBytes);
         Assert.Equal(1, failed.Items);
         Assert.Equal(1, failed.Skipped);
         Assert.Equal(2, failed.FailureCount);

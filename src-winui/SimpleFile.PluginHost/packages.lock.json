@@ -76,7 +76,7 @@
           "CommunityToolkit.Mvvm": "[8.4.0, )",
           "Markdig": "[1.6.0, )",
           "Microsoft.Extensions.DependencyInjection": "[10.0.16, )",
-          "SimpleFile.Ipc": "[0.8.5, )",
+          "SimpleFile.Ipc": "[0.8.6, )",
           "System.Data.OleDb": "[9.0.23, )"
         }
       },

@@ -437,22 +437,12 @@ fn a_copy_with_an_unreadable_stream_keeps_the_existing_file_and_can_retry() {
 #[cfg(windows)]
 #[test]
 fn a_download_needs_consent_on_a_drive_without_streams_or_eas() {
-    let Some(test_root) = std::env::var_os("SUMAFILE_TEST_ROOT").map(PathBuf::from) else {
-        eprintln!("SUMAFILE_TEST_ROOT is not set: no FAT32 or exFAT disk to copy to");
+    let Some(target) = on_the_test_drive::fat_destination() else {
+        eprintln!("No FAT32 or exFAT destination selected");
         return;
     };
-    let target = test_root.join(format!(
-        "sumafile_fidelity_to_fat_{}",
-        super::generate_transfer_operation_id()
-    ));
-    fs::create_dir_all(&target).unwrap();
-    if fs::write(target.join("probe.txt:probe"), b"x").is_ok() {
-        eprintln!("{} holds named streams: nothing to test", target.display());
-        let _ = fs::remove_dir_all(&target);
-        return;
-    }
     exercise_unsupported_downloads(&target, false);
-    let _ = fs::remove_dir_all(&target);
+    fs::remove_dir_all(&target).unwrap();
 }
 
 #[cfg(windows)]
@@ -1121,231 +1111,8 @@ mod folder_metadata {
     }
 }
 
-/// On the FAT32 and exFAT disks CI makes (SUMAFILE_TEST_ROOT), or else on
-/// this PC's temporary folder: the source is always on NTFS, the destination
-/// on the disk under test.
 #[cfg(windows)]
-mod on_the_test_drive {
-    use super::efs::{efs_tested, encrypt, encrypted};
-    use super::{transfer_with, unique_root, without_retries};
-    use std::fs;
-    use std::path::{Path, PathBuf};
-
-    const FILE_SUPPORTS_ENCRYPTION: u32 = 0x0002_0000;
-    const FILE_NAMED_STREAMS: u32 = 0x0004_0000;
-
-    fn volume_flags(folder: &Path) -> u32 {
-        use std::os::windows::fs::OpenOptionsExt;
-        use std::os::windows::io::AsRawHandle;
-        use windows_sys::Win32::Storage::FileSystem::{
-            GetVolumeInformationByHandleW, FILE_FLAG_BACKUP_SEMANTICS,
-        };
-        let handle = fs::OpenOptions::new()
-            .read(true)
-            .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
-            .open(folder)
-            .unwrap();
-        let mut flags = 0u32;
-        let answered = unsafe {
-            GetVolumeInformationByHandleW(
-                handle.as_raw_handle() as _,
-                std::ptr::null_mut(),
-                0,
-                std::ptr::null_mut(),
-                std::ptr::null_mut(),
-                &mut flags,
-                std::ptr::null_mut(),
-                0,
-            )
-        } != 0;
-        assert!(answered, "{}", std::io::Error::last_os_error());
-        flags
-    }
-
-    /// The name Windows gives the file system of `folder`'s volume.
-    fn file_system(folder: &Path) -> String {
-        use std::os::windows::fs::OpenOptionsExt;
-        use std::os::windows::io::AsRawHandle;
-        use windows_sys::Win32::Storage::FileSystem::{
-            GetVolumeInformationByHandleW, FILE_FLAG_BACKUP_SEMANTICS,
-        };
-        let handle = fs::OpenOptions::new()
-            .read(true)
-            .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
-            .open(folder)
-            .unwrap();
-        let mut name = [0u16; 32];
-        let answered = unsafe {
-            GetVolumeInformationByHandleW(
-                handle.as_raw_handle() as _,
-                std::ptr::null_mut(),
-                0,
-                std::ptr::null_mut(),
-                std::ptr::null_mut(),
-                std::ptr::null_mut(),
-                name.as_mut_ptr(),
-                name.len() as u32,
-            )
-        } != 0;
-        assert!(answered, "{}", std::io::Error::last_os_error());
-        let length = name
-            .iter()
-            .position(|&unit| unit == 0)
-            .unwrap_or(name.len());
-        String::from_utf16_lossy(&name[..length])
-    }
-
-    fn is_fat_family(file_system: &str) -> bool {
-        let name = file_system.to_ascii_uppercase();
-        name == "EXFAT" || name.starts_with("FAT")
-    }
-
-    fn tag(folder: &Path) -> PathBuf {
-        let mut path = folder.as_os_str().to_os_string();
-        path.push(":tag");
-        path.into()
-    }
-
-    #[test]
-    fn a_folder_with_a_stream_goes_whole_to_the_drive() {
-        let root = unique_root("folder_to_drive");
-        let album = root.join("album");
-        fs::create_dir_all(&album).unwrap();
-        fs::write(tag(&album), b"folder stream").unwrap();
-        fs::write(album.join("a.txt"), b"a file").unwrap();
-        let drive = super::super::crash::test_root("folder_to_drive");
-        fs::create_dir_all(&drive).unwrap();
-        let holds_streams = volume_flags(&drive) & FILE_NAMED_STREAMS != 0;
-
-        for operation in ["copy", "move"] {
-            let folder = drive.join(operation);
-            let target = folder.join("album");
-            fs::create_dir_all(&folder).unwrap();
-            super::super::crash::declare_other_volume(&folder);
-            let result = transfer_with(operation, &album, &folder, "error", without_retries());
-            if holds_streams {
-                result.unwrap_or_else(|e| panic!("{}", e.message));
-            } else {
-                let issue = result.unwrap_err();
-                assert_eq!(issue.outcome.failed[0].kind, "streams_unsupported");
-                assert!(
-                    !target.exists(),
-                    "the metadata decision precedes folder creation"
-                );
-                assert_eq!(fs::read(tag(&album)).unwrap(), b"folder stream");
-                let approved = super::super::transfer_with_policy_blocking(
-                    operation,
-                    super::super::Request::Items(vec![super::super::TransferItem {
-                        source: album.to_string_lossy().into_owned(),
-                        destination: target.to_string_lossy().into_owned(),
-                        action: "error".into(),
-                        allow_stream_loss: true,
-                    }]),
-                    folder.to_string_lossy().into_owned(),
-                    super::super::generate_transfer_operation_id(),
-                    std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
-                    &|_| {},
-                    &|_| {},
-                    &without_retries,
-                )
-                .unwrap_or_else(|e| panic!("{}", e.message));
-                assert!(approved[0].streams_omitted);
-            }
-            assert_eq!(fs::read(target.join("a.txt")).unwrap(), b"a file");
-            assert_eq!(fs::read(tag(&target)).is_ok(), holds_streams);
-            assert_eq!(album.exists(), operation == "copy");
-        }
-        let _ = fs::remove_dir_all(&root);
-        let _ = fs::remove_dir_all(&drive);
-    }
-
-    /// Where the drive cannot encrypt, each encrypted file fails, and only it:
-    /// its folder and the plain files go.
-    #[test]
-    fn encrypted_files_go_encrypted_or_fail_one_by_one() {
-        let root = unique_root("efs_to_drive");
-        if !efs_tested(&root.join("probe")) {
-            return;
-        }
-        let mixed = root.join("mixed");
-        let vault = mixed.join("vault");
-        fs::create_dir_all(&vault).unwrap();
-        fs::write(mixed.join("plain.txt"), b"plain").unwrap();
-        fs::write(mixed.join("secret.txt"), b"secret").unwrap();
-        assert!(encrypt(&mixed.join("secret.txt")));
-        assert!(encrypt(&vault));
-        fs::write(vault.join("inner.txt"), b"inner").unwrap();
-        assert!(encrypted(&vault.join("inner.txt")));
-        let drive = super::super::crash::test_root("efs_to_drive");
-        fs::create_dir_all(&drive).unwrap();
-        super::super::crash::declare_other_volume(&drive);
-        // Windows encrypts on FAT32 and exFAT too, but gives the file a new
-        // ID as it does: a transfer counts those drives as unable to encrypt.
-        let can_encrypt = volume_flags(&drive) & FILE_SUPPORTS_ENCRYPTION != 0
-            && !is_fat_family(&file_system(&drive));
-
-        let result = transfer_with("move", &mixed, &drive, "error", without_retries());
-
-        let moved = drive.join("mixed");
-        if can_encrypt {
-            result.unwrap_or_else(|e| panic!("{}", e.message));
-            assert!(encrypted(&moved.join("secret.txt")));
-            assert!(encrypted(&moved.join("vault").join("inner.txt")));
-        } else {
-            // A drive that cannot encrypt a file once it is made never gets
-            // one in plaintext. The loose encrypted file fails and keeps its
-            // source. A file made in a folder that Windows encrypted there (it
-            // does on FAT32 and exFAT) is encrypted from its first byte: it
-            // arrives encrypted, or fails like the other.
-            let error = result.expect_err("the loose encrypted file fails");
-            let failed: Vec<String> = error
-                .outcome
-                .failed
-                .iter()
-                .map(|failure| {
-                    assert!(
-                        failure
-                            .error
-                            .contains("would store an encrypted file as plaintext"),
-                        "{}",
-                        failure.error
-                    );
-                    assert!(
-                        !failure.error.contains("folder's encryption"),
-                        "{}",
-                        failure.error
-                    );
-                    Path::new(&failure.source)
-                        .file_name()
-                        .unwrap()
-                        .to_string_lossy()
-                        .into_owned()
-                })
-                .collect();
-            assert!(
-                failed
-                    .iter()
-                    .all(|name| name == "secret.txt" || name == "inner.txt"),
-                "{failed:?}"
-            );
-            assert!(failed.iter().any(|name| name == "secret.txt"), "{failed:?}");
-            assert_eq!(fs::read(mixed.join("secret.txt")).unwrap(), b"secret");
-            assert!(!moved.join("secret.txt").exists());
-            let inner = moved.join("vault").join("inner.txt");
-            if failed.iter().any(|name| name == "inner.txt") {
-                assert_eq!(fs::read(vault.join("inner.txt")).unwrap(), b"inner");
-                assert!(!inner.exists());
-            } else {
-                assert!(encrypted(&inner), "it arrived, so encrypted");
-                assert_eq!(fs::read(&inner).unwrap(), b"inner");
-            }
-            assert_eq!(fs::read(moved.join("plain.txt")).unwrap(), b"plain");
-            assert!(moved.join("vault").is_dir());
-        }
-        let _ = fs::remove_dir_all(&root);
-        let _ = fs::remove_dir_all(&drive);
-    }
-}
+mod on_the_test_drive;
 
 #[cfg(windows)]
 #[test]
@@ -1358,7 +1125,7 @@ fn a_new_copy_inherits_destination_permissions_and_a_rename_keeps_explicit_permi
     fs::create_dir(&move_dir).unwrap();
     fs::write(&source, b"protected access").unwrap();
     let acl = |script: &str| {
-        let result = std::process::Command::new("powershell.exe")
+        let result = std::process::Command::new("pwsh.exe")
             .args(["-NoProfile", "-NonInteractive", "-Command", script])
             .env("SUMAFILE_ACL_FIXTURE", &root)
             .output()
@@ -1374,12 +1141,12 @@ fn a_new_copy_inherits_destination_permissions_and_a_rename_keeps_explicit_permi
         $sid = [Security.Principal.SecurityIdentifier]::new('S-1-5-32-546')
         $src = Join-Path $env:SUMAFILE_ACL_FIXTURE 'payload'
         $dst = Join-Path $env:SUMAFILE_ACL_FIXTURE 'copies'
-        $source = [IO.File]::GetAccessControl($src)
+        $source = Get-Acl -LiteralPath $src -ErrorAction Stop
         $source.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new($sid, 'ReadAttributes', 'Allow'))
-        [IO.File]::SetAccessControl($src, $source)
-        $folder = [IO.Directory]::GetAccessControl($dst)
+        Set-Acl -LiteralPath $src -AclObject $source
+        $folder = Get-Acl -LiteralPath $dst -ErrorAction Stop
         $folder.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new($sid, 'ReadExtendedAttributes', 'ContainerInherit, ObjectInherit', 'None', 'Allow'))
-        [IO.Directory]::SetAccessControl($dst, $folder)
+        Set-Acl -LiteralPath $dst -AclObject $folder
     "#);
     transfer_with("copy", &source, &copy_dir, "error", Default::default()).unwrap();
     transfer_with("move", &source, &move_dir, "error", Default::default()).unwrap();
@@ -1387,7 +1154,7 @@ fn a_new_copy_inherits_destination_permissions_and_a_rename_keeps_explicit_permi
         $ErrorActionPreference = 'Stop'
         $sid = 'S-1-5-32-546'
         function Rules($folder) {
-            ([IO.File]::GetAccessControl((Join-Path $env:SUMAFILE_ACL_FIXTURE "$folder/payload"))).GetAccessRules($true, $true, [Security.Principal.SecurityIdentifier]) |
+            (Get-Acl -LiteralPath (Join-Path $env:SUMAFILE_ACL_FIXTURE "$folder/payload")).GetAccessRules($true, $true, [Security.Principal.SecurityIdentifier]) |
                 Where-Object { $_.IdentityReference.Value -eq $sid }
         }
         $copy = @(Rules 'copies')

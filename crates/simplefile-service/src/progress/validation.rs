@@ -131,6 +131,9 @@ fn engine() {
         root.join("settings.db")
     );
     assert!(root.join(".fixture").is_file());
+    // This dedicated driver bypasses service startup. Give mounted-copy
+    // receipts the same local home as the service, outside the test mount.
+    sumafile_transfer::open_list::use_directory(Some(root.join("transfers")));
     for line in io::stdin().lock().lines() {
         let job = serde_json::from_str(&line.unwrap()).unwrap();
         println!("\nSF_VALIDATION {}", run(&root, job));

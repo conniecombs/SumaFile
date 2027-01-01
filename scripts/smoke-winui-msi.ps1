@@ -1,3 +1,4 @@
+#requires -Version 7
 $ErrorActionPreference = "Stop"
 
 $root = Resolve-Path (Join-Path $PSScriptRoot "..")
@@ -17,8 +18,11 @@ if (-not $msi) {
     throw "No WinUI MSI found in $bundleDir. Run 'npm run build:winui:release' first."
 }
 
-$smokeRoot = Join-Path ([System.IO.Path]::GetTempPath()) ("sumafile-winui-msi-smoke-" + [System.Guid]::NewGuid().ToString("N"))
-$extractDir = Join-Path $smokeRoot "extract"
+# MSI administrative extraction still hits MAX_PATH for the setup-only
+# plugin filenames. Keep the disposable prefix short, with the full nonce.
+$smokeRoot = Join-Path ([System.IO.Path]::GetTempPath()) ("sf-msi-" + [System.Guid]::NewGuid().ToString("N"))
+$extractDir = Join-Path $smokeRoot "i"
+$extractLog = Join-Path $smokeRoot "extract.log"
 New-Item -ItemType Directory -Force -Path $extractDir | Out-Null
 
 $process = $null
@@ -35,6 +39,8 @@ $smokeGitConfig = Join-Path $smokeRoot "gitconfig"
 $smokeEnvironment = [ordered]@{
     SUMAFILE_PLUGIN_ROOTS = $null
     SIMPLEFILE_SERVICE_PATH = $null
+    SIMPLEFILE_UPDATE_MANIFEST_JSON = $null
+    SIMPLEFILE_UPDATE_MANIFEST_PATH = Join-Path $smokeRoot 'offline.json'
     SUMAFILE_PLUGIN_APPROVALS_PATH = Join-Path $smokeRoot "plugin-approvals.json"
     SUMAFILE_PLUGIN_DATA_ROOT = Join-Path $smokeRoot "plugins-data"
     SUMAFILE_PLUGIN_LOG_PATH = Join-Path $smokeRoot "plugins.log"
@@ -49,10 +55,13 @@ foreach ($name in $smokeEnvironment.Keys) {
 }
 
 try {
-    $msiArgs = @("/a", ('"' + $msi.FullName + '"'), "/qn", ('TARGETDIR="' + $extractDir + '"'))
-    $msiexec = Start-Process -FilePath "msiexec.exe" -ArgumentList $msiArgs -Wait -PassThru
+    $msiArgs = @("/a", ('"' + $msi.FullName + '"'), "/qn", "/norestart", ('TARGETDIR="' + $extractDir + '"'), '/l*v', ('"' + $extractLog + '"'))
+    $msiexec = Start-Process -FilePath "$env:SystemRoot\System32\msiexec.exe" -WindowStyle Hidden -ArgumentList $msiArgs -Wait -PassThru
     if ($msiexec.ExitCode -ne 0) {
-        throw "WinUI MSI administrative extraction failed with exit code $($msiexec.ExitCode)."
+        $detail = if (Test-Path -LiteralPath $extractLog) {
+            Select-String -LiteralPath $extractLog -Pattern '^Error [0-9]+' | Select-Object -First 1 -ExpandProperty Line
+        }
+        throw "WinUI MSI administrative extraction failed with exit code $($msiexec.ExitCode). $detail"
     }
 
     $exe = Get-ChildItem -Path $extractDir -Filter "SumaFile.exe" -Recurse -File |
@@ -98,17 +107,16 @@ try {
 
     do {
         Start-Sleep -Milliseconds 500
-        $candidate = Get-Process -Id $process.Id -ErrorAction SilentlyContinue
-
-        if ($candidate -and $candidate.MainWindowTitle -eq $expectedTitle -and $candidate.Responding) {
-            $windowProcess = $candidate
+        if ($process.HasExited) { break }
+        $process.Refresh()
+        if ($process.MainWindowTitle -eq $expectedTitle -and $process.Responding) {
+            $windowProcess = $process
             break
         }
     } while ((Get-Date) -lt $deadline)
 
     if (-not $windowProcess) {
-        $lastProcess = Get-Process -Id $process.Id -ErrorAction SilentlyContinue
-        $lastTitle = if ($lastProcess) { $lastProcess.MainWindowTitle } else { "<process exited>" }
+        $lastTitle = if (!$process.HasExited) { $process.MainWindowTitle } else { "<process exited>" }
         throw "Extracted WinUI executable did not expose '$expectedTitle' within $timeoutSeconds seconds. Last title: '$lastTitle'."
     }
 
@@ -116,23 +124,28 @@ try {
 }
 finally {
     $children = @(Get-SumaFileSmokeChildren -Parent $process -Root $extractedExeDir)
-    if ($process) {
-        $startedProcess = Get-Process -Id $process.Id -ErrorAction SilentlyContinue
-        if ($startedProcess) {
-            $closed = $startedProcess.CloseMainWindow()
-            Start-Sleep -Seconds 2
-            $startedProcess = Get-Process -Id $startedProcess.Id -ErrorAction SilentlyContinue
-            if ($startedProcess) {
-                Stop-Process -Id $startedProcess.Id -Force
-            }
-            Write-Host "Closed WinUI MSI smoke-test process $($process.Id). CloseMainWindow sent: $closed."
+    # Keep the original process handle through shutdown. Never reopen a
+    # possibly recycled PID to close the test window.
+    if ($process -and !$process.HasExited) {
+        [void]$process.CloseMainWindow()
+        if (!$process.WaitForExit(5000)) {
+            $process.Kill()
+            [void]$process.WaitForExit(5000)
         }
     }
+    if ($process) { $process.Dispose() }
 
     foreach ($name in $smokeEnvironment.Keys) {
         [System.Environment]::SetEnvironmentVariable($name, $previousEnvironment[$name], "Process")
     }
 
     Stop-SumaFileSmokeChildren -Children $children
-    Remove-Item -LiteralPath $smokeRoot -Recurse -Force -ErrorAction SilentlyContinue
+    $verified = (Resolve-Path -LiteralPath $smokeRoot).ProviderPath
+    if ($verified -ine $smokeRoot -or [IO.Path]::GetDirectoryName($verified) -ine [IO.Path]::GetTempPath().TrimEnd('\') -or
+        [IO.Path]::GetFileName($verified) -cnotmatch '^sf-msi-[a-f0-9]{32}$' -or
+        (Get-Item -LiteralPath $verified -Force).Attributes -band [IO.FileAttributes]::ReparsePoint -or
+        (Get-ChildItem -LiteralPath $verified -Recurse -Force -Attributes ReparsePoint | Select-Object -First 1)) {
+        throw "Unexpected MSI extraction folder: $verified"
+    }
+    Remove-Item -LiteralPath $verified -Recurse -Force
 }

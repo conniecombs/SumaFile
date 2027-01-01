@@ -59,19 +59,6 @@ internal sealed class QuickLookPresenter(
         // Work in absolute pane offsets. The compact display cache may skip entire pages.
         System.Collections.IList PaneRows() => rowsForPane(pane);
 
-        static int PositionIn(System.Collections.IList rows, FileRow item)
-        {
-            var index = rows.IndexOf(item);
-            if (index >= 0) return index;
-            var replacement = rows switch
-            {
-                VirtualSearchRows results => results.Find(item.Path),
-                VirtualFileRows window => window.Loaded.FirstOrDefault(candidate => PathRules.SameListedPath(candidate.Path, item.Path)),
-                _ => rows.OfType<FileRow>().FirstOrDefault(candidate => PathRules.SameListedPath(candidate.Path, item.Path)),
-            };
-            return replacement is null ? -1 : rows.IndexOf(replacement);
-        }
-
         string PositionOf(FileRow item)
         {
             var rows = PaneRows();
@@ -161,17 +148,33 @@ internal sealed class QuickLookPresenter(
             }
         }
 
-        void AddAccelerator(VirtualKey key, Action invoke)
+        bool Step(int delta)
         {
-            var accelerator = new KeyboardAccelerator { Key = key };
-            accelerator.Invoked += (_, args) =>
-            {
-                args.Handled = true;
-                invoke();
-            };
-            dialog.KeyboardAccelerators.Add(accelerator);
+            pageRead?.Cancel();
+            _ = actions.RunAsync("Quick Look", () => StepAsync(delta));
+            return true;
         }
 
+        AttachKeyboardControls(dialog, host, Step);
+        dialog.Closed += (_, _) => session.Cancel();
+        await DialogHost.ShowAsync(dialog, session.Token, hideOnCancellation: true);
+    }
+
+    private static int PositionIn(System.Collections.IList rows, FileRow item)
+    {
+        var index = rows.IndexOf(item);
+        if (index >= 0) return index;
+        var replacement = rows switch
+        {
+            VirtualSearchRows results => results.Find(item.Path),
+            VirtualFileRows window => window.Loaded.FirstOrDefault(candidate => PathRules.SameListedPath(candidate.Path, item.Path)),
+            _ => rows.OfType<FileRow>().FirstOrDefault(candidate => PathRules.SameListedPath(candidate.Path, item.Path)),
+        };
+        return replacement is null ? -1 : rows.IndexOf(replacement);
+    }
+
+    private static void AttachKeyboardControls(ContentDialog dialog, Grid host, Func<int, bool> step)
+    {
         // The image being shown, when the item is one: its body carries the view that zooms.
         bool Zoom(int delta)
         {
@@ -195,8 +198,8 @@ internal sealed class QuickLookPresenter(
 
             e.Handled = e.Key switch
             {
-                VirtualKey.Left => Step(-1),
-                VirtualKey.Right => Step(1),
+                VirtualKey.Left => step(-1),
+                VirtualKey.Right => step(1),
                 // Plus and minus on the main keys (187, 189) and on the number pad; 0 fits the image again.
                 VirtualKey.Add or (VirtualKey)187 => Zoom(1),
                 VirtualKey.Subtract or (VirtualKey)189 => Zoom(-1),
@@ -205,16 +208,13 @@ internal sealed class QuickLookPresenter(
             };
         };
 
-        bool Step(int delta)
+        var close = new KeyboardAccelerator { Key = VirtualKey.Space };
+        close.Invoked += (_, args) =>
         {
-            pageRead?.Cancel();
-            _ = actions.RunAsync("Quick Look", () => StepAsync(delta));
-            return true;
-        }
-
-        AddAccelerator(VirtualKey.Space, dialog.Hide);
-        dialog.Closed += (_, _) => session.Cancel();
-        await DialogHost.ShowAsync(dialog, session.Token, hideOnCancellation: true);
+            args.Handled = true;
+            dialog.Hide();
+        };
+        dialog.KeyboardAccelerators.Add(close);
     }
 
     /// <summary>The lightbox's header: the name, and beside it, smaller, the item's place among the pane's rows.</summary>
@@ -443,7 +443,7 @@ internal sealed class QuickLookPresenter(
                 Text = "Zoom with + and -, or Ctrl and the mouse wheel. 0 fits the image again.",
                 Style = (Style)Application.Current.Resources["SfMutedCaptionStyle"],
             });
-            // ShowQuickLookAsync finds the view that zooms through the body.
+            // The keyboard controls find the current image's zoom view through the body.
             body.Tag = view;
             return true;
         }

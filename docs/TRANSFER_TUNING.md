@@ -81,10 +81,23 @@ per side. Separate unrelated paths into another task to use normal limits.
   Replacement also checks that the destination version still matches.
 - A new copy to a mount closes its writer before trying an exclusive rename.
   [An unclear reply](#when-the-final-file-is-uncertain) can require another read.
+- For new regular files without resumable checkpoints (normally under
+  64 MiB), the desktop keeps the ownership record on this PC. This saves
+  the mount from uploading and downloading a changing `.state` file.
+  The `.sumafile-partial` data file still goes through the mount. Moves,
+  replacements and resumable files keep their destination records.
 
 **Read-back can download online-only data.** It establishes what the mount
 can return at that moment. Confirm the upload with the provider before
 removing your originals.
+
+Two folders under one network share can use different storage. Windows
+may see only the file server. A mount behind it can queue a file locally,
+then wait for a separate upload or retry. A full queue can stall even
+after the server has accepted all the bytes. A faster LAN or more copy
+workers may make little difference. Check the mount's pending uploads
+and the provider's completed files before repeating a stalled transfer.
+Keep any uncertain files and their recovery records together for review.
 
 ## The check before a transfer starts
 
@@ -382,6 +395,15 @@ The hash has 16 hexadecimal characters. SumaFile hides dot-prefixed names
 in normal listings. Other programs can show them. An interrupted task can
 also leave `transfers\<task ID>.open` in application data.
 
+For [new mounted-cloud copies](#mounted-cloud-folders) with local records,
+look under `%LOCALAPPDATA%\SumaFile\transfers\<task ID>.cloud\` in the
+default profile. Each `.jsonl` receipt names the source, destination and
+temporary file. It can contain private paths. SumaFile removes the receipt
+on success or confirmed cleanup. If the local record cannot be created,
+the file stops before copying data. After an interruption, check the
+remaining receipts against the originals and the provider. A local record
+alone cannot authorize deleting a remote file or replaying the selection.
+
 ### Recovery
 
 SumaFile checks transfer records at startup and when preparing an existing
@@ -471,12 +493,18 @@ consumes no file try. SumaFile stops assigning new files, hides speed and remain
 keeps the task’s queue slot unless paused.
 
 Reconnect the **original** drive or share. A detected volume change stops
-work there. If SumaFile recorded a serial number for removable or hot-plug
-storage, it checks that serial before file operations and before removing
-a move source. Losing that serial fails the check. Some devices supply
-none. Other endpoints rely on Windows information and periodic checks.
+work there. For drives detected as removable or hot-pluggable, SumaFile
+requires a serial number at the start and checks it before file operations
+and before removing a move source. If the original serial was unavailable,
+check the connection and start a new transfer. Other endpoints rely on
+Windows information and periodic checks.
 Polling cannot detect every swap immediately. Do not change media during
 a transfer.
+
+After restarting, new recovery records also check the local volume identity.
+If another disk takes the letter or the original was reformatted, recovery
+leaves the transfer pending. Reconnect the original volume at its original
+letter and restart SumaFile. A saved list can expire after 30 days.
 
 An eligible retry can reuse a validated checkpoint. A lost rename reply,
 a link or a direct write can require a separate decision. Reconnecting
@@ -550,6 +578,23 @@ outcomes, counts, durations and up to 200 individual failures per failed
 pass. At 4 MiB it rotates to `operations.jsonl.1`. `service.log` records
 warnings, retries, recovery decisions and cleanup problems. It rotates at
 1 MiB. [Flush diagnostics](#checkpoints) require more detailed logging.
+
+In `operations.jsonl`, `bytes` is the last progress reading, including
+skipped work. A stopped pass can withdraw in-flight work. `peak_bytes`
+appears only if an earlier reading was higher. `transferred_bytes` counts
+reported writes, including retries and server copies, excluding skips.
+None of these fields measures uploads completed by a cloud provider.
+
+When a measured step takes at least two seconds, look for **Slow transfer
+calls** in `service.log` after the workers finish. The summary gives the
+operation ID for desktop transfers, the mounted-cloud setting for this
+pass, and each affected step's count and longest time in milliseconds.
+For example, `RouteProbe` checks storage, `SourceOpen` opens a directory,
+`DestinationScan` lists a folder and `Verify` checks a file. `ServerKey`
+and `ServerUnconfirmed` can reveal delays before falling back from server
+copy. `Publish` can include `CloudRename` and `Reconcile` (a check after
+an unclear rename). Timings can overlap. Do not add them together or
+treat the absence of a summary as proof that every operation was fast.
 
 ## Check modes
 

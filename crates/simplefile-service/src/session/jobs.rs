@@ -1,3 +1,5 @@
+mod transfer_events;
+
 use super::io::{
     binary_response_id, encode_json_payload, queue_payload, write_binary_response, write_json,
     OutboundSink,
@@ -234,6 +236,9 @@ pub(super) fn spawn_blocking_reply(
     scheduler: BlockingScheduler,
     id: Option<Value>,
     job: crate::dispatch::BlockingJob,
+    #[cfg(all(windows, feature = "durable-transfers"))] slot: Option<
+        tokio::sync::OwnedSemaphorePermit,
+    >,
 ) {
     let lane = job.lane();
     let task = move || job.run();
@@ -243,6 +248,8 @@ pub(super) fn spawn_blocking_reply(
         // back to back could swap.
         let queued = scheduler.queue_in_order(task);
         tokio::spawn(async move {
+            #[cfg(all(windows, feature = "durable-transfers"))]
+            let _slot = slot;
             let response = match queued.await {
                 Ok(Ok(value)) => JsonRpcResponse::result(id, value),
                 Ok(Err(message)) => JsonRpcResponse::application_error(id, message),
@@ -256,6 +263,8 @@ pub(super) fn spawn_blocking_reply(
         return;
     }
     tokio::spawn(async move {
+        #[cfg(all(windows, feature = "durable-transfers"))]
+        let _slot = slot;
         let result = match lane {
             crate::dispatch::BlockingLane::Transfer => scheduler.run_transfer(task).await,
             _ => scheduler.run_general(task).await,
@@ -385,12 +394,15 @@ fn scheduled_result_response<T: Serialize>(
     }
 }
 
+const STREAM_CHANGES_FROM: usize = 4 * 1024 * 1024;
+
 /// Keep large merge receipts below the pipe frame limit. The terminal response
 /// retains an explicit changes object even when every path travelled in chunks.
 async fn stream_transfer_changes(
     writer: &OutboundSink,
     operation_id: &str,
     results: &mut [crate::progress::TransferResult],
+    stream_from: usize,
 ) -> Result<(), String> {
     let path_bytes: usize = results
         .iter()
@@ -406,7 +418,7 @@ async fn stream_transfer_changes(
         })
         .map(|path| path.len() + 4)
         .sum();
-    if path_bytes < 4 * 1024 * 1024 {
+    if path_bytes < stream_from {
         return Ok(());
     }
     for (index, item) in results.iter_mut().enumerate() {
@@ -493,9 +505,10 @@ async fn stream_transfer_results(
     writer: &OutboundSink,
     operation_id: &str,
     results: &mut Vec<crate::progress::TransferResult>,
+    limit: usize,
 ) -> Result<(), String> {
     {
-        let Some(chunks) = receipt_chunks(results, RECEIPT_CHUNK_BYTES) else {
+        let Some(chunks) = receipt_chunks(results, limit) else {
             return Ok(());
         };
         for chunk in chunks {
@@ -606,27 +619,26 @@ async fn transfer_result_response(
         Result<Vec<crate::progress::TransferResult>, crate::progress::TransferBatchError>,
         String,
     >,
+    limit: usize,
 ) -> JsonRpcResponse {
     match result {
         Ok(Ok(mut results)) => {
-            match stream_transfer_results(writer, operation_id, &mut results).await {
+            match stream_transfer_results(writer, operation_id, &mut results, limit).await {
                 Ok(()) => json_result_response(id, results, "failed to serialize transfer result"),
                 Err(message) => JsonRpcResponse::application_error(id, message),
             }
         }
-        Ok(Err(error)) => {
-            match partial_outcome_data(writer, &error.outcome, RECEIPT_CHUNK_BYTES).await {
-                Ok(data) => JsonRpcResponse::application_error_with_data(id, error.message, data),
-                Err(_)
-                    if error
-                        .message
-                        .contains(sumafile_transfer::reliability::UNCERTAIN_DESTINATION_PREFIX) =>
-                {
-                    JsonRpcResponse::application_error(id, error.message)
-                }
-                Err(message) => JsonRpcResponse::application_error(id, message),
+        Ok(Err(error)) => match partial_outcome_data(writer, &error.outcome, limit).await {
+            Ok(data) => JsonRpcResponse::application_error_with_data(id, error.message, data),
+            Err(_)
+                if error
+                    .message
+                    .contains(sumafile_transfer::reliability::UNCERTAIN_DESTINATION_PREFIX) =>
+            {
+                JsonRpcResponse::application_error(id, error.message)
             }
-        }
+            Err(message) => JsonRpcResponse::application_error(id, message),
+        },
         Err(error) => {
             JsonRpcResponse::application_error(id, format!("transfer task failed: {error}"))
         }
@@ -638,13 +650,17 @@ pub(super) fn spawn_install_update(
     scheduler: BlockingScheduler,
     events: EventSink,
     id: Option<Value>,
+    offer: simplefile_core::updater::UpdateOffer,
 ) {
     tokio::spawn(async move {
         let result = scheduler
             .run_general(move || {
-                simplefile_core::updater::install_update_with_progress(|downloaded, total| {
-                    events.emit(UPDATE_CHUNK, &[downloaded, total]);
-                })
+                simplefile_core::updater::install_update_with_progress(
+                    &offer,
+                    |downloaded, total| {
+                        events.emit(UPDATE_CHUNK, &[downloaded, total]);
+                    },
+                )
             })
             .await;
 
@@ -1261,7 +1277,7 @@ pub(super) fn spawn_copy_move_with_progress(
         let destination = params.destination;
         let conflict_action = params.conflict_action;
         let operation_type = if is_copy { "copy" } else { "move" };
-        let events_for_task = events.clone();
+        let (updates, drain) = transfer_events::start(events);
         let op_id_for_task = op_id.clone();
         let items = params.items;
         if is_copy && params.saved_scan.as_deref() == Some("use") {
@@ -1278,8 +1294,8 @@ pub(super) fn spawn_copy_move_with_progress(
         // before sending the one result and its exact retry/undo receipts.
         let mut result = scheduler
             .run_transfer(move || {
-                let emit = |update| events_for_task.emit_progress(&update);
-                let tuning = |update| events_for_task.emit("transfer-tuning", &update);
+                let emit = |update| updates.progress(update);
+                let tuning = |update| updates.tuning(update);
                 match items {
                     Some(items) => crate::progress::transfer_items_with_tuning_blocking(
                         operation_type,
@@ -1328,7 +1344,7 @@ pub(super) fn spawn_copy_move_with_progress(
             Ok(Err(error)) => Some(&mut error.outcome.committed),
             Err(_) => None,
         };
-        if let Some(committed) = committed {
+        if let Some(committed) = committed.as_deref() {
             if !is_copy {
                 // Labels follow what was moved, also when the move stopped part-way.
                 let moved: Vec<(String, String)> = committed
@@ -1342,9 +1358,16 @@ pub(super) fn spawn_copy_move_with_progress(
                     .await;
                 }
             }
+        }
+        // All workers have returned and released their permits. Keep the
+        // last progress update ahead of every receipt and the terminal reply.
+        let _ = drain.await;
+        if let Some(committed) = committed {
             // The merge receipts first: they name their item by its place
             // among the receipts, which the pieces below keep.
-            if let Err(error) = stream_transfer_changes(&writer, &op_id, committed).await {
+            if let Err(error) =
+                stream_transfer_changes(&writer, &op_id, committed, STREAM_CHANGES_FROM).await
+            {
                 // An interrupted receipt stream must not make a known
                 // uncertain write look like an ordinary retryable error.
                 if !matches!(&result, Ok(Err(e)) if e.outcome.failed.iter().any(|item| item.kind == "uncertain")
@@ -1354,7 +1377,8 @@ pub(super) fn spawn_copy_move_with_progress(
                 }
             }
         }
-        let response = transfer_result_response(&writer, &op_id, id, result).await;
+        let response =
+            transfer_result_response(&writer, &op_id, id, result, RECEIPT_CHUNK_BYTES).await;
         let _ = write_json(&writer, &response).await;
         registry.remove_token(&op_id, &cancel).await;
     });
@@ -1378,10 +1402,11 @@ pub(super) fn spawn_compare_with_progress(
         } = job;
         let op_id_for_task = op_id.clone();
         let cancel_for_task = cancel.clone();
+        let (updates, drain) = transfer_events::start(events);
         let result = scheduler
             .run_transfer(move || {
-                let emit = |update| events.emit_progress(&update);
-                let tuning = |update| events.emit("transfer-tuning", &update);
+                let emit = |update| updates.progress(update);
+                let tuning = |update| updates.tuning(update);
                 crate::progress::compare_with_tuning_blocking(
                     params.sources,
                     params.destination,
@@ -1392,6 +1417,7 @@ pub(super) fn spawn_compare_with_progress(
                 )
             })
             .await;
+        let _ = drain.await;
         let response = scheduled_result_response(
             id,
             result,
@@ -1791,6 +1817,9 @@ mod moved_from_tests {
         );
     }
 }
+
+#[cfg(test)]
+mod receipt_goldens;
 
 #[cfg(test)]
 mod receipt_chunk_tests {

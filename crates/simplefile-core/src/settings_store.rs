@@ -194,7 +194,23 @@ impl MetadataEnvFingerprint {
 static CACHED_METADATA_DB_PATH: OnceLock<Mutex<Option<(MetadataEnvFingerprint, PathBuf)>>> =
     OnceLock::new();
 
+// Dedicated copy workers share file operations with the desktop service,
+// but even a read of a preference can create or migrate its SQLite store.
+// Set once at startup before accepting work. There is no runtime opt-in.
+static METADATA_DISABLED: OnceLock<()> = OnceLock::new();
+
+pub fn disable_desktop_metadata() {
+    METADATA_DISABLED.get_or_init(|| ());
+}
+
+pub fn desktop_metadata_enabled() -> bool {
+    METADATA_DISABLED.get().is_none()
+}
+
 pub fn metadata_db_path() -> Result<PathBuf, String> {
+    if !desktop_metadata_enabled() {
+        return Err("The transfer engine does not own desktop settings".into());
+    }
     let fingerprint = MetadataEnvFingerprint::current();
     if let Some(path) = &fingerprint.explicit_db {
         return Ok(PathBuf::from(path));

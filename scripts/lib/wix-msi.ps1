@@ -1,4 +1,4 @@
-#requires -Version 5.1
+#requires -Version 7
 # Builds SumaFile's WinUI MSI from packaging/winui/Product.wxs and a heat-harvested payload fragment, the same way for
 # the release (scripts/build-winui-release.ps1) and the MSI lifecycle smoke (scripts/smoke-winui-msi-lifecycle.ps1).
 # Dot-source it: `. scripts/lib/wix-msi.ps1`. WiX v3 with WixUtilExtension: Product.wxs uses util:RemoveFolderEx.
@@ -83,7 +83,11 @@ function Set-WixPluginGroups {
     if (!$main) { throw "No component group in $Path." }
     if ($SetupPlugins) {
         $prefix = '$(var.SetupPluginsDir)\'
-        $choices = @{ 'com.sumafile.textinspector' = 'TextInspector'; 'com.sumafile.filemix' = 'FileMix' }
+        $choices = @{
+            'com.sumafile.textinspector' = 'TextInspector'
+            'com.sumafile.filemix' = 'FileMix'
+            'com.sumafile.intelligentautotagger' = 'IntelligentAutoTagger'
+        }
     }
     else {
         $prefix = '$(var.PayloadDir)\plugins\'
@@ -186,8 +190,7 @@ function New-WinUIMsi {
 }
 
 function Invoke-MsiComMember($Target, [string]$Name, [System.Reflection.BindingFlags]$Kind, [object[]]$Arguments) {
-    # Late-bound calls on the WindowsInstaller.Installer automation objects, which work the same in Windows
-    # PowerShell and pwsh.
+    # Late-bound calls on the WindowsInstaller.Installer automation objects.
     $Target.GetType().InvokeMember($Name, $Kind, $null, $Target, $Arguments)
 }
 

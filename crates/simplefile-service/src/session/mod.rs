@@ -1,3 +1,5 @@
+#[cfg(all(windows, feature = "durable-transfers"))]
+mod copy_replies;
 mod fact_jobs;
 mod io;
 mod jobs;
@@ -29,6 +31,22 @@ use simplefile_ipc::frame::FrameError;
 use simplefile_ipc::rpc::{JsonRpcRequest, JsonRpcResponse};
 use tokio::io::{AsyncRead, AsyncWrite};
 
+// A client that stops reading login errors must release its engine slot
+// just as promptly as one that stops sending the first frame.
+async fn write_response(
+    writer: &io::OutboundSink,
+    response: &JsonRpcResponse,
+    deadline: Option<tokio::time::Instant>,
+) -> Result<(), String> {
+    let reply = write_json(writer, response);
+    match deadline {
+        Some(limit) => tokio::time::timeout_at(limit, reply)
+            .await
+            .map_err(|_| "Engine handshake expired".to_string())?,
+        None => reply.await,
+    }
+}
+
 pub async fn serve_connection<R, W>(
     mut reader: R,
     writer: W,
@@ -39,6 +57,15 @@ where
     W: AsyncWrite + Unpin + Send + 'static,
 {
     let writer = spawn_writer(writer);
+    #[cfg(all(windows, feature = "engine"))]
+    let engine = crate::local_copy::handoff::active();
+    #[cfg(all(windows, feature = "engine"))]
+    let login_deadline =
+        engine.then(|| tokio::time::Instant::now() + std::time::Duration::from_secs(5));
+    #[cfg(not(all(windows, feature = "engine")))]
+    let login_deadline: Option<tokio::time::Instant> = None;
+    #[cfg(all(windows, feature = "durable-transfers"))]
+    let mut copy_replies = crate::local_copy::active().then(copy_replies::CopyReplies::new);
     let operations = std::sync::Arc::new(OperationRegistry::default());
     let searches = std::sync::Arc::new(OperationRegistry::default());
     let duplicate_scans = std::sync::Arc::new(OperationRegistry::default());
@@ -65,7 +92,24 @@ where
             } else {
                 PRE_HANDSHAKE_FRAME_LIMIT
             };
-            let payload = match read_frame_with_limit(&mut reader, frame_limit).await {
+            #[cfg(all(windows, feature = "engine"))]
+            let frame_limit = if engine {
+                frame_limit.min(512 * 1024)
+            } else {
+                frame_limit
+            };
+            let frame = read_frame_with_limit(&mut reader, frame_limit);
+            let deadline = login_deadline.filter(|_| !state.handshake_done);
+            let frame = async {
+                if let Some(limit) = deadline {
+                    tokio::time::timeout_at(limit, frame)
+                        .await
+                        .unwrap_or(Err(FrameError::UnexpectedEof))
+                } else {
+                    frame.await
+                }
+            };
+            let payload = match frame.await {
                 Ok(payload) => payload,
                 Err(FrameError::UnexpectedEof) => return Ok(()),
                 Err(FrameError::Oversize { length }) => {
@@ -77,6 +121,13 @@ where
             let dispatch_start = Instant::now();
             let (method, action) =
                 if state.handshake_done && payload.starts_with(transfer_request::MAGIC) {
+                    if state.explorer_browser {
+                        return Err("The Explorer browser refuses framed transfers".into());
+                    }
+                    #[cfg(all(windows, feature = "durable-transfers"))]
+                    if crate::local_copy::active() {
+                        return Err("The copy fixture refuses framed legacy transfers".into());
+                    }
                     transfer_request::receive(&mut reader, payload).await?
                 } else {
                     // A malformed frame is the client's bug, not grounds to drop the
@@ -89,7 +140,7 @@ where
                                 simplefile_ipc::ERR_PARSE,
                                 format!("invalid JSON-RPC request: {error}"),
                             );
-                            write_json(&writer, &response).await?;
+                            write_response(&writer, &response, deadline).await?;
                             continue;
                         }
                     };
@@ -100,9 +151,46 @@ where
             let dispatch_ms = dispatch_start.elapsed().as_secs_f64() * 1000.0;
 
             match action {
-                Dispatch::Reply(response) => write_json(&writer, &response).await?,
+                Dispatch::Reply(response) => write_response(&writer, &response, deadline).await?,
+                #[cfg(all(windows, feature = "durable-transfers"))]
+                Dispatch::ReadLocalSnapshot { id, lookup } => {
+                    copy_replies
+                        .as_mut()
+                        .ok_or("No copy session")?
+                        .observe(id, lookup, &writer, &scheduler)
+                        .await?;
+                }
+                #[cfg(all(windows, feature = "durable-transfers"))]
+                Dispatch::WaitLocalCopy { id, mut waiter } => {
+                    let sink = writer.clone();
+                    tokio::spawn(async move {
+                        // Keep the bounded permit through the actual write. A
+                        // disconnected listener releases its slot immediately.
+                        tokio::select! {
+                            _ = sink.sender.closed() => {}
+                            sequence = waiter.next() => {
+                                let reply = JsonRpcResponse::result(id, Value::from(sequence));
+                                let _ = write_json(&sink, &reply).await;
+                            }
+                        }
+                    });
+                }
                 Dispatch::Blocking { id, job } => {
-                    jobs::spawn_blocking_reply(writer.clone(), scheduler.clone(), id, job);
+                    // Bound queued requests *and* replies waiting on an unread
+                    // pipe. Already admitted workers never need these permits.
+                    #[cfg(all(windows, feature = "durable-transfers"))]
+                    let slot = match &copy_replies {
+                        Some(replies) => Some(replies.reserve().await?),
+                        None => None,
+                    };
+                    jobs::spawn_blocking_reply(
+                        writer.clone(),
+                        scheduler.clone(),
+                        id,
+                        job,
+                        #[cfg(all(windows, feature = "durable-transfers"))]
+                        slot,
+                    );
                 }
                 Dispatch::ListDirectory { id, path, options } => {
                     spawn_list_directory(
@@ -387,8 +475,14 @@ where
                     }
                     write_json(&writer, &JsonRpcResponse::result(id, Value::Null)).await?;
                 }
-                Dispatch::InstallUpdate { id } => {
-                    spawn_install_update(writer.clone(), scheduler.clone(), events.clone(), id);
+                Dispatch::InstallUpdate { id, offer } => {
+                    spawn_install_update(
+                        writer.clone(),
+                        scheduler.clone(),
+                        events.clone(),
+                        id,
+                        offer,
+                    );
                 }
                 Dispatch::GenerateThumbnail {
                     id,
@@ -486,8 +580,33 @@ where
                     fact_jobs::spawn_put_entry_facts(writer.clone(), scheduler.clone(), id, facts);
                 }
                 Dispatch::Shutdown(response) => {
+                    #[cfg(all(windows, feature = "engine"))]
+                    if engine && state.handshake_done {
+                        match tokio::task::spawn_blocking(crate::local_copy::handoff::seal_exit)
+                            .await
+                            .map_err(|e| e.to_string())?
+                        {
+                            Ok(()) => {
+                                let _ = tokio::time::timeout(
+                                    std::time::Duration::from_secs(2),
+                                    write_json(&writer, &response),
+                                )
+                                .await;
+                                crate::engine::stop();
+                                return Ok(());
+                            }
+                            Err(message) => {
+                                write_json(
+                                    &writer,
+                                    &JsonRpcResponse::application_error(response.id, message),
+                                )
+                                .await?;
+                                continue;
+                            }
+                        }
+                    }
                     crate::watcher::unwatch_directory(&mut watcher_state);
-                    write_json(&writer, &response).await?;
+                    write_response(&writer, &response, deadline).await?;
                     state.shutdown = true;
                     return Ok(());
                 }

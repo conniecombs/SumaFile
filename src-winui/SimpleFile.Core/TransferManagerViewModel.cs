@@ -160,13 +160,15 @@ public sealed class TransferOperationViewModel : ObservableObject
         string title,
         string detail,
         TransferOperationRunner runner,
-        Func<DateTimeOffset>? now = null)
+        Func<DateTimeOffset>? now = null,
+        bool move = false)
     {
+        Move = move;
         _externalTitle = title;
         Sources = [];
         Destination = detail;
         _runner = runner;
-        Context = new TransferProgressContext(false, 0, "", detail);
+        Context = new TransferProgressContext(move, 0, "", detail);
         _now = now ?? (() => DateTimeOffset.UtcNow);
         _rateTracker = new TransferProgressRateTracker(_now);
     }
@@ -455,7 +457,12 @@ public sealed class TransferOperationViewModel : ObservableObject
                 ? RunningStatusDetailText()
                 : SummaryText;
 
-    public bool CanCancel => Status is TransferOperationStatus.Queued or TransferOperationStatus.Running;
+    // The Explorer can withdraw a queued request. Once the separate engine
+    // owns it, only that engine's versioned controls may change its state.
+    internal string? EngineTarget { get; init; }
+    internal bool EngineCopy => EngineTarget is not null;
+    public bool CanCancel => Status == TransferOperationStatus.Queued ||
+        Status == TransferOperationStatus.Running && !EngineCopy;
 
     /// <summary>
     /// Sync has its own controller because it runs multiple passes.
@@ -473,7 +480,7 @@ public sealed class TransferOperationViewModel : ObservableObject
     }
 
     public bool CanPause => Status == TransferOperationStatus.Queued && UsesTransferQueue ||
-        Status == TransferOperationStatus.Running && (Sync is not null || (!IsExternal || IsComparison) && _passReported);
+        Status == TransferOperationStatus.Running && !EngineCopy && (Sync is not null || (!IsExternal || IsComparison) && _passReported);
 
     /// <summary>
     /// The row of a comparison: the file service runs it as a task of its own, so it can be paused, which the
@@ -490,7 +497,7 @@ public sealed class TransferOperationViewModel : ObservableObject
     /// The per-task Options button. Only the service's local engine reads <c>transfer.overrides.v1</c>, so an external
     /// row (a plugin or archive-engine row) never offers it; a remote transfer's settings live in its plugin.
     /// </summary>
-    public bool CanChangeOptions => CanCancel && !IsExternal;
+    public bool CanChangeOptions => CanCancel && !IsExternal && !EngineCopy;
 
     public bool IsTerminal => Status is
         TransferOperationStatus.Completed or
@@ -572,7 +579,7 @@ public sealed class TransferOperationViewModel : ObservableObject
     /// what is left of it. So is one that finished while files of it are kept: the user let them go, and can
     /// still have them. A cancelled task kept nothing, and a plugin's own work is not the file service's.
     /// </summary>
-    public bool CanRetry => !IsExternal && !RetryPending && FailedRetryItems is not { Length: 0 }
+    public bool CanRetry => !EngineCopy && !IsExternal && !RetryPending && FailedRetryItems is not { Length: 0 }
         && (Status == TransferOperationStatus.Failed
             || (Status is TransferOperationStatus.Completed or TransferOperationStatus.Skipped && HasKeptFiles));
 
@@ -908,33 +915,26 @@ public sealed class TransferOperationViewModel : ObservableObject
         SetCurrentItem(string.IsNullOrWhiteSpace(detail) ? Title : detail, isFile: false);
     }
 
-    /// <param name="waitingForDestination">A running task uses an overlapping source or destination.</param>
-    /// <param name="busyDrive">The name of a drive of the task that has no room for another task now, if one has none.</param>
-    /// <param name="serviceIsFull">The file service holds as many tasks as it takes, paused ones included.</param>
-    internal void MarkQueued(bool waitingForDestination, string? busyDrive = null, bool serviceIsFull = false)
+    internal void MarkQueued(TransferAdmission admission)
     {
         Status = TransferOperationStatus.Queued;
-        IsWaitingForDestination = !IsPaused && waitingForDestination;
-        IsIndeterminate = !IsPaused;
+        IsWaitingForDestination = admission.Wait == TransferWait.PathBusy;
+        IsIndeterminate = admission.Wait != TransferWait.Paused;
         PercentText = "";
         SpeedText = "";
         EtaText = "";
-        if (IsPaused)
+        var (summary, detail) = admission.Wait switch
         {
-            SummaryText = "Paused before starting";
-            SetCurrentItem("Resume to return this transfer to the queue", isFile: false);
-            return;
-        }
-        var waitsForDrive = !waitingForDestination && !string.IsNullOrWhiteSpace(busyDrive);
-        SummaryText = waitingForDestination
-            ? "Waiting for another transfer to finish"
-            : waitsForDrive ? $"Queued behind another transfer on {busyDrive}"
-            : Drives is null ? "Checking transfer drives…"
-            : serviceIsFull ? "Waiting for a running or paused transfer to end"
-            : "Waiting to start";
-        SetCurrentItem(
-            waitingForDestination ? "Source or destination busy" : waitsForDrive ? "Drive busy" : "Preparing transfer",
-            isFile: false);
+            TransferWait.Paused => ("Paused before starting", "Resume to return this transfer to the queue"),
+            TransferWait.CheckingDrives => ("Checking transfer drives…", "Preparing transfer"),
+            TransferWait.PathBusy => ("Waiting for another transfer to finish", "Source or destination busy"),
+            TransferWait.DriveBusy when !string.IsNullOrWhiteSpace(admission.Drive) =>
+                ($"Queued behind another transfer on {admission.Drive}", "Drive busy"),
+            TransferWait.ServiceFull => ("Waiting for a running or paused transfer to end", "Preparing transfer"),
+            _ => ("Waiting to start", "Preparing transfer"),
+        };
+        SummaryText = summary;
+        SetCurrentItem(detail, isFile: false);
     }
 
     internal void MarkRunning()
@@ -1065,8 +1065,12 @@ public sealed class TransferOperationViewModel : ObservableObject
 
     private TransferPathScope Paths => _pathScope ??= new(Sources, Destination, Move);
 
-    internal bool DestinationOverlaps(TransferOperationViewModel other) =>
-        UsesTransferQueue && other.UsesTransferQueue && Paths.Overlaps(other.Paths);
+    internal bool DestinationOverlaps(TransferOperationViewModel other)
+    {
+        if (EngineTarget is { } a && other.EngineTarget is { } b && LocalCopyScope.MayShareClaim(a, b))
+            return true;
+        return UsesTransferQueue && other.UsesTransferQueue && Paths.Overlaps(other.Paths);
+    }
 
     private void RaiseStatusDerivedProperties()
     {
@@ -1217,8 +1221,6 @@ public sealed class TransferManagerViewModel : ObservableObject
     /// </summary>
     public const int ServiceTaskLimit = 8;
 
-    /// <summary>A drive the file service could not name: every task without known drives shares it.</summary>
-    private static readonly TransferDrive[] UnknownDrive = [new TransferDrive { Id = "", Kind = "unknown", Name = "" }];
     private static readonly TimeSpan DriveAnswerTimeout = TimeSpan.FromSeconds(5);
 
     private readonly List<TransferOperationViewModel> _queued = [];
@@ -1358,6 +1360,11 @@ public sealed class TransferManagerViewModel : ObservableObject
         return Schedule(new TransferOperationViewModel(move, sources, destination, runner, _now));
     }
 
+    internal TransferOperationViewModel EnqueueEngineCopy(string source, string destination,
+        TransferOperationRunner runner, bool move = false, string? alternate = null)
+        => Schedule(new TransferOperationViewModel(move, [source], destination, runner, _now)
+            { EngineTarget = alternate ?? Path.Combine(destination, Path.GetFileName(source)) });
+
     // A reviewed sync has its own pause and report controls, but consumes
     // the same file service and disks as a normal transfer. It is never
     // automatically replayed after a restart with an old set of decisions.
@@ -1442,32 +1449,6 @@ public sealed class TransferManagerViewModel : ObservableObject
         }
     }
 
-    /// <summary>The drives a task counts on in the queue: its own, or the one unknown drive.</summary>
-    private static TransferDrive[] QueueDrives(TransferOperationViewModel operation) =>
-        operation.Drives is { Length: > 0 } drives ? drives : UnknownDrive;
-
-    /// <summary>The first drive of a task that takes no further task now; null when each has room.</summary>
-    private TransferDrive? BusyDrive(TransferOperationViewModel operation)
-    {
-        foreach (var drive in QueueDrives(operation))
-        {
-            var inUse = 0;
-            var limit = TasksAtOnceOn(drive);
-            foreach (var running in _running)
-            {
-                if (!running.UsesTransferQueue || running.IsPaused) continue;
-                foreach (var used in QueueDrives(running))
-                {
-                    if (!string.Equals(used.Id, drive.Id, StringComparison.Ordinal)) continue;
-                    if (++inUse >= limit) return drive;
-                    break; // A drive used for both input and output still counts once.
-                }
-            }
-        }
-
-        return null;
-    }
-
     /// <summary>
     /// Marks a running transfer as paused, or as running again. A paused task leaves its place to the next one
     /// in the queue; a task that runs again is not made to wait, also when one more task then runs than the
@@ -1543,7 +1524,23 @@ public sealed class TransferManagerViewModel : ObservableObject
         ArgumentNullException.ThrowIfNull(detail);
         ArgumentNullException.ThrowIfNull(runner);
 
-        var operation = new TransferOperationViewModel(title, detail, runner, _now) { Sync = sync };
+        return StartIndependent(new TransferOperationViewModel(title, detail, runner, _now) { Sync = sync });
+    }
+
+    // An accepted engine job already owns its slot. Watching it must not
+    // queue another pass or offer controls through the ordinary service.
+    internal TransferOperationViewModel ObserveEngineCopy(string id, string source, string destination,
+        Task<TransferOperationStatus> outcome, bool move = false)
+    {
+        var verb = move ? "Move" : "Copy";
+        var operation = new TransferOperationViewModel($"{verb} {Path.GetFileName(source)}", $"{source} → {destination}",
+            (_, _) => outcome, _now, move) { EngineTarget = destination };
+        operation.SetOperationId(id);
+        return StartIndependent(operation);
+    }
+
+    private TransferOperationViewModel StartIndependent(TransferOperationViewModel operation)
+    {
         Operations.Insert(0, operation);
         _running.Add(operation);
         operation.MarkRunning();
@@ -1563,20 +1560,14 @@ public sealed class TransferManagerViewModel : ObservableObject
         ArgumentNullException.ThrowIfNull(detail);
         ArgumentNullException.ThrowIfNull(runner);
 
-        var operation = new TransferOperationViewModel(title, detail, runner, _now) { IsComparison = true };
-        Operations.Insert(0, operation);
-        _running.Add(operation);
-        operation.MarkRunning();
-        _ = RunOperationAsync(operation);
-        RefreshCounts();
-        return operation;
+        return StartIndependent(new TransferOperationViewModel(title, detail, runner, _now) { IsComparison = true });
     }
 
     public void Cancel(TransferOperationViewModel operation)
     {
         ArgumentNullException.ThrowIfNull(operation);
 
-        if (operation.IsTerminal)
+        if (operation.IsTerminal || operation.EngineCopy && !operation.CanCancel)
         {
             return;
         }
@@ -1676,6 +1667,8 @@ public sealed class TransferManagerViewModel : ObservableObject
     /// <item>A transfer of the file service that was waiting is ended as failed here, with
     /// <see cref="ServiceRestartedBeforeStart"/>. Left waiting, it would start against a service that is not
     /// back yet. It can be retried.</item>
+    /// <item>Queued engine copies keep their positions. A browser reconnect
+    /// cannot reset or resubmit work belonging to the separate engine.</item>
     /// <item>Finished rows, with or without kept files, stay.</item>
     /// </list>
     /// Returns how many waiting transfers were ended.
@@ -1683,7 +1676,7 @@ public sealed class TransferManagerViewModel : ObservableObject
     public int ResetForServiceRestart()
     {
         var ended = 0;
-        foreach (var operation in _queued.Where(operation => operation.UsesTransferQueue).ToArray())
+        foreach (var operation in _queued.Where(operation => operation.UsesTransferQueue && !operation.EngineCopy).ToArray())
         {
             _queued.Remove(operation);
             operation.InterruptedBeforeStart = operation.Sync is null;
@@ -1729,26 +1722,18 @@ public sealed class TransferManagerViewModel : ObservableObject
         PumpQueue();
     }
 
-    private bool OverlapsRunning(TransferOperationViewModel candidate)
+    // Paused transfers keep their service slot and paths, but release their active slot and drives.
+    private TransferWait SlotLimit()
     {
-        foreach (var running in _running)
-            if (candidate.DestinationOverlaps(running)) return true;
-        return false;
+        int service = 0, active = 0;
+        foreach (var operation in _running)
+        {
+            if (!operation.UsesTransferQueue) continue;
+            if (++service >= ServiceTaskLimit) return TransferWait.ServiceFull;
+            if (!operation.IsPaused) active++;
+        }
+        return active >= MaxConcurrentTransfers ? TransferWait.ActiveLimit : TransferWait.None;
     }
-
-    private bool Ready(TransferOperationViewModel operation) =>
-        !operation.IsPaused && operation.Drives is not null && !OverlapsRunning(operation) && BusyDrive(operation) is null;
-
-    private void ShowWait(TransferOperationViewModel operation)
-    {
-        var known = !operation.IsPaused && operation.Drives is not null;
-        var overlap = known && OverlapsRunning(operation);
-        operation.MarkQueued(overlap, known && !overlap ? BusyDrive(operation)?.Name : null, ServiceIsFull);
-    }
-
-    // A paused task releases its queue slot but still occupies a service slot.
-    private bool HasSlot => !ServiceIsFull &&
-        _running.Count(static operation => operation.UsesTransferQueue && !operation.IsPaused) < MaxConcurrentTransfers;
 
     private void PumpQueue(TransferOperationViewModel? changed = null)
     {
@@ -1765,20 +1750,20 @@ public sealed class TransferManagerViewModel : ObservableObject
         {
             // Adding a blocked job or resolving its drives cannot change the
             // position of any other waiter until something actually starts.
-            if (changed is not null && (!HasSlot || !Ready(changed)))
+            if (changed is not null && TransferAdmission.Decide(changed, _running, SlotLimit()) is { CanStart: false } wait)
             {
-                ShowWait(changed);
+                changed.MarkQueued(wait);
                 QueuedCount = _queued.Count;
                 if (!_pumpAgain) return;
             }
 
             do
             {
-                while (HasSlot && _queued.Count > 0)
+                while (_queued.Count > 0 && SlotLimit() == TransferWait.None)
                 {
                     // Take the first eligible job. A busy drive must not block
                     // later independent transfers on other drives.
-                    var index = _queued.FindIndex(Ready);
+                    var index = _queued.FindIndex(job => TransferAdmission.Decide(job, _running, TransferWait.None).CanStart);
                     if (index < 0) break;
                     var next = _queued[index];
                     _queued.RemoveAt(index);
@@ -1790,15 +1775,18 @@ public sealed class TransferManagerViewModel : ObservableObject
                 // Re-check if a UI notification changes the queue while the
                 // waiting labels or counts are being published.
                 _pumpAgain = false;
-                for (var i = 0; i < _queued.Count && !_pumpAgain; i++) ShowWait(_queued[i]);
+                var limit = SlotLimit();
+                for (var i = 0; i < _queued.Count && !_pumpAgain; i++)
+                {
+                    var job = _queued[i];
+                    job.MarkQueued(TransferAdmission.Decide(job, _running, limit));
+                }
                 RefreshCounts();
             }
             while (_pumpAgain);
         }
         finally { _pumping = false; }
     }
-
-    private bool ServiceIsFull => _running.Count(operation => operation.UsesTransferQueue) >= ServiceTaskLimit;
 
     private void RefreshCounts()
     {

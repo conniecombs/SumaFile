@@ -36,7 +36,7 @@ export function allowedRepairPath(recipe, path) {
   if (recipe === 'release') return releaseFiles.includes(path) || isNugetLockPath(path);
   // The .NET projects' own files and their lock files, which the solution-wide restore rewrites.
   if (recipe === 'nuget-locks') {
-    return /^(?:src-winui\/[\w.-]+|src-winui\/SimpleFile\.Tests\/Fixtures\/HelloPlugin|plugins\/(?:git|remote)\/ui\/[\w.-]+|templates\/sumafile-plugin\/ui\/[\w.-]+)\/(?:[\w.-]+\.csproj|packages\.lock\.json)$/.test(path);
+    return isNugetLockPath(path) || /^src-winui\/(?:[\w.-]+|SimpleFile\.Tests\/Fixtures\/HelloPlugin)\/[\w.-]+\.csproj$/.test(path);
   }
   return false;
 }

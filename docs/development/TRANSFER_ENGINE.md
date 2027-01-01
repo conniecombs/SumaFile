@@ -264,6 +264,19 @@ reads up to 64 MiB of an open list. A list can survive an offline drive for
 up to 30 days. A missing or expired list does not authorize deleting files
 by suffix. A later job can still find records in its destination.
 
+New Windows lists with drive letters use version 3. The [media binding](../../crates/sumafile-transfer/src/open_list/media.rs)
+records a digest of the volume GUID and format serial for each local drive
+in the destination and saved selection, including compact and paired paths.
+Recovery checks the bindings before probing a folder. A missing or different
+volume keeps the list pending and reports the destination once. An explicit
+retry with the same task ID also has to pass this check. A replacement disk
+can contain a valid journal with exactly the same names.
+
+Version 1 and 2 lists keep their original path-based behavior. Older services
+skip version 3 during startup recovery. A remote drive letter records only
+the remote drive type. Share remapping, mounted subdirectories and swaps
+during an active file operation need separate checks.
+
 ### Publication and replacement
 
 New local Windows files generally rename through the open staging handle.
@@ -279,6 +292,19 @@ recycling disabled, the normal path journals a backup, moves the original
 aside, installs the staged file, checks the recorded identities and removes
 the backup. A confirmed install failure can restore the original. A missing
 reply or failed restoration requires preservation and review.
+
+FAT, FAT32 and exFAT can change file IDs on rename. Before moving a
+backup aside, the journal records content hashes for both the original
+and incoming file. This costs additional full reads on these volumes.
+Replacement records use versions 5, 6 and 7 for ordinary, folder and
+resumable work respectively. Recovery holds the files open while checking
+their contents and acts on the verified backup handle. Older size-only
+records, missing evidence and mismatches leave the files for review.
+An unresolved replacement in an interrupted job also blocks replay of the
+parent move. This applies even if only the backup survives or a later
+checkpoint follows the damaged record.
+If the volume or required metadata cannot be read, the service stops
+before starting the replacement.
 
 A same-volume replacement move has its own swap record. Under the narrow
 conditions accepted by the move path, including a full disk that prevents

@@ -115,9 +115,10 @@ public class UxRecommendationsSettingsGitRemoteTests
     // the remote plugin with core FTP/SFTP (RemotePluginSourceShapeTests, RemoteProfileRowTests). The plain wording of the
     // backend's plain-FTP refusal is pinned here, where the old core text was.
     [Fact]
+    [Trait("Category", "PluginSource")]
     public void RemoteBackendMessages_UsePlainWordingForPlainFtpConsent()
     {
-        var backend = Path.Combine(UiAuditSprint3Tests.FindRepoRoot(), "..", "plugins", "remote", "backend", "src");
+        var backend = Path.Combine(PluginTestInputs.SourceRoot, "plugins", "remote", "backend", "src");
         var profiles = File.ReadAllText(Path.Combine(backend, "profiles.rs"));
         var ftp = File.ReadAllText(Path.Combine(backend, "ftp.rs"));
 
@@ -130,17 +131,20 @@ public class UxRecommendationsSettingsGitRemoteTests
     public void OpenWith_UsesPlainLabelsAndPrevalidatesTypedPaths()
     {
         var openWith = Read("MainWindow.OpenWith.cs");
+        var chooser = Read("OpenWithChooser.cs");
 
         Assert.Contains("\"Open with can't launch .exe, .bat or script files directly. Use Open instead.\"", openWith);
-        Assert.Contains("\"No matching apps were found.\"", openWith);
-        Assert.Contains("\"registered\" => \"Installed\"", openWith);
-        Assert.Contains("\"suggested\" => \"Suggested\"", openWith);
-        Assert.Contains("_ => \"Other\"", openWith);
-        Assert.Contains("OpenWithPolicy.IsLaunchableApplication(", openWith);
-        Assert.Contains("SumaFile only launches apps installed under Program Files, your user apps folder or Windows.", openWith);
+        Assert.Contains("new OpenWithChooser(", openWith);
+        Assert.Contains("\"No matching apps were found.\"", chooser);
+        Assert.Contains("\"registered\" => \"Installed\"", chooser);
+        Assert.Contains("\"suggested\" => \"Suggested\"", chooser);
+        Assert.Contains("_ => \"Other\"", chooser);
+        Assert.Contains("OpenWithPolicy.IsLaunchableApplication(", chooser);
+        Assert.Contains("SumaFile only launches apps installed under Program Files, your user apps folder or Windows.", chooser);
         foreach (var stale in new[] { "payload", "found yet", "Registered app", "Suggested app", "Custom app", "\"Open With\"" })
         {
             Assert.DoesNotContain(stale, openWith);
+            Assert.DoesNotContain(stale, chooser);
         }
     }
 }

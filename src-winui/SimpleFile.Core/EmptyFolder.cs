@@ -16,6 +16,9 @@ public static class EmptyFolder
     /// </summary>
     public static bool Remove(string path)
     {
+        path = Path.GetFullPath(path);
+        if (TransferArtifacts.IsRecoveryPath(path))
+            return NativePath.Existence(path) == PathExistence.Missing;
         if (IsLinkToAFolderThatHoldsSomething(path))
         {
             return false;

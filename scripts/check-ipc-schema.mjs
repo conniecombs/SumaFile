@@ -1,12 +1,15 @@
+import { createHash } from 'node:crypto';
 import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { isDeepStrictEqual } from 'node:util';
 import {
   activeServiceCommands,
   readDispatchSource,
   rustMethodConstants,
 } from './lib/service-dispatch.mjs';
 import { pluginSentErrorCodes } from './lib/plugin-errors.mjs';
+import { checkIpcSources } from './lib/ipc-sources.mjs';
 
 const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const schemaDir = join(repoRoot, 'ipc', 'schema', 'v1');
@@ -97,41 +100,52 @@ const handlers = new Set(activeServiceCommands(serviceDispatch, rustConstants));
 const schemaMethods = new Set(
   Object.keys(commands.methods || {}).filter((name) => !name.startsWith('ipc.')),
 );
+const pilotMethods = new Set(Object.keys(commands.pilotMethods));
+const allMethods = new Set([...schemaMethods, ...pilotMethods]);
 
-// commands.json is the count: adding a method changes it there and nowhere else.
+// Both dispatch tables share one source file. Only ordinary methods count in
+// a normal handshake, including when the pilot feature is compiled in.
 if (commands.domainMethodCount !== schemaMethods.size) {
   fail(`commands.json domainMethodCount is ${commands.domainMethodCount}, but it lists ${schemaMethods.size} domain methods`);
 }
-if (handlers.size !== commands.domainMethodCount) {
-  fail(`expected ${commands.domainMethodCount} domain handlers (commands.json), found ${handlers.size}`);
+for (const name of pilotMethods) {
+  if (name.startsWith('ipc.') || Object.hasOwn(commands.methods, name)) {
+    fail(`pilot method overlaps the ordinary service contract: ${name}`);
+  }
 }
 if (protocol.protocolVersion !== 1 || commands.protocolVersion !== 1) {
   fail('schema protocolVersion must be 1');
 }
 
-for (const name of setDifference(handlers, schemaMethods)) {
+for (const name of setDifference(handlers, allMethods)) {
   fail(`schema missing domain handler: ${name}`);
 }
-for (const name of setDifference(schemaMethods, handlers)) {
+for (const name of setDifference(allMethods, handlers)) {
   fail(`schema has extra domain method: ${name}`);
 }
 const csharpMethods = new Set(
   [...protocolCs.matchAll(/=\s*"([a-z0-9_.]+)"/g)]
     .map((match) => match[1])
-    .filter((name) => schemaMethods.has(name)),
+    .filter((name) => allMethods.has(name)),
 );
-for (const name of setDifference(schemaMethods, csharpMethods)) {
+for (const name of setDifference(allMethods, csharpMethods)) {
   fail(`schema method missing from SimpleFile.Ipc Protocol.Generated.cs: ${name}`);
 }
 const rustGeneratedMethods = new Set(rustConstants.values());
-for (const name of setDifference(schemaMethods, rustGeneratedMethods)) {
+for (const name of setDifference(allMethods, rustGeneratedMethods)) {
   fail(`schema method missing from simplefile-ipc protocol_generated.rs: ${name}`);
 }
-for (const name of setDifference(rustGeneratedMethods, schemaMethods)) {
+for (const name of setDifference(rustGeneratedMethods, allMethods)) {
   fail(`simplefile-ipc generated method not present in schema: ${name}`);
 }
-if (!protocolGeneratedRs.includes(`pub const DOMAIN_METHOD_COUNT: usize = ${commands.domainMethodCount};`)) {
-  fail('simplefile-ipc generated DOMAIN_METHOD_COUNT is stale');
+for (const [rust, csharp, count] of [
+  ['DOMAIN_METHOD_COUNT', 'DomainMethodCount', commands.domainMethodCount],
+  ['PILOT_DOMAIN_METHOD_COUNT', 'PilotDomainMethodCount', pilotMethods.size],
+]) {
+  if (!protocolGeneratedRs.includes(`pub const ${rust}: usize = ${count};`)
+    || !protocolCs.includes(`public const int ${csharp} = ${count};`)) {
+    fail(`generated IPC method counts are stale for ${rust}`);
+  }
 }
 if (!serviceDispatch.includes('is_domain_method(&request.method)')) {
   fail('service dispatcher must use generated domain method metadata for unknown-method routing');
@@ -146,19 +160,12 @@ if (protocol.handshake.method !== 'ipc.handshake') {
 
 
 
-const requiredEmitted = [
-  'file-change',
-  'operation-progress',
-  'transfer-tuning',
-  'search-results-batch',
-  'search-complete',
-  'update-chunk',
-  'list_directory.chunk',
-];
-for (const name of requiredEmitted) {
-  if (!events.emitted?.[name]) {
-    fail(`events.json missing emitted event: ${name}`);
-  }
+let eventCounts;
+try {
+  eventCounts = checkIpcSources(repoRoot, events.emitted, types.types);
+} catch (error) {
+  fail(error.message);
+  process.exit(1); // Don't read a missing model source below.
 }
 // Only what the service emits: the retired app's event names are gone, and nothing sends app.restart-required.
 for (const key of Object.keys(events)) {
@@ -252,13 +259,14 @@ const rustCheckedTypes = [
 ];
 for (const typeName of rustCheckedTypes) {
   const schemaFields = types.types?.[typeName]?.fields;
-  const rustFields = rustStructFields(readRepo(types.types[typeName].source), typeName);
+  const sources = [types.types?.[typeName]?.source ?? []].flat();
+  const rustFields = rustStructFields(sources.map(readRepo).join('\n'), typeName);
   if (!schemaFields || !rustFields) {
     fail(`could not compare fields for ${typeName}`);
     continue;
   }
   if (JSON.stringify(schemaFields) !== JSON.stringify(rustFields)) {
-    fail(`${typeName} fields mismatch models.rs: schema [${schemaFields}] rust [${rustFields}]`);
+    fail(`${typeName} fields mismatch ${sources.join(', ')}: schema [${schemaFields}] rust [${rustFields}]`);
   }
 }
 
@@ -275,6 +283,18 @@ const requiredGoldens = [
   'host_owned.error.json',
   'needs_elevation.error.json',
   'operation-progress.event.json',
+  'transfer-receipts.sequences.json',
+  'local-copy-receipt.json',
+  'local-move.json',
+  'local-folder.json',
+  'local-replace.json',
+  'local-copy-snapshot.json',
+  'local-copy-page.json',
+  'local-copy-admission.json',
+  'local-copy-progress.json',
+  'local-copy-pause.json',
+  'local-copy-history.json',
+  'local-copy-conflict.json',
   'list_directory.chunk.event.json',
   'update-chunk.event.json',
   'file-entry.result.json',
@@ -321,6 +341,252 @@ if (!progress?.params?.operation_id) {
   fail('operation-progress golden must include operation_id');
 }
 
+const copy = readJson('goldens/local-copy-receipt.json');
+const folder = readJson('goldens/local-folder.json');
+const directory = folder.submit.params;
+const created = folder.completed.result;
+const folderProposal = createHash('sha256').update([
+  'folder-proposal-v1', directory.operationId, directory.source, directory.destination,
+  folder.proposal.sourceParent, folder.proposal.destinationParent, directory.sourceRevision,
+].join('\0')).digest('hex');
+const folderDigest = createHash('sha256').update([
+  'local-folder-v1:create-only', folder.proposal.profile, folderProposal, directory.sourceRevision,
+].join('\0')).digest('hex');
+if (!pilotMethods.has(folder.submit.method) || folder.submit.method !== 'submit_local_folder' ||
+    !directory.epoch || !/^[a-f0-9]{32}$/.test(directory.operationId) || created.operationId !== directory.operationId ||
+    created.source !== directory.source || created.destination !== directory.destination ||
+    created.sourceRevision !== directory.sourceRevision || created.intentDigest !== folderDigest ||
+    created.status !== 'completed' || created.reason !== 'folderCreated' || created.sequence !== 2 ||
+    created.undoEligible !== false || created.revision.split('.')[2] !== '0' ||
+    created.revision.split('.')[0] !== created.sourceRevision.split('.')[0] ||
+    created.revision.split('.')[1] === created.sourceRevision.split('.')[1]) {
+  fail('local-folder golden must bind a single new directory to the reviewed source and parents without file Undo');
+}
+const move = readJson('goldens/local-move.json');
+const chosen = move.submit.params;
+const moved = move.completed.result;
+const moveProposal = createHash('sha256').update([
+  'move-proposal-v1', chosen.operationId, chosen.source, chosen.destination,
+  move.proposal.sourceParent, move.proposal.destinationParent, chosen.sourceRevision,
+].join('\0')).digest('hex');
+const moveDigest = createHash('sha256').update([
+  'local-move-v1:create-only:rename', move.proposal.profile, moveProposal, chosen.sourceRevision,
+].join('\0')).digest('hex');
+if (!pilotMethods.has(move.submit.method) || move.submit.method !== 'submit_local_move' ||
+    !chosen.epoch || !/^[a-f0-9]{32}$/.test(chosen.operationId) || moved.operationId !== chosen.operationId ||
+    moved.source !== chosen.source || moved.destination !== chosen.destination ||
+    moved.sourceRevision !== chosen.sourceRevision || moved.intentDigest !== moveDigest ||
+    moved.status !== 'completed' || moved.reason !== 'moved' || moved.sequence !== 2 || !moved.undoEligible ||
+    !isDeepStrictEqual(moved.sourceRevision.split('.').slice(0, 5), moved.revision.split('.').slice(0, 5))) {
+  fail('local-move golden must preserve file identity and bind the reviewed input, folders and operation');
+}
+function checkReplacementGolden(replace) {
+  const reviewed = replace.submit.params;
+  const published = replace.completed.result;
+  const replaceProposal = createHash('sha256').update([
+    'replace-proposal-v1', reviewed.operationId, reviewed.source, reviewed.destination,
+    replace.proposal.sourceParent, replace.proposal.destinationParent, reviewed.sourceRevision, reviewed.existingRevision,
+  ].join('\0')).digest('hex');
+  const replaceDigest = createHash('sha256').update([
+    'local-replace-v1:retain:staged:flush', replace.proposal.profile, replaceProposal, reviewed.sourceRevision,
+  ].join('\0')).digest('hex');
+  if (!pilotMethods.has(replace.submit.method) || replace.submit.method !== 'submit_local_replace' ||
+      !reviewed.epoch || !reviewed.sourceRevision || !reviewed.existingRevision ||
+      !/^[a-f0-9]{32}$/.test(reviewed.operationId) || published.operationId !== reviewed.operationId ||
+      reviewed.source.split('\\').at(-1) !== reviewed.destination.split('\\').at(-1) ||
+      published.source !== reviewed.source || published.destination !== reviewed.destination ||
+      published.sourceRevision !== reviewed.sourceRevision || published.intentDigest !== replaceDigest ||
+      published.status !== 'completed' || published.reason !== 'published' || published.sequence !== 2 || !published.undoEligible ||
+      new Set([reviewed.sourceRevision, reviewed.existingRevision, published.revision]
+        .map(revision => revision.split('.').slice(0, 2).join('.'))).size !== 3) {
+    fail('local-replace golden must bind both reviewed revisions and folders and publish a new file identity');
+  }
+}
+checkReplacementGolden(readJson('goldens/local-replace.json'));
+const snapshot = readJson('goldens/local-copy-snapshot.json');
+const pages = readJson('goldens/local-copy-page.json');
+const admission = readJson('goldens/local-copy-admission.json');
+const counters = readJson('goldens/local-copy-progress.json');
+const pauses = readJson('goldens/local-copy-pause.json');
+const history = readJson('goldens/local-copy-history.json');
+const preflight = readJson('goldens/local-copy-conflict.json');
+const operation = copy?.submit?.params?.operationId;
+const ack = copy?.acknowledge?.params;
+const jobRequests = [
+  copy?.submit, copy?.lookup, copy?.acknowledge, snapshot?.request,
+  counters?.request, counters?.cancel, preflight?.request, preflight?.resolve,
+  pauses?.pause, pauses?.get, pauses?.resume,
+  history?.get, history?.undo, history?.redo, history?.review,
+];
+for (const request of [...jobRequests, pages?.request, pages?.wait, admission?.get, admission?.set]) {
+  if (!pilotMethods.has(request?.method)) {
+    fail(`local copy method must be pilot-only: ${request?.method}`);
+  }
+}
+for (const request of jobRequests) {
+  if (request?.params?.operationId !== operation || !/^[a-f0-9]{32}$/.test(operation)) {
+    fail('local copy requests must use the same lowercase queue ID');
+  }
+}
+for (const example of ['completed', 'failed', 'needsReview', 'cancelledBeforeStart']) {
+  const status = example === 'cancelledBeforeStart' ? 'failed' : example;
+  const receipt = copy?.[example]?.result;
+  if (receipt?.status !== status || receipt.operationId !== operation
+    || !receipt.sourceRevision || !receipt.reason
+    || (example === 'cancelledBeforeStart' && receipt.reason !== example)
+    || receipt.source !== copy.submit.params.source || receipt.destination !== copy.submit.params.destination
+    || receipt.attemptId !== `${operation}-1` || receipt.receiptId !== `${operation}-1-terminal`
+    || !/^[a-f0-9]{64}$/.test(receipt.intentDigest) || receipt.intentDigest !== ack?.intentDigest
+    || receipt.receiptId !== ack?.receiptId || receipt.sequence !== 2 || receipt.sequence !== ack?.sequence
+    || receipt.undoEligible !== (status === 'completed')
+    || (status === 'completed' ? !receipt.revision : receipt.revision != null)) {
+    fail(`local-copy-receipt golden has an inconsistent ${example} result`);
+  }
+}
+
+for (const [highWater, key] of ['proposed', 'accepted', 'terminal', 'projected'].entries()) {
+  const page = snapshot[key]?.result;
+  const receipt = highWater < 2 ? null : copy.completed.result;
+  if (page?.operationId !== operation || !page.epoch || page.epoch !== snapshot.proposed.result.epoch
+    || page.highWater !== highWater || page.acknowledged !== (highWater === 3)
+    || page.state !== (receipt?.status ?? key) || page.receiptCount !== (receipt ? 1 : 0)
+    || !isDeepStrictEqual(page.receipt, receipt)) {
+    fail(`local-copy-snapshot golden has an inconsistent ${key} result`);
+  }
+}
+
+const start = pages?.request?.params;
+if (!isDeepStrictEqual(start, { epoch: '', afterSequence: 0, throughSequence: 0, limit: 2 })) {
+  fail('local-copy-page golden must start with an empty cursor and a two-entry limit');
+}
+const changes = [
+  { sequence: 1, operationId: operation, state: 'accepted', receipt: null },
+  { sequence: 2, operationId: operation, state: 'completed', receipt: copy.completed.result },
+  { sequence: 3, operationId: operation, state: 'acknowledged', receipt: null },
+];
+if (!isDeepStrictEqual(pages?.active?.result, {
+  epoch: pages?.first?.result?.epoch, highWater: 1, nextSequence: 1, hasMore: false,
+  entries: [changes[0]], activeOperations: [operation],
+})) fail('local-copy-page golden must expose an active operation at its initial watermark');
+let after = 0;
+for (const key of ['first', 'last', 'empty']) {
+  const page = pages?.[key]?.result;
+  const entries = changes.slice(after, after + 2);
+  after += entries.length;
+  if (!page?.epoch || page.epoch !== pages?.first?.result?.epoch || page.highWater !== changes.length
+    || page.nextSequence !== after || page.hasMore !== (after < changes.length)
+    || !isDeepStrictEqual(page.activeOperations, key === 'first' ? [] : undefined)
+    || !isDeepStrictEqual(page.entries, entries)) {
+    fail(`local-copy-page golden has an inconsistent ${key} result`);
+  }
+}
+
+const wait = pages?.wait;
+if (wait?.params?.epoch !== pages?.empty?.result?.epoch || wait?.params?.afterSequence !== after
+  || pages?.idle?.result !== after || !Number.isSafeInteger(pages?.changed?.result) || pages.changed.result <= after
+  || pages.idle.id !== wait.id || pages.changed.id !== wait.id) {
+  fail('local-copy-page wait must return the applied cursor on timeout and a higher sequence on change');
+}
+
+const poll = counters?.request?.params;
+const cancel = counters?.cancel?.params;
+if (!poll?.epoch || cancel?.epoch !== poll.epoch || !/^[a-f0-9]{32}$/.test(cancel.commandId)
+  || cancel.expectedVersion !== 1 || counters.accepted?.result !== true || counters.replayed?.result !== true) {
+  fail('local-copy-progress golden must cancel the same active job and confirm a duplicate request');
+}
+for (const key of ['active', 'inactive']) {
+  const sample = counters?.[key]?.result;
+  const active = key === 'active';
+  if (sample?.active !== active || sample.operationId !== operation || sample.epoch !== poll?.epoch
+    || ![sample.sample, sample.bytesTransferred, sample.totalBytes].every(Number.isSafeInteger)
+    || sample.bytesTransferred < 0 || sample.bytesTransferred > sample.totalBytes
+    || (active ? sample.sample <= 0
+      : sample.sample !== 0 || sample.bytesTransferred !== 0 || sample.totalBytes !== 0)) {
+    fail(`local-copy-progress golden has an inconsistent ${key} sample`);
+  }
+}
+
+for (const [key, version, paused] of [['pause', 0, true], ['resume', 1, false]]) {
+  const change = pauses?.[key]?.params;
+  if (change?.epoch !== poll?.epoch || change?.expectedVersion !== version || change?.paused !== paused
+    || !/^[a-f0-9]{32}$/.test(change?.commandId)
+    || pauses.pause.params.commandId === pauses.resume.params.commandId) {
+    fail('local-copy-pause golden must use distinct versioned commands');
+  }
+}
+for (const [key, version, active, requested, paused] of [
+  ['requested', 1, true, true, false], ['parked', 1, true, true, true],
+  ['resumed', 2, true, false, false], ['inactive', 2, false, false, false],
+]) {
+  if (pauses?.get?.params?.epoch !== poll?.epoch || !isDeepStrictEqual(pauses?.[key]?.result, {
+    epoch: poll?.epoch, operationId: operation, version, active, requested, paused,
+  })) {
+    fail('local-copy-pause golden must distinguish pending, parked, resumed and inactive workers');
+  }
+}
+
+const historyQuery = { epoch: poll?.epoch, operationId: operation };
+for (const [name, id] of [['get', 1], ['review', 3]]) {
+  if (!isDeepStrictEqual(history?.[name], { jsonrpc: '2.0', id, method: 'get_local_copy_history', params: historyQuery })) {
+    fail('local-copy-history golden must query one copy in the current epoch');
+  }
+}
+const undo = history?.undo?.params?.commandId;
+const redo = history?.redo?.params?.commandId;
+for (const [action, commandId, expectedVersion] of [['undo', undo, 0], ['redo', redo, 1]]) {
+  if (!/^[a-f0-9]{32}$/.test(commandId) || undo === redo || !isDeepStrictEqual(history?.[action], {
+    jsonrpc: '2.0', id: expectedVersion + 2, method: 'apply_local_copy_history',
+    params: { ...historyQuery, commandId, expectedVersion, action, receiptId: ack?.receiptId, intentDigest: ack?.intentDigest },
+  })) {
+    fail('local-copy-history golden must bind distinct actions to the receipt, intent and history version');
+  }
+}
+for (const [state, commandId, version] of [
+  ['copied', null, 0], ['undone', undo, 1], ['restored', redo, 2], ['needsReview', redo, 2],
+]) {
+  const revision = history?.[state]?.result?.revision;
+  if ((state === 'needsReview' ? revision !== null : typeof revision !== 'string' || !revision)
+    || (state === 'copied' && revision !== copy?.completed?.result?.revision)
+    || !isDeepStrictEqual(history?.[state], {
+      jsonrpc: '2.0', id: version + 1, result: { ...historyQuery, version, state, commandId, revision },
+    })) {
+    fail('local-copy-history golden must distinguish copied, undone, restored and review outcomes');
+  }
+}
+
+const reviewed = preflight?.conflict?.result;
+const decision = preflight?.resolve?.params;
+const conflictVersion = createHash('sha256').update([
+  'create-only-conflict-v1', operation, reviewed?.sourceRevision, reviewed?.destinationRevision,
+].join('\0')).digest('hex');
+if (!reviewed?.epoch || reviewed.epoch !== preflight.request?.params?.epoch || reviewed.operationId !== operation
+  || reviewed.sourceRevision !== copy.failed.result.sourceRevision || !reviewed.destinationRevision
+  || reviewed.conflictId !== `${operation}-destination` || reviewed.version !== conflictVersion
+  || decision?.epoch !== reviewed.epoch || decision.conflictId !== reviewed.conflictId
+  || decision.version !== reviewed.version || !/^[a-f0-9]{32}$/.test(decision.commandId)
+  || decision.decision !== 'skip' || copy.failed.result.reason !== 'destinationExists') {
+  fail('local-copy-conflict golden must bind skip to the reviewed revisions and the same copy job');
+}
+
+const freeze = admission?.set?.params;
+if (admission?.get?.params !== null || !freeze?.epoch || !/^[a-f0-9]{32}$/.test(freeze.commandId)
+  || freeze.expectedVersion !== 0 || freeze.frozen !== true) {
+  fail('local-copy-admission golden must read and then freeze the open profile');
+}
+const admissionFields = ['epoch', 'version', 'frozen', 'drained', 'capacityBlock'];
+if (JSON.stringify(types.types?.LocalCopyAdmission?.fields) !== JSON.stringify(admissionFields)) {
+  fail('LocalCopyAdmission must declare the optional capacityBlock field after drained');
+}
+for (const key of ['open', 'freezing', 'drained', 'catalogFull', 'pendingFull']) {
+  const state = admission?.[key]?.result;
+  const frozen = key === 'freezing' || key === 'drained';
+  const capacityBlock = key === 'catalogFull' || key === 'pendingFull' ? key : undefined;
+  if (!state?.epoch || state.epoch !== freeze?.epoch || state.version !== (frozen ? 1 : 0)
+    || state.frozen !== frozen || state.drained !== (key === 'drained') || state.capacityBlock !== capacityBlock) {
+    fail(`local-copy-admission golden has an inconsistent ${key} result`);
+  }
+}
+
 const updateChunk = readJson('goldens/update-chunk.event.json');
 if (!Array.isArray(updateChunk?.params) || updateChunk.params.length !== 2) {
   fail('update-chunk golden params must be a two-element array');
@@ -349,7 +615,7 @@ if (goldenFiles.length < requiredGoldens.length) {
 
 if (!process.exitCode) {
   console.log(
-    `Checked IPC v1 schema: ${schemaMethods.size} domain methods, ${requiredEmitted.length} emitted events, ${requiredGoldens.length} goldens.`,
+    `Checked IPC v1 schema: ${schemaMethods.size} domain methods, ${pilotMethods.size} pilot methods, ${eventCounts.declared} declared events (${eventCounts.required} required), ${requiredGoldens.length} required goldens.`,
   );
 }
 
@@ -429,7 +695,6 @@ if (!pluginProtocol) {
   const engineMethodSources = [
     'crates/simplefile-service/src/plugin_archive/mod.rs',
     'crates/hello-plugin-backend/src/main.rs',
-    'plugins/sevenzip/backend/src/handler.rs',
   ];
   for (const sourcePath of engineMethodSources) {
     const source = readRepo(sourcePath);
@@ -494,103 +759,4 @@ if (!pluginProtocol) {
       `Checked plugin protocol v1: ${hostMethods.length} host methods, ${engineMethods.length} archive engine methods, SDK ${pluginProtocol.sdkVersion}.`,
     );
   }
-}
-
-// Plugin-owned protocols (plugins/<name>/protocol.json): each plugin's methods and events must be
-// string literals in every file of its literalSources (the backend's handler, and the C# client once it
-// exists), and each documented error text must start a string literal in every source that produces it.
-// `events` is optional; a plugin that declares it must document at least one.
-const pluginProtocols = [
-  {
-    dir: 'plugins/remote',
-    id: 'com.sumafile.remote',
-    label: 'remote',
-    literalSources: [
-      'plugins/remote/backend/src/handler.rs',
-      'plugins/remote/ui/SumaFile.Remote.Model/RemoteProtocol.cs',
-    ],
-  },
-  {
-    dir: 'plugins/git',
-    id: 'com.sumafile.git',
-    label: 'git',
-    literalSources: ['plugins/git/backend/src/handler.rs', 'plugins/git/ui/SumaFile.Git.Model/GitProtocol.cs'],
-  },
-];
-
-const objectKeys = (value) =>
-  value && typeof value === 'object' && !Array.isArray(value) ? Object.keys(value) : [];
-
-for (const { dir, id, label, literalSources } of pluginProtocols) {
-  const protocolFile = `${dir}/protocol.json`;
-  const protocolPath = join(repoRoot, protocolFile);
-  const protocol = existsSync(protocolPath) ? JSON.parse(readFileSync(protocolPath, 'utf8')) : null;
-  if (!protocol) {
-    fail(`missing ${protocolFile}`);
-    continue;
-  }
-  const exitCodeBefore = process.exitCode;
-  process.exitCode = undefined;
-  if (protocol.plugin !== id) {
-    fail(`${protocolFile} plugin must be ${id}`);
-  }
-  const methods = objectKeys(protocol.methods);
-  const events = objectKeys(protocol.events);
-  const errors = objectKeys(protocol.errors);
-  if (methods.length === 0) {
-    fail(`${protocolFile} methods must be a non-empty object keyed by method name`);
-  }
-  if ('events' in protocol && events.length === 0) {
-    fail(`${protocolFile} events must be a non-empty object keyed by event name`);
-  }
-  for (const method of methods) {
-    const entry = protocol.methods[method];
-    if (!entry || !('params' in entry) || !('result' in entry)) {
-      fail(`${label} plugin method ${method} needs params and result`);
-    }
-    for (const event of [entry?.emits, entry?.progressEvent].filter(Boolean)) {
-      if (!events.includes(event)) {
-        fail(`${label} plugin method ${method} names an undocumented event ${event}`);
-      }
-    }
-  }
-  for (const sourcePath of literalSources) {
-    if (!existsSync(join(repoRoot, sourcePath))) {
-      fail(`${label} plugin literal source ${sourcePath} is missing`);
-      continue;
-    }
-    const source = readRepo(sourcePath);
-    for (const name of [...methods, ...events]) {
-      if (!source.includes(`"${name}"`)) {
-        fail(`${label} plugin method or event ${name} is not a string literal in ${sourcePath}`);
-      }
-    }
-  }
-  for (const key of errors) {
-    const entry = protocol.errors[key];
-    const text = typeof entry?.text === 'string' ? entry.text : '';
-    const sources = Array.isArray(entry?.sources) ? entry.sources : [];
-    if (text.length === 0 || sources.length === 0) {
-      fail(`${label} plugin error ${key} needs a text and at least one source`);
-      continue;
-    }
-    // The backend builds these texts with format!, so the literal starts with the text before
-    // its first <placeholder>: "remote session not found: {session_id}" matches
-    // "remote session not found: <id>".
-    const placeholder = text.indexOf('<');
-    const prefix = placeholder === -1 ? text : text.slice(0, placeholder);
-    for (const sourcePath of sources) {
-      if (!existsSync(join(repoRoot, sourcePath))) {
-        fail(`${label} plugin error ${key} names a missing source ${sourcePath}`);
-      } else if (!readRepo(sourcePath).includes(`"${prefix}`)) {
-        fail(`${label} plugin error ${key} text "${prefix}" does not start a string literal in ${sourcePath}`);
-      }
-    }
-  }
-  if (!process.exitCode) {
-    console.log(
-      `Checked ${label} plugin protocol: ${methods.length} methods, ${events.length} events, ${errors.length} error texts.`,
-    );
-  }
-  process.exitCode = process.exitCode || exitCodeBefore;
 }

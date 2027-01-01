@@ -912,12 +912,13 @@ fn recover(fixture: &Fixture, root: &Path, context: &str) {
 fn snapshot(root: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
     let mut files = BTreeMap::new();
     for folder in folders(root) {
-        for entry in fs::read_dir(&folder).into_iter().flatten().flatten() {
-            let path = entry.path();
+        for entry in fs::read_dir(&folder).unwrap() {
+            let path = entry.unwrap().path();
             if path.is_dir() || path.parent() == Some(root) {
                 continue;
             }
-            let content = fs::read(&path).unwrap_or_default();
+            let content = fs::read(&path)
+                .unwrap_or_else(|error| panic!("Cannot snapshot {}: {error}", path.display()));
             files.insert(path.strip_prefix(root).unwrap().to_path_buf(), content);
         }
     }
@@ -1259,6 +1260,23 @@ fn zero_unflushed(log: &[Entry]) {
     }
 }
 
+/// The same recovery guarantees apply to a killed process and to both
+/// models of lost writes. Repeat recovery before retrying the transfer.
+fn check_recovery(fixture: &Fixture, root: &Path, context: &str, log: &[Entry], clean: Clean) {
+    recover(fixture, root, context);
+    check(fixture, root, context, log, clean);
+    let before = snapshot(root);
+    recover(fixture, root, context);
+    assert!(
+        snapshot(root) == before,
+        "{context}: a second recovery changed the tree at {}",
+        root.display()
+    );
+    if fixture.rerun {
+        rerun(fixture, root, context, clean);
+    }
+}
+
 /// Stops the scenario at each of its crash points in turn; see the module.
 /// Returns how many crash points the last round had.
 fn sweep(name: &str) -> u64 {
@@ -1287,18 +1305,7 @@ fn sweep(name: &str) -> u64 {
                     finished = true;
                 }
                 Ended::Stopped(log) => {
-                    recover(&fixture, &root, &context);
-                    check(&fixture, &root, &context, &log, Clean::Everywhere);
-                    let before = snapshot(&root);
-                    recover(&fixture, &root, &context);
-                    assert!(
-                        snapshot(&root) == before,
-                        "{context}: a second recovery changed something; the tree is kept at {}",
-                        root.display()
-                    );
-                    if fixture.rerun {
-                        rerun(&fixture, &root, &context, Clean::Everywhere);
-                    }
+                    check_recovery(&fixture, &root, &context, &log, Clean::Everywhere);
                     after_a_power_loss(scenario, &base, at, round);
                 }
             }
@@ -1335,11 +1342,7 @@ fn after_a_power_loss(scenario: &Scenario, base: &Path, at: u64, round: u32) {
             scenario.name
         );
         lose_unflushed(&log);
-        recover(&fixture, &root, &context);
-        check(&fixture, &root, &context, &log, Clean::TheDestinationFolder);
-        if fixture.rerun {
-            rerun(&fixture, &root, &context, Clean::TheDestinationFolder);
-        }
+        check_recovery(&fixture, &root, &context, &log, Clean::TheDestinationFolder);
     }
     let _ = fs::remove_dir_all(&root);
     if fixture.resumable.is_none() {
@@ -1356,9 +1359,7 @@ fn after_a_power_loss(scenario: &Scenario, base: &Path, at: u64, round: u32) {
             scenario.name
         );
         zero_unflushed(&log);
-        recover(&fixture, &root, &context);
-        check(&fixture, &root, &context, &log, Clean::TheDestinationFolder);
-        rerun(&fixture, &root, &context, Clean::TheDestinationFolder);
+        check_recovery(&fixture, &root, &context, &log, Clean::TheDestinationFolder);
     }
     let _ = fs::remove_dir_all(&root);
 }

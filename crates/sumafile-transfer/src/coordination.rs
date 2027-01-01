@@ -179,6 +179,7 @@ impl Reservation {
 }
 
 fn try_slot(path: &Path, shared: bool) -> io::Result<Option<File>> {
+    // crash-point: profile lock file. Process exit releases its reservation.
     let file = OpenOptions::new()
         .create(true)
         .truncate(false)
@@ -233,6 +234,7 @@ pub fn reserve(
     let caps = limits(profile, resources)?;
     let root = profile.join("transfer-locks");
     let problem = |e| Failure::from(format!("Cannot reserve local transfer resources: {e}"));
+    // crash-point: profile directory for process locks, outside the transfer tree.
     fs::create_dir_all(&root).map_err(problem)?;
     let keys: Vec<_> = resources
         .iter()

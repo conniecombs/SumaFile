@@ -208,10 +208,26 @@ impl<'a> Checkpointer<'a> {
     /// when a checkpoint is due, and takes the checkpoint then: its line is
     /// written directly after a flush of every byte it names, and after no
     /// other. `Err` is a flush of the file that failed.
-    pub(crate) fn wrote(&mut self, bytes: &[u8], upto: u64) -> Result<(), Failure> {
+    pub(crate) fn wrote(
+        &mut self,
+        bytes: &[u8],
+        upto: u64,
+        source_prefix: Option<&ContentHasher>,
+    ) -> Result<(), Failure> {
         self.written = upto;
         if let Some(hasher) = &mut self.hasher {
-            hasher.update(bytes);
+            // Until the first checkpoint the block and the verified source
+            // cover exactly the same bytes. Keep a snapshot after each
+            // successful write so give_up() can still note a partial copy.
+            // Later blocks and resumed copies need their own fingerprint.
+            let snapshot = source_prefix
+                .filter(|_| self.whole_block && self.at == 0)
+                .and_then(|source| source.snapshot_at(upto));
+            if let Some(snapshot) = snapshot {
+                *hasher = snapshot;
+            } else {
+                hasher.update(bytes);
+            }
         }
         // The end of the file has its own flush, and its checkpoint with it.
         if self.off || upto >= self.whole {

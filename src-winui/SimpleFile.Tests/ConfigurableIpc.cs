@@ -64,7 +64,7 @@ internal sealed class ConfigurableIpc : NullIpc
     public Func<CleanupFile, bool, CancellationToken, Task<PathOutcome>>? RemoveCleanupFileHandler { get; set; }
     public Func<DuplicateGroupToCheck[], bool, string, CancellationToken, Task<PathOutcome[]>>? DuplicateRemoveHandler { get; set; }
     public Func<string?, CancellationToken, Task>? CancelDuplicateCheckHandler { get; set; }
-    public Func<CancellationToken, Task>? InstallUpdateHandler { get; set; }
+    public Func<UpdateOffer, CancellationToken, Task>? InstallUpdateHandler { get; set; }
     public Func<string, CancellationToken, Task<FileEntry>>? GetEntryInfoHandler { get; set; }
     public Func<string, CancellationToken, Task>? OpenFileHandler { get; set; }
     public Func<string, CancellationToken, Task<ulong>>? CalculateFolderSizeHandler { get; set; }
@@ -455,8 +455,8 @@ internal sealed class ConfigurableIpc : NullIpc
         return CancelDuplicateCheckHandler?.Invoke(operationId, ct) ?? Task.CompletedTask;
     }
 
-    public override Task InstallUpdateAsync(CancellationToken ct = default)
-        => InstallUpdateHandler?.Invoke(ct) ?? throw NotConfigured();
+    public override Task InstallUpdateAsync(UpdateOffer offer, CancellationToken ct = default)
+        => InstallUpdateHandler?.Invoke(offer, ct) ?? throw NotConfigured();
 
     public override Task<FileEntry> GetEntryInfoAsync(string path, CancellationToken ct = default)
     {

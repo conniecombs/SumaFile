@@ -99,6 +99,33 @@ public sealed partial class WorkflowTests : IDisposable
     }
 
     [Fact]
+    public async Task CancellationAfterCreatingAParentKeepsItsUndoAndStopsBeforeTheChild()
+    {
+        var source = Seed("report.txt");
+        var recipe = Make(new WorkflowStep(WorkflowAction.NewFolder, @"Drafts\Incoming"));
+        var plan = WorkflowPlan.Build(recipe, Context(source));
+        Assert.Equal(2, plan.Operations);
+        using var stop = new CancellationTokenSource();
+        var undo = new UndoStack();
+        var service = new FileOperationService(new ConfigurableIpc
+        {
+            CreateDirectoryHandler = (parent, name, _) =>
+            {
+                var created = Directory.CreateDirectory(Path.Combine(parent, name));
+                stop.Cancel();
+                return Task.FromResult(created.FullName);
+            },
+        });
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
+            plan.RunAsync(service, undo, false, (_, _) => Task.CompletedTask, token: stop.Token));
+        Assert.Empty(Directory.EnumerateFileSystemEntries(Path.Combine(_root, "Drafts")));
+        Assert.Equal("Create folder", undo.NextUndoDescription);
+        await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            plan.RunAsync(service, undo, false, (_, _) => Task.CompletedTask));
+    }
+
+    [Fact]
     public async Task ChangedSourceAndCancelledWorkDoNotStartTheFirstStep()
     {
         var source = Seed("report.txt");

@@ -42,7 +42,7 @@ test('the smoke looks at the open dialogs for as long as it runs', () => {
 test('a dialog a scenario opens is looked at twice before the scenario goes on', () => {
   // Most scenarios open a dialog, check it and close it within a moment: without this they would be between two
   // ticks of the timer.
-  const open = method(smoke, 'private static async Task<ContentDialog> SmokeOpenDialogAsync(XamlRoot root, string title)');
+  const open = method(smoke, 'private static async Task<ContentDialog> SmokeOpenDialogAsync(XamlRoot root, string title, int timeoutSeconds = 10)');
   assert.match(open, /await SmokeHoldDialogAsync\(dialog\);\s+return dialog;/u);
   const hold = method(looking, 'private static async Task SmokeHoldDialogAsync(ContentDialog dialog)');
   assert.equal(hold.match(/SmokeLookAtDialog\(dialog\);/gu)?.length, 2);

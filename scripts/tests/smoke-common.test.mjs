@@ -4,10 +4,9 @@ import { mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFile
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
-import { fileURLToPath } from 'node:url';
+import { missing, pwsh, root as repoRoot } from './powershell-fixture.mjs';
 
 // scripts\lib\smoke-common.ps1 holds the helpers the release build and the smoke scripts used to repeat.
-const repoRoot = fileURLToPath(new URL('../..', import.meta.url));
 const scriptsDir = path.join(repoRoot, 'scripts');
 const library = path.join(scriptsDir, 'lib', 'smoke-common.ps1');
 const shared = [
@@ -34,7 +33,6 @@ test('the library defines every shared helper, and no script defines one again',
   }
 });
 
-const pwsh = ['pwsh', 'powershell'].find(name => spawnSync(name, ['-NoProfile', '-Command', 'exit 0']).status === 0);
 const git = spawnSync('git', ['--version']).status === 0;
 
 // Runs `body` with the library loaded and returns what it wrote as JSON on its last line.
@@ -54,7 +52,7 @@ function run(body) {
       body,
       '$result | ConvertTo-Json -Depth 5 -Compress',
     ].join('\n'));
-    const result = spawnSync(pwsh, ['-NoProfile', '-NonInteractive', '-File', harness], { encoding: 'utf8' });
+    const result = pwsh(['-NonInteractive', '-File', harness]);
     assert.equal(result.status, 0, result.stderr || result.stdout);
     return JSON.parse(result.stdout.trim().split(/\r?\n/).at(-1));
   } finally {
@@ -62,7 +60,7 @@ function run(body) {
   }
 }
 
-test('ConvertTo-NativeArgument quotes as the Windows command line is split', { skip: !pwsh && 'PowerShell is not installed' }, () => {
+test('ConvertTo-NativeArgument quotes as the Windows command line is split', { skip: missing }, () => {
   const result = run(String.raw`
 $result = [ordered]@{
   plain     = ConvertTo-NativeArgument -Value 'plain'
@@ -84,7 +82,7 @@ $result = [ordered]@{
   assert.equal(result.untouched, String.raw`C:\plain\path` + '\\');
 });
 
-test('Test-SameFolder, Wait-PathsExist and Find-WinUIExecutable', { skip: !pwsh && 'PowerShell is not installed' }, () => {
+test('Test-SameFolder, Wait-PathsExist and Find-WinUIExecutable', { skip: missing }, () => {
   const result = run(String.raw`
 $install = Join-Path $work 'Install Dir'
 New-Item -ItemType Directory -Path $install | Out-Null
@@ -112,7 +110,7 @@ $result.expected = Join-Path $install 'SumaFile.exe'`);
   assert.equal(result.found, result.expected);
 });
 
-test('Get-SumaFileDisplayVersion and Resolve-NewInstaller', { skip: !pwsh && 'PowerShell is not installed' }, () => {
+test('Get-SumaFileDisplayVersion and Resolve-NewInstaller', { skip: missing }, () => {
   const result = run(String.raw`
 $props = Join-Path $work 'src-winui'
 New-Item -ItemType Directory -Path $props | Out-Null
@@ -147,7 +145,7 @@ $result = [ordered]@{
   assert.equal(result.explicit, result.older);
 });
 
-test('Invoke-GitProcess returns output, sets and removes variables, and reports a failure', { skip: (!pwsh || !git) && 'PowerShell or git is not installed' }, () => {
+test('Invoke-GitProcess returns output, sets and removes variables, and reports a failure', { skip: missing || (!git && 'git is not installed') }, () => {
   const result = run(String.raw`
 $config = Join-Path $work 'gitconfig'
 Set-Content -LiteralPath $config -Value "[user]\`n\`tname = Smoke Common"
@@ -170,25 +168,23 @@ try {
 });
 
 // The release build makes the setup in the background while it makes the ZIP and the MSI.
-// The programs it starts here are cmd.exe commands, so this one needs Windows as well as PowerShell: the
-// repo checks run on Ubuntu, which has PowerShell and no cmd.exe.
-const backgroundNativeSkip = (!pwsh && 'PowerShell is not installed')
-  || (process.platform !== 'win32' && 'starts cmd.exe, which only Windows has');
-test('Start-BackgroundNative returns at once; Wait-BackgroundNative prints the output and reports a failure', { skip: backgroundNativeSkip }, () => {
+// Use the same shell for the child so the timing test works without PATH lookup or network utilities.
+test('Start-BackgroundNative returns at once; Wait-BackgroundNative prints the output and reports a failure', { skip: missing }, () => {
   const result = run(String.raw`
-$cmd = Join-Path $env:SystemRoot 'System32\cmd.exe'
+$shell = Join-Path $PSHOME ($IsWindows ? 'pwsh.exe' : 'pwsh')
+$flags = @('-NoProfile', '-NonInteractive', '-Command')
 $started = [System.Diagnostics.Stopwatch]::StartNew()
-$slow = Start-BackgroundNative -Title 'Slow step' -FilePath $cmd -ArgumentList @('/c', 'ping -n 3 127.0.0.1 >nul & echo slow step done') 6>$null
+$slow = Start-BackgroundNative -Title 'Slow step' -FilePath $shell -ArgumentList ($flags + "Start-Sleep 2; 'slow step done'") 6>$null
 $returnedAfter = $started.Elapsed.TotalMilliseconds
 $stillRunning = -not $slow.Process.HasExited
 $printed = (Wait-BackgroundNative -Job $slow 6>&1 | Out-String)
 $waited = $started.Elapsed.TotalMilliseconds
 
-$failing = Start-BackgroundNative -Title 'Failing step' -FilePath $cmd -ArgumentList @('/c', 'echo it went wrong 1>&2 & exit 3') 6>$null
+$failing = Start-BackgroundNative -Title 'Failing step' -FilePath $shell -ArgumentList ($flags + "[Console]::Error.WriteLine('it went wrong'); exit 3") 6>$null
 $failurePrinted = ''
 $failure = Get-Thrown { $script:failurePrinted = (Wait-BackgroundNative -Job $failing 6>&1 | Out-String) }
 
-$abandoned = Start-BackgroundNative -Title 'Abandoned step' -FilePath $cmd -ArgumentList @('/c', 'ping -n 30 127.0.0.1 >nul') 6>$null
+$abandoned = Start-BackgroundNative -Title 'Abandoned step' -FilePath $shell -ArgumentList ($flags + 'Start-Sleep 30') 6>$null
 $abandonedId = $abandoned.Process.Id
 Stop-BackgroundNative -Job $abandoned
 Start-Sleep -Milliseconds 300
@@ -207,7 +203,7 @@ $result = [ordered]@{
   assert.ok(result.waited >= 1500, `the wait covered the program's run: ${result.waited} ms`);
   assert.match(result.printed, /Slow step: finished after \d+ s/);
   assert.match(result.printed, /slow step done/);
-  assert.match(result.failure, /Command failed with exit code 3: .*cmd\.exe/);
+  assert.match(result.failure, /Command failed with exit code 3: .*pwsh(?:\.exe)? /);
   assert.equal(result.stopped, true);
   assert.equal(result.stopNothing, null);
   assert.equal(result.stopFinished, null);
@@ -216,7 +212,7 @@ $result = [ordered]@{
 // The uninstaller deletes its two shortcuts without a word when it cannot: one that stayed on the desktop was only
 // found by the next smoke's guard, as a refusal to run. The smoke that uninstalls now looks itself, and says which
 // shortcut stayed and when it was made (before the uninstall, or by something after it).
-test('Wait-ShortcutsGone returns when none is left and names one that stays', { skip: !pwsh && 'PowerShell is not installed' }, () => {
+test('Wait-ShortcutsGone returns when none is left and names one that stays', { skip: missing }, () => {
   const result = run(String.raw`
 $gone = Join-Path $work 'gone.lnk'
 $stays = Join-Path $work 'SumaFile.lnk'

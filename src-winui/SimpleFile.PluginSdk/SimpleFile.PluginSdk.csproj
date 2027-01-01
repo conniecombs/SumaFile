@@ -13,7 +13,7 @@
       IncompatibleSdk instead of failing to load. Bump this with the minor of PluginSdk.Version. The file version
       still follows the app (Directory.Build.props).
     -->
-    <AssemblyVersion>1.1.0.0</AssemblyVersion>
+    <AssemblyVersion>1.2.0.0</AssemblyVersion>
   </PropertyGroup>
   <!--
     Packed as SumaFile.PluginSdk (spec §12): `npm run pack:sdk` writes target/packages/SumaFile.PluginSdk.<version>.nupkg.
@@ -26,7 +26,7 @@
   <PropertyGroup>
     <IsPackable>true</IsPackable>
     <PackageId Condition="'$(_IsPacking)' == 'true'">SumaFile.PluginSdk</PackageId>
-    <PackageVersion Condition="'$(_IsPacking)' == 'true'">1.1.0</PackageVersion>
+    <PackageVersion Condition="'$(_IsPacking)' == 'true'">1.2.0</PackageVersion>
     <Authors>SumaFile Team</Authors>
     <Description>Contracts for SumaFile plugins: the interfaces a plugin's UI assembly implements and the host services it receives. WinUI-free; UI objects cross as object.</Description>
     <PackageTags>sumafile;plugin;sdk;winui;file-manager</PackageTags>

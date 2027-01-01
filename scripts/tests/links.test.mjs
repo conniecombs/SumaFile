@@ -14,14 +14,6 @@ const method = (source, declaration) => {
   return source.slice(at, end);
 };
 
-test('a row whose link changes is drawn again', () => {
-  const chrome = read(`${app}/MainWindow.Chrome.cs`);
-  const same = chrome.slice(chrome.indexOf('private static bool SameFileRow('), chrome.indexOf('private static bool SameDriveRow('));
-  for (const property of ['LinkKind', 'LinkState', 'LinkText', 'LinkBadge']) {
-    assert.match(same, new RegExp(`left\\.${property} == right\\.${property}`, 'u'), `SameFileRow compares ${property}`);
-  }
-});
-
 test('a row carries its link and shows it in the Link column', () => {
   const rows = read(`${app}/ExplorerRows.cs`);
   const from = method(rows, 'public static FileRow From(');

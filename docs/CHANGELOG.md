@@ -2,6 +2,43 @@
 
 ## [Unreleased]
 
+## [0.8.6] — Public Beta
+
+- Add [Intelligent Auto-Tagger 0.2.1](REFERENCE.md#intelligent-auto-tagger)
+  to both Windows installers and the offline marketplace. Review suggestions
+  for selected photos or a folder, pause and resume folder reviews, and undo
+  label changes. The plugin uses a separate local SigLIP 2 model.
+- Keep automatic tagging off by default. When enabled, it asks for confirmation
+  and applies a minimum score to each match, with a configurable limit of
+  one to five labels per photo.
+- Let plugins use [SDK 1.2](PLUGINS.md) to add existing labels to selected
+  files or files in an approved folder. Each batch supports Undo and Redo.
+- Move all six plugins to [sumafile-plugins](https://github.com/conniecombs/sumafile-plugins).
+  SumaFile builds verify the SHA-256 hashes of [Windows plugin set 1.0.0](https://github.com/conniecombs/sumafile-plugins/releases/tag/plugin-set-v1.0.0)
+  before packaging. Each plugin can still be installed and removed independently.
+- Keep late Sync results from replacing the current preview and reject
+  decisions based on an outdated review.
+- Allow Settings to reopen after a failed launch. Use the same queue
+  rules to start transfers and explain waits.
+- Keep **Unpack folder here** tied to the original selection while you
+  resolve conflicts. Redo preserves folders left after a partial move
+  and folders you recreated before Undo.
+- Group main menu, right-click and column header commands by task. Collect
+  plugin inspection commands under one **Inspect** submenu.
+- Add optional [background transfers](development/BACKGROUND_TRANSFERS.md)
+  between local NTFS folders. Accepted work can continue after the monitor
+  closes. Review interrupted operations and use Undo or Redo when eligible.
+- Avoid rereading unchanged application files in background Explorer.
+  Reduce preparation for small selections and calculate checksums while
+  writing verified copies.
+- Check signed file lists for both versions before an in-app Setup update.
+  For matching layouts, keep the previous version during the update so
+  Setup can restore it if the new app exits with an error before the
+  window is ready. The previous version must first pass a check against
+  the latest settings and saved transfers.
+- Add [photo examples](assets/screenshots/photo-sets/README.md) for browsing,
+  previewing, renaming and finding duplicates. [Read the upgrade notes](RELEASE_0.8.6.md).
+
 ## [0.8.5] — Public Beta
 
 - Recover from an empty Settings search, reach the right cache control

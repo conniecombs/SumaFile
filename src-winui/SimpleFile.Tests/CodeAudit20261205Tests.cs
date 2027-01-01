@@ -73,24 +73,6 @@ public class CodeAudit20261205Tests
     }
 
     /// <summary>
-    /// B20: a Settings window whose settings could not be loaded was left open and unshown, and every later click
-    /// on Settings only activated it; its Save then applied nothing. It is closed and forgotten. What the user saves
-    /// is applied to the workspace there is now, also after a reconnect cancelled the operation that opened it.
-    /// </summary>
-    [Fact]
-    public void Settings_AFailedLoadClosesTheWindowAndASaveSurvivesAReconnect()
-    {
-        var service = App("FileOperationDialogService.cs");
-        var show = Slice(service, "var settingsWindow = new SettingsWindow(initialCategory)", "public async Task ViewSelectedArchiveAsync()");
-        var beforeShown = show[..show.IndexOf("await settingsWindow.ShowAsync()", StringComparison.Ordinal)];
-        var afterShown = show[show.IndexOf("await settingsWindow.ShowAsync()", StringComparison.Ordinal)..];
-
-        Assert.Equal(3, beforeShown.Split("CloseUnshown(settingsWindow);").Length - 1);
-        Assert.DoesNotContain("utilityCts.IsCancellationRequested", afterShown);
-        Assert.Contains("SaveUiSettingsAsync(CancellationToken.None)", afterShown);
-    }
-
-    /// <summary>
     /// B21: a lookup of folder suggestions that ends after the address bar was left opened its list under a box
     /// that is no longer there.
     /// </summary>
@@ -118,9 +100,8 @@ public class CodeAudit20261205Tests
         Assert.Contains("flyout.Opening +=", items);
         Assert.Contains("stop.Visibility =", items);
 
-        var columns = App("MainWindow.Columns.cs");
-        var toggles = Slice(columns, "private IEnumerable<MenuFlyoutItemBase> ColumnMenuItems(PaneId pane)", "yield return toggle;");
-        Assert.Contains("workspace.SetColumnVisible(pane, id, toggle.IsChecked);", toggles);
+        Assert.Contains("setVisible(id, toggle.IsChecked);", App("ColumnPickerView.cs"));
+        Assert.Contains("workspace.SetColumnVisible(pane, id, visible);", App("MainWindow.Columns.cs"));
     }
 
     /// <summary>B37: an async void handler that throws ends the app; this one saved settings unguarded.</summary>

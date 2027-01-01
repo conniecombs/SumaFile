@@ -2191,40 +2191,7 @@ pub(crate) mod tests {
         remove(&root);
     }
 
-    /// On the FAT32 and exFAT disks CI makes (SUMAFILE_TEST_ROOT): the source
-    /// is on this PC's NTFS temporary folder, the copy on the test disk.
-    #[test]
-    fn an_ea_and_a_stream_copied_to_a_drive_without_streams_or_eas() {
-        let Some(test_root) = std::env::var_os("SUMAFILE_TEST_ROOT").map(PathBuf::from) else {
-            eprintln!("SUMAFILE_TEST_ROOT is not set: no FAT32 or exFAT disk to copy to");
-            return;
-        };
-        let root = folder("ea-to-fat");
-        let target = test_root.join(format!("simplefile-ea-to-fat-{}", std::process::id()));
-        fs::create_dir_all(&target).unwrap();
-        let (source, opened, _, written) = download_with_an_extended_attribute(&root);
-        drop(written);
-        let copy = target.join("copy.exe");
-        let written = partial(&copy);
-        assert_eq!(
-            super::copy_alternate_streams_checked(&opened, &source, &written, &copy, true, false),
-            Err(super::StreamsNotCopied::Unsupported)
-        );
-        drop(written);
-
-        let plain = root.join("plain.exe");
-        let only_ea = open_new(&plain);
-        give_an_extended_attribute(&only_ea, &plain);
-        let copy = target.join("plain.exe");
-        let written = partial(&copy);
-        assert_eq!(
-            super::copy_alternate_streams_checked(&only_ea, &plain, &written, &copy, true, false),
-            Err(super::StreamsNotCopied::Unsupported)
-        );
-        drop((opened, only_ea, written));
-        remove(&root);
-        remove(&target);
-    }
+    mod fat_metadata;
 
     /// Whether this thread's destination refuses every time it is given.
     pub(super) fn refuses_times() -> bool {

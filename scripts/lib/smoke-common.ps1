@@ -1,3 +1,4 @@
+#requires -Version 7
 # Helpers shared by the release build and the smoke scripts. Dot-source it after $root is set:
 # Invoke-Native runs in $root unless told otherwise.
 

@@ -686,6 +686,23 @@ fn classify_symlink_target(
 #[path = "copy_junction.rs"]
 mod copy_junction;
 
+/// Create exactly one directory under a held parent. Only its leaf is
+/// looked up, with no fallback to opening an existing file or directory.
+#[cfg(windows)]
+pub fn create_directory_exclusive(
+    parent: &fs::File,
+    destination: &Path,
+) -> std::io::Result<fs::File> {
+    use std::io::ErrorKind;
+    use windows_sys::Win32::Storage::FileSystem::FILE_GENERIC_READ;
+    let leaf = destination
+        .file_name()
+        .and_then(|s| s.to_str())
+        .ok_or(ErrorKind::InvalidInput)?;
+    validate_name(leaf).map_err(|_| ErrorKind::InvalidInput)?;
+    copy_junction::create_directory(parent, leaf.as_ref(), destination, FILE_GENERIC_READ)
+}
+
 /// Makes `dst_path` again as the link `source_path` is: a junction as a
 /// junction, pointing where the source points, and a symbolic link as a
 /// symbolic link. A drive mounted into a folder is not made again, and no

@@ -158,6 +158,10 @@ public sealed class OperationSummary
     public TimeSpan? Duration { get; init; }
     /// <summary>Bytes done and bytes in all, as the last progress report had them.</summary>
     public ulong? Bytes { get; init; }
+    /// <summary>Highest reported progress, only when it exceeded the last reading.</summary>
+    public ulong? PeakBytes { get; init; }
+    /// <summary>Destination writes including repeated attempts. Skips do not count.</summary>
+    public ulong? TransferredBytes { get; init; }
     public ulong? TotalBytes { get; init; }
     /// <summary>Files done and files in all, as the last progress report had them.</summary>
     public ulong? Files { get; init; }
@@ -219,6 +223,14 @@ public sealed class OperationJournalEntry
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public ulong? Bytes { get; set; }
 
+    [JsonPropertyName("peak_bytes")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public ulong? PeakBytes { get; set; }
+
+    [JsonPropertyName("transferred_bytes")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public ulong? TransferredBytes { get; set; }
+
     [JsonPropertyName("total_bytes")]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public ulong? TotalBytes { get; set; }
@@ -261,6 +273,8 @@ public sealed class OperationJournalEntry
 
         DurationMs = summary.Duration is { } duration ? (long)duration.TotalMilliseconds : null;
         Bytes = summary.Bytes;
+        PeakBytes = summary.PeakBytes;
+        TransferredBytes = summary.TransferredBytes;
         TotalBytes = summary.TotalBytes;
         Files = summary.Files;
         TotalFiles = summary.TotalFiles;

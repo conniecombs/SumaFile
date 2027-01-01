@@ -8,21 +8,27 @@ without a person. The release flow is in
 
 ## CI
 
-`.github/workflows/ci.yml` (**CI**) runs on a push or pull request to `main`,
-on every push to the development branch (`WorkingBranch`), and on
-manual dispatch. A push to `WorkingBranch` runs all of it, the installer
-verification included, as a manual dispatch does, so a regression shows on
-the commit that made it. A newer push to a branch cancels the run of the one
-before it.
+The **CI** workflow runs for pushes to `main`, pull requests into `main` and
+manual dispatches. On a push to `WorkingBranch`, the small
+[`working-branch.yml`](../../.github/workflows/working-branch.yml) job checks
+for an open PR from this repository's `WorkingBranch` into `main`.
+
+- With an open PR, the PR run tests the proposed merge and verifies the installers.
+- Without one, the job checks that the pushed commit is still the branch tip and
+  dispatches full CI on `WorkingBranch`, including installer verification.
+
+The selector has no checkout. A failed lookup or dispatch fails the job.
+A newer run for the same ref cancels its predecessor. Transfer Engine Validation
+runs separately on PRs into `main` and pushes to `main`.
 
 | Job | What it runs |
 | --- | --- |
-| Rust quality gate | `cargo fmt --all -- --check`, Clippy with warnings denied, `cargo test --locked --all-features --no-fail-fast` (every test binary runs even after one has failed, so one run shows every failure), the transfer engine's recovery and crash tests once more on an exFAT disk and on a FAT32 disk, and a packaging dry run of the `simplefile-ipc` and `sumafile-plugin` crates. A formatting failure uploads the repair as the `rustfmt-repair` artifact |
+| Rust quality gate | `cargo fmt --all -- --check`, Clippy with warnings denied, `npm run build:plugins -- -Test` to test the pinned sources and compare them with the Debug archive, `cargo test --locked --all-features --no-fail-fast` (every test binary runs even after one has failed, so one run shows every failure), the transfer engine's recovery and crash tests once more on an exFAT disk and on a FAT32 disk, and a packaging dry run of the `simplefile-ipc` and `sumafile-plugin` crates. A formatting failure uploads the repair as the `rustfmt-repair` artifact |
 | Repo checks | `npm ci --ignore-scripts`, `npm run check`, `npm run test:maintenance` |
-| Security checks | The Rust dependency audit, `node scripts/cargo-audit-release.mjs` |
+| Security checks | `npm run check:security` audits both the host and pinned plugin dependency graphs |
 | Build (Windows x64) | A locked release build of `simplefile-service` |
-| WinUI host | Builds the service, the Hello fixture plugin and the bundled plugins, tests plugin staging, then runs `npm run check:winui`, `npm run pack:sdk`, `npm run build:winui`, the release-hash check, the 10,000-entry UI smoke with the Hello fixture, the startup budget check, the same UI smoke with `-NoPlugins`, and the packaging check. It uploads the reports and screenshots as the `sumafile-winui-runtime` artifact |
-| Installer verification | Calls `installer-smoke.yml` after Rust, repo checks, security and the x64 build pass. It can overlap WinUI. The aggregate requires both when the installer is scheduled. It runs only for a manual dispatch, a push to `WorkingBranch`, a Dependabot pull request, or a branch whose name starts with `connie/maintenance/` |
+| WinUI host | Builds the service and Hello fixture, stages the six plugins from the pinned Debug archive, tests plugin staging, then runs `npm run check:winui`, `npm run pack:sdk`, `npm run build:winui`, the release-hash check, the 10,000-entry UI smoke with the Hello fixture, the startup budget check, the same UI smoke with `-NoPlugins`, the Marketplace checks with each plugin alone and with its peers, and the packaging check. It uploads the reports and screenshots as the `sumafile-winui-runtime` artifact |
+| Installer verification | Calls `installer-smoke.yml` after Rust, repo checks, security and the x64 build pass. It can overlap WinUI. The aggregate requires both when the installer is scheduled. It runs for CI dispatches, this repository's `WorkingBranch` PR into `main`, Dependabot PRs and `connie/maintenance/` PRs |
 | Transfer benchmark kit | Calls `transfer-benchmark.yml`. Only in a run started by hand with that option; see [Options of a run started by hand](#options-of-a-run-started-by-hand) |
 | Guide pictures as a pull request | Opens a pull request with the pictures this run's UI smoke took for the transfer guide. Only in a run started by hand with that option, after a passing WinUI host job. It is the one job of CI that can write to the repository |
 | CI required | Always runs. It fails unless each of the six jobs from Rust quality gate to Installer verification succeeded; a skipped Installer verification is accepted only on a run that does not require it. It does not wait for the two optional jobs, whose failure fails the run all the same |
@@ -90,7 +96,10 @@ encryption makes a certificate for the user. A detach is tried whenever the disk
 `diskpart` stopped half-way. That is the test step's own command with the test names added, so nothing is built a
 second time. A disk that cannot be made and a failing test both fail the step; the
 outcome is also in the run summary. The script needs an administrator, which the runners are, and can be run on a
-PC the same way.
+PC the same way. The separate [transfer validation filesystem module](TRANSFER_VALIDATION.md#qualify-local-filesystems)
+also tests ReFS. Its ReFS selection omits the FAT-specific tests for drives without streams or extended attributes.
+Both runners use `scripts/lib/filesystem-suite.ps1`. Cross-volume tests move a file out and back and
+check the order of verification and source removal. Physical media selection is local and opt-in.
 
 The branch protection baseline in `.github/branch-protection.json` requires
 the `CI required` check on an up-to-date branch.
@@ -104,7 +113,20 @@ latest published release when available and from the original Public Beta.
 If the `v0.8.0` tag is absent, the baseline build uses the pinned 0.8.0
 ancestor of the current checkout.
 [WinUI runtime verification](WINUI_RUNTIME_VERIFICATION.md) describes the UI
-smoke.
+smoke. Installer smoke passes `-SkipSmoke` and runs its checks as separate steps.
+
+**Release checks.** [Release](../../.github/workflows/release.yml) waits for
+both quality checks and [release transfer validation](TRANSFER_VALIDATION.md).
+The latter runs filtered transfer and IPC tests and exercises WinUI with and
+without plugins. CI's WinUI host job owns the full `npm run check:winui` run.
+The signed build runs startup, packaged file operations and MSI extraction
+and launch once in [the build script](../../scripts/build-winui-release.ps1).
+The workflow verifies the updater signature and runs the installer lifecycle
+and required upgrade tests before staging.
+
+The separate [manual release build](../../.github/RELEASE.md#manual-release-build)
+lets maintainers switch the script's basic checks and the workflow's
+installer tests on or off independently. Both default to on.
 
 `npm run check:workflows`, part of `npm run check`, parses the workflow files
 and `.github/dependabot.yml` and fails when a trigger, job dependency,
@@ -143,7 +165,7 @@ workflow turns this one on again.
 | Job | What it does |
 | --- | --- |
 | Plan the nightly | Reads the branch's commit and version. When the `nightly` tag is already at that commit, the branch has not changed and nothing else runs |
-| CI passed for this commit | The gate. Takes a CI run of exactly this commit that was started by hand, by a nightly, or by a push to `WorkingBranch` (those include the installer verification) and passed. With none, it starts CI on the branch and waits for it. A failed run stops the nightly: that commit is not published |
+| CI passed for this commit | Reuses a passing full CI dispatch for the exact commit. Without a qualifying run, the nightly dispatches CI on the branch and waits. A failed gate stops publication. |
 | Build the installers | Checks the commit out, writes the nightly version into it with the branch's own `scripts/release-version.mjs` (nothing is committed) and runs `scripts/build-winui-release.ps1 -SkipChecks -RequireInstaller`, with the script's start-up, file-operation and MSI smokes |
 | Publish the Nightly prerelease | Renames the three files, uploads them over the old ones, rewrites the release page, publishes the release again so that it is dated that day, and moves the `nightly` tag to the commit. Then it reads the release back and fails unless it is a prerelease, is not the latest release, was published by this run, holds exactly the three files and is tagged at the commit |
 
@@ -155,10 +177,9 @@ jobs run are in `scripts/nightly.mjs`.
   is part of the gate at once. A commit whose CI failed is tried again only
   after a new commit, or after a CI run of that commit passes: start one from
   Actions -> CI -> Run workflow, then run the nightly.
-- **A push run is taken as the gate** once `main` has the nightly tools that
-  know it (`FULLY_TESTED_ON_PUSH` in `scripts/lib/nightly.mjs`): the
-  scheduled nightly runs `main`'s tools. Until then it starts a CI run of its
-  own for the commit, as it always did.
+- **Which result counts.** A full dispatch from the branch selector, the nightly
+  or a manual run qualifies. PRs test the prospective merge. A direct push to
+  `main` omits installer verification. The nightly excludes both kinds of run.
 - **Whose code runs where.** Plan, gate and publish run the tools of the commit
   the workflow itself is at. Only the build job runs the development branch's
   code, and its token can read the repository and nothing else. The gate may
@@ -470,7 +491,8 @@ installer results and the merge decision.
 npm run check
 npm run test:maintenance
 dotnet restore src-winui/SimpleFile.sln --locked-mode
-powershell -NoProfile -ExecutionPolicy Bypass -File scripts/build-fixture-plugin.ps1
+cargo build --locked -p simplefile-service
+pwsh -NoProfile -ExecutionPolicy Bypass -File scripts/build-fixture-plugin.ps1
 npm run build:plugins
 npm run check:winui
 npm run build:winui
@@ -480,7 +502,7 @@ npm run smoke:winui-ui -- -Counts 10000 -MaxWindowWidth 1000
 npm run smoke:winui-ui
 ```
 
-`check:winui` needs the fixture plugin and the bundled plugins that the two
+`check:winui` needs the service, Hello fixture and pinned plugin files that the three
 lines before it stage, as the CI job does. `check:release` needs
 `cargo-audit`. `-MaxWindowWidth 1000` reproduces a desktop that caps the
 window width.

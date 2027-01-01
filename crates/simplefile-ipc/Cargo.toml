@@ -1,6 +1,6 @@
 [package]
 name = "simplefile-ipc"
-version = "0.8.5"
+version = "0.8.6"
 description = "SumaFile IPC protocol constants and schema tests"
 authors = ["SumaFile Team"]
 license = "MIT"

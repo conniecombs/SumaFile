@@ -24,6 +24,9 @@ jobs:
   windows-installer-smoke:
     name: Windows NSIS and MSI smoke
     runs-on: windows-2025
+    defaults:
+      run:
+        shell: pwsh
     timeout-minutes: 120
 
     steps:
@@ -62,7 +65,7 @@ jobs:
           global-json-file: global.json
 
       - name: Build WinUI installers
-        run: powershell -NoProfile -ExecutionPolicy Bypass -File scripts/build-winui-release.ps1 -SkipChecks -SkipSmoke -RequireInstaller
+        run: pwsh -NoProfile -ExecutionPolicy Bypass -File scripts/build-winui-release.ps1 -SkipChecks -SkipSmoke -RequireInstaller
 
       - name: Smoke WinUI payload startup
         run: npm run smoke:winui

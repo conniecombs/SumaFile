@@ -1,9 +1,10 @@
 # Roadmap
 
-## 0.8.5 Public Beta
+## 0.8.6 Public Beta
 
-This update improves Settings search, startup messages and transfer
-documentation. See the [release notes](../README.md#release-notes)
+This update protects Sync decisions when a preview changes and aligns
+transfer queue messages with the rules for starting a task.
+See the [release notes](../README.md#release-notes)
 for the upgrade steps and the [changelog](CHANGELOG.md) for earlier betas.
 
 The next decisions depend on [field tests](VALIDATION.md#remaining-validation),

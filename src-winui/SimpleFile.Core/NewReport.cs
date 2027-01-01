@@ -20,6 +20,7 @@ internal static class NewReport
     {
         token.ThrowIfCancellationRequested();
         var target = Path.GetFullPath(path);
+        TransferArtifacts.RequireOrdinaryPath(target);
         var folder = Path.GetDirectoryName(target) ?? throw new InvalidDataException("Specify a report folder.");
         var stage = Path.Combine(folder, $".sumafile-report-{Guid.NewGuid():N}.tmp");
         string identity = "";

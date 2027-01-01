@@ -1,58 +1,28 @@
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, readFileSync, writeFileSync, rmSync } from 'node:fs';
-import { createHash } from 'node:crypto';
+import { mkdirSync, writeFileSync, rmSync } from 'node:fs';
 import { arch, cpus, platform, release, totalmem } from 'node:os';
-import { dirname, join, resolve } from 'node:path';
+import { join, resolve } from 'node:path';
 import assert from 'node:assert/strict';
-import { buildEngine, engine, root, sandbox, dispose } from './engine.mjs';
+import { driverRoles, serviceModules, startInputs, validDrivers } from './inputs.mjs';
+import { buildEngine, engine, root, sandbox, dispose, validationTarget } from './engine.mjs';
 import { matrix, parse, planComparison } from './options.mjs';
 import { failed, failure, schema, writeReport } from './report.mjs';
-import { integrity, operations, regressions } from './integrity.mjs';
-import { faults, concurrency, crash, randomized } from './stress.mjs';
-import { policy } from './policy.mjs';
-import { benchmark, performanceRegression, resources, endurance } from './performance.mjs';
-import { network, filesystem, ui, ipc, rustResults, measureWindows } from './platform.mjs';
+import { checks } from './checks.mjs';
+import { measureWindows } from './platform.mjs';
+import { rustResults } from './filesystem.mjs';
 
-const checks = {
-  integrity,
-  operations,
-  regressions,
-  faults,
-  concurrency,
-  randomized,
-  policy,
-  resources,
-  crash,
-  filesystem,
-  network,
-  ipc,
-  ui,
-  benchmark,
-  'performance-regression': performanceRegression,
-  endurance,
-};
 const git = (...args) => execFileSync('git', args, { cwd: root, encoding: 'utf8' }).trim();
-const serviceModules = [
-  'integrity',
-  'operations',
-  'regressions',
-  'faults',
-  'concurrency',
-  'randomized',
-  'policy',
-  'resources',
-  'endurance',
-];
 
 async function run({ group, options, driver, keep, out: output, workingTree, notice }) {
-  const sha = git('rev-parse', 'HEAD');
-  if (workingTree) assert.equal(options.baseline, sha, 'HEAD changed while planning the comparison');
   const out = resolve(output ?? join(root, 'test-results', 'transfer-validation', String(Date.now())));
-  mkdirSync(dirname(out), { recursive: true });
-  mkdirSync(out); // Never mix stale evidence into the current run.
+  const { source, drivers, track, verify } = startInputs(root, out);
+  const sha = source.head;
+  if (workingTree) assert.equal(options.baseline, sha, 'HEAD changed while planning the comparison');
   const report = {
     schema,
     sha,
+    source,
+    drivers,
     group: group ?? 'local',
     options,
     modules: options.modules,
@@ -75,10 +45,12 @@ async function run({ group, options, driver, keep, out: output, workingTree, not
     warnings: notice ? [notice] : [],
   };
   const dir = sandbox();
+  const buildEnv = { CARGO_TARGET_DIR: validationTarget(root), CARGO_BUILD_BUILD_DIR: undefined };
   let active = 'infrastructure',
     log = 0;
   const isolation = {
     SUMAFILE_TEST_ROOT: undefined,
+    SUMAFILE_TEST_FILESYSTEM: undefined,
     SUMAFILE_SMB_SHARE: undefined,
     SIMPLEFILE_METADATA_DB: join(dir, 'backend.db'),
     SIMPLEFILE_APP_DATA_DIR: dir,
@@ -88,9 +60,11 @@ async function run({ group, options, driver, keep, out: output, workingTree, not
       return execFileSync(file, args, {
         cwd: root,
         encoding: 'utf8',
-        env: { ...process.env, ...env },
+        env: { ...process.env, ...buildEnv, ...env },
         maxBuffer: 64 << 20,
-        timeout: 60 * 60_000,
+        // Do not kill only the supervising PowerShell process while a
+        // slow USB sweep still owns files and needs its directory pin.
+        timeout: options.physical ? 0 : 60 * 60_000,
         windowsHide: true,
         stdio: ['ignore', 'pipe', 'pipe'],
       });
@@ -106,6 +80,7 @@ async function run({ group, options, driver, keep, out: output, workingTree, not
   const c = {
     dir,
     out,
+    track,
     options: { ...options, sha },
     resources: report.resources,
     performance: report.performance,
@@ -130,12 +105,13 @@ async function run({ group, options, driver, keep, out: output, workingTree, not
         if (keep) throw error;
       }
     },
-    service: (name, filters, extra = {}) =>
-      c.test(name, () =>
-        rustResults(command(c.exe, ['--test-threads=1', ...filters], { ...isolation, ...extra }), filters),
-      ),
-    cargo: (name, args) =>
-      c.test(name, () => rustResults(command('cargo', ['test', '--locked', ...args], isolation))),
+    service: (name, filters, extra = {}, skip = []) =>
+      c.test(name, () => {
+        const args = ['--test-threads=1', ...filters, ...skip.flatMap(test => ['--skip', test])];
+        return rustResults(command(c.exe, args, { ...isolation, ...extra }), filters);
+      }),
+    cargo: (name, args, filters) =>
+      c.test(name, () => rustResults(command('cargo', ['test', '--locked', ...args], isolation), filters)),
   };
   function record(name, error) {
     console.error(error.message);
@@ -143,17 +119,18 @@ async function run({ group, options, driver, keep, out: output, workingTree, not
   }
   try {
     const has = id => options.modules.includes(id);
-    if (serviceModules.some(has) || has('crash') || has('network') || has('filesystem')) {
+    if (driverRoles(options).includes('service')) {
       c.exe = driver ? resolve(driver) : buildEngine();
-      assert(existsSync(c.exe), 'missing test binary');
+      track('service', c.exe, driver ? 'provided' : 'cargo');
     }
     if (has('benchmark')) {
       c.candidate = buildEngine(root, true);
+      track('candidate', c.candidate);
       if (has('performance-regression')) {
         const base = git('rev-parse', '--verify', '--end-of-options', options.baseline + '^{commit}');
         if (workingTree) {
           assert(git('status', '--porcelain'), 'no local changes to compare with HEAD');
-          report.workingTree = { base, binarySha256: createHash('sha256').update(readFileSync(c.candidate)).digest('hex') };
+          report.workingTree = { base, binarySha256: drivers.candidate.sha256 };
           report.sha = c.options.sha = sha + '+local.' + report.workingTree.binarySha256.slice(0, 16);
         } else {
           assert.notEqual(base, sha, 'baseline and candidate must be different commits');
@@ -168,6 +145,7 @@ async function run({ group, options, driver, keep, out: output, workingTree, not
         command('tar', ['-xf', archive, '-C', source]);
         c.baseline = buildEngine(source, true, join(dir, 'base-target'));
         assert.notEqual(c.baseline, c.candidate, 'use separate Cargo targets for the baseline');
+        track('baseline', c.baseline);
       }
     }
     for (const id of options.modules) {
@@ -194,6 +172,12 @@ async function run({ group, options, driver, keep, out: output, workingTree, not
       await c.client?.close();
     } catch (error) {
       record('driver exit', error);
+    }
+    try {
+      verify();
+      if (!failed(report)) assert(validDrivers(report), 'Unexpected or missing test drivers');
+    } catch (error) {
+      record('input verification', error);
     }
     if (keep && failed(report)) console.error('Retained generated fixture', dir);
     else

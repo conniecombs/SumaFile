@@ -14,6 +14,11 @@ SumaFile delegates Git status and the Git workbench, FTP/FTPS/SFTP sessions and 
 
 ## Setup upgrades
 
+Before staging a release, the publishing workflow checks the signed
+Setup with the same verification code the installed updater uses.
+The [manual build options](../.github/RELEASE.md#manual-release-build)
+apply only to unsigned test builds. They cannot disable these release checks.
+
 The release workflow checks an upgrade from the published Setup installer
 when one exists. Before the first publication, it builds the 0.8.0 baseline
 from source. If the original tag is absent, the pinned baseline commit

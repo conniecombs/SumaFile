@@ -1,0 +1,17 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net10.0-windows</TargetFramework>
+    <OutputType>Exe</OutputType>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+  </PropertyGroup>
+  <ItemGroup>
+    <AssemblyMetadata Include="SumaFile.PilotTrial.MoveTicket" Value="7" />
+    <AssemblyMetadata Include="SumaFile.PilotTrial.KeepBothTicket" Value="8" />
+    <AssemblyMetadata Include="SumaFile.PilotTrial.ReplaceTicket" Value="9" />
+    <AssemblyMetadata Include="SumaFile.PilotTrial.VerifiedMoveTicket" Value="10" />
+    <AssemblyMetadata Include="SumaFile.PilotTrial.FolderTicket" Value="11" />
+    <AssemblyMetadata Include="SumaFile.PilotTrial.ReviewLedger" Value="5-8" />
+  </ItemGroup>
+</Project>

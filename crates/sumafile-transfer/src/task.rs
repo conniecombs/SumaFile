@@ -12,7 +12,7 @@ use std::sync::{Arc, Condvar, Mutex, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
 
 mod timings;
-pub use timings::{IoPhase, IoSample, IoTimer};
+pub use timings::{IoPhase, IoSample, IoTimer, SLOW_CALL};
 
 /// Where a file that a Replace replaces goes instead of being deleted: the
 /// Recycle Bin, which the engine knows only through this.
@@ -358,6 +358,16 @@ impl Task {
             .unwrap_or_else(PoisonError::into_inner)
             .entry(root.to_path_buf())
             .or_insert(identity);
+    }
+
+    /// A removable drive must have identified itself when the pass began.
+    /// A serial learned later could belong to replacement media.
+    pub fn has_drive_identity(&self, root: &Path) -> bool {
+        self.drives
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(root)
+            .is_some_and(Option::is_some)
     }
 
     pub fn watch_removable(&self, roots: Vec<PathBuf>) {

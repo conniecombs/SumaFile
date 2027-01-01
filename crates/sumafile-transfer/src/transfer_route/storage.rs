@@ -399,6 +399,7 @@ fn ioctl<'a>(
         (null(), 0)
     };
     let mut returned = 0;
+    // crash-point: read-only storage property and geometry queries.
     // SAFETY: synchronous property query with live input and output buffers.
     // Decode individual bytes instead of assuming driver-sized structure layouts.
     let ok = unsafe {

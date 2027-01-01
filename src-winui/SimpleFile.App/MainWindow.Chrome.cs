@@ -34,7 +34,8 @@ public sealed partial class MainWindow
         ToolTipService.SetToolTip(link, $"{WithShortcutSuffix(command, "link-panes")}\n{action}");
         var label = dualPaneEnabled ? "Close right pane" : "Open second pane";
         AutomationProperties.SetName(DualPaneButton, label);
-        ToolTipService.SetToolTip(DualPaneButton, $"{label} (F6)");
+        ToolTipService.SetToolTip(DualPaneButton, WithShortcutSuffix(label, "dual-pane"));
+        DualPaneButton.Background = Brush(dualPaneEnabled ? "SfBgSelectedBrush" : "SfTransparentBrush");
     }
 
     private async Task TogglePaneLinkAsync()
@@ -43,164 +44,6 @@ public sealed partial class MainWindow
         if (!workspace.DualPaneEnabled) await workspace.ToggleDualPaneAsync();
         if (!workspace.SetPanesLinked(!workspace.PanesLinked))
             SetStatusText("Open two filesystem folders before linking panes.");
-    }
-
-    private sealed record BreadcrumbState(
-        double Width, IReadOnlyList<BreadcrumbSegment> Crumbs, double[] Sizes, int FirstTail);
-
-    private readonly TextBlock _crumbMeasure = new() { FontSize = 13 };
-
-    private double MeasureCrumb(string text, bool last)
-    {
-        _crumbMeasure.Text = text;
-        _crumbMeasure.FontWeight = last ? FontWeights.SemiBold : FontWeights.Normal;
-        _crumbMeasure.Measure(new Windows.Foundation.Size(double.PositiveInfinity, 30));
-        return Math.Ceiling(_crumbMeasure.DesiredSize.Width) + 14;
-    }
-
-    private void RebuildBreadcrumbs(StackPanel host, IReadOnlyList<BreadcrumbSegment> crumbs, PaneId pane)
-    {
-        var scroller = pane == PaneId.Primary ? PrimaryBreadcrumbScroller : SecondaryBreadcrumbScroller;
-        var width = Math.Floor(scroller.ActualWidth / 4) * 4;
-        var lastIndex = crumbs.Count - 1;
-        if (lastIndex < 0)
-        {
-            if (host.Children.Count > 0) host.Children.Clear();
-            host.Tag = null;
-            return;
-        }
-
-        var prior = host.Tag as BreadcrumbState;
-        var shared = 0;
-        if (prior is not null)
-        {
-            while (shared < Math.Min(prior.Crumbs.Count, crumbs.Count)
-                && crumbs[shared].Path == prior.Crumbs[shared].Path
-                && crumbs[shared].Label == prior.Crumbs[shared].Label) shared++;
-            if (prior.Width == width && shared == crumbs.Count && shared == prior.Crumbs.Count) return;
-        }
-
-        // Reuse the measured prefix and visible buttons across changes of
-        // depth too. A former leaf can now be a normal-weight parent.
-        var sizes = new double[crumbs.Count];
-        for (var index = 0; index <= lastIndex; index++)
-            sizes[index] = index < shared && (index == lastIndex) == (index == prior!.Crumbs.Count - 1)
-                ? prior.Sizes[index] : MeasureCrumb(crumbs[index].Label, index == lastIndex);
-        var subfolders = System.IO.Path.IsPathFullyQualified(crumbs[lastIndex].Path)
-            && !PathRules.IsRecycleBinPath(crumbs[lastIndex].Path);
-        var layout = BreadcrumbLayout.Fit(sizes, (width > 0 ? width : 480) - (subfolders ? BreadcrumbLayout.ArrowWidth : 0));
-        int slot = 0;
-        UIElement? Existing() => slot < host.Children.Count ? host.Children[slot] : null;
-        void Place(UIElement child)
-        {
-            if (!ReferenceEquals(child, Existing()))
-            {
-                if (Existing() is Button { Flyout: { IsOpen: true } old }) old.Hide();
-                if (slot < host.Children.Count) host.Children.RemoveAt(slot);
-                host.Children.Insert(slot, child);
-            }
-            slot++;
-        }
-        void Separator(int index)
-        {
-            if (!subfolders)
-            {
-                Place(Existing() as FontIcon ?? new FontIcon
-                {
-                    Glyph = "\uE76C", FontSize = 8, Width = BreadcrumbLayout.ArrowWidth,
-                    Foreground = Brush("SfTextMutedBrush"), VerticalAlignment = VerticalAlignment.Center,
-                });
-                return;
-            }
-            var folder = crumbs[index];
-            var next = index == lastIndex ? null : crumbs[index + 1].Label;
-            var address = new FolderBranch(pane, folder.Path, next);
-            if (Existing() is not Button { Tag: FolderBranch } arrow)
-            {
-                arrow = new Button
-                {
-                    Style = ChromeStyle("SfBreadcrumbButtonStyle"),
-                    Width = BreadcrumbLayout.ArrowWidth, MinWidth = 0, Padding = new Thickness(0),
-                    HorizontalContentAlignment = HorizontalAlignment.Center,
-                    Content = new FontIcon { Glyph = "\uE76C", FontSize = 9 },
-                };
-                arrow.Click += ShowFolderBranch;
-            }
-            if (!Equals(arrow.Tag, address))
-            {
-                arrow.Tag = address;
-                var tip = $"Show folders in {folder.Label}";
-                ToolTipService.SetToolTip(arrow, tip);
-                AutomationProperties.SetName(arrow, tip);
-            }
-            Place(arrow);
-        }
-
-        for (var index = 0; index <= lastIndex; index++)
-        {
-            if (index == 1 && layout.Collapsed)
-            {
-                if (prior?.FirstTail == layout.FirstTail && shared >= layout.FirstTail
-                    && Existing() is Button { Flyout: MenuFlyout } same)
-                    Place(same);
-                else
-                    Place(ParentMenu(crumbs, pane, layout.FirstTail));
-                Separator(layout.FirstTail - 1);
-                index = layout.FirstTail;
-            }
-
-            var segment = crumbs[index];
-            var isLast = index == lastIndex;
-            if (Existing() is not Button { Content: TextBlock caption, Tag: PanePath } button)
-            {
-                caption = new TextBlock { FontSize = 13, TextTrimming = TextTrimming.CharacterEllipsis };
-                button = new Button { Content = caption, Style = ChromeStyle("SfBreadcrumbButtonStyle") };
-                button.Click += OnBreadcrumbClick;
-                AttachPathDropTarget(button);
-            }
-            if (button.Tag is not PanePath address || address.Path != segment.Path || caption.Text != segment.Label)
-            {
-                caption.Text = segment.Label;
-                button.Tag = new PanePath(pane, segment.Path);
-                ToolTipService.SetToolTip(button, segment.Path);
-                AutomationProperties.SetName(button, $"Navigate to {segment.Label}");
-            }
-            caption.FontWeight = isLast ? FontWeights.SemiBold : FontWeights.Normal;
-            button.MaxWidth = Math.Max(1, index == 0 ? layout.RootWidth : isLast ? layout.LastWidth : sizes[index]);
-            button.Foreground = Brush(isLast ? "SfTextPrimaryBrush" : index == 0 ? "SfAccentBrush" : "SfTextMutedBrush");
-            Place(button);
-            if (!isLast || subfolders) Separator(index);
-        }
-        while (host.Children.Count > slot)
-        {
-            if (host.Children[^1] is Button { Flyout: { IsOpen: true } old }) old.Hide();
-            host.Children.RemoveAt(host.Children.Count - 1);
-        }
-        host.Tag = new BreadcrumbState(width, crumbs, sizes, layout.FirstTail);
-    }
-
-    private Button ParentMenu(IReadOnlyList<BreadcrumbSegment> crumbs, PaneId pane, int firstTail)
-    {
-        var flyout = new MenuFlyout();
-        foreach (var hidden in crumbs.Skip(1).Take(firstTail - 1))
-        {
-            var entry = new MenuFlyoutItem { Text = hidden.Label, Tag = new PanePath(pane, hidden.Path) };
-            ToolTipService.SetToolTip(entry, hidden.Path);
-            entry.Click += async (_, _) =>
-            {
-                if (_workspace is not null)
-                    await RunUiActionAsync("Breadcrumb", () => _workspace.NavigatePaneAsync(pane, hidden.Path));
-            };
-            flyout.Items.Add(entry);
-        }
-        var more = new Button
-        {
-            Style = ChromeStyle("SfBreadcrumbButtonStyle"), Content = "…", Width = BreadcrumbLayout.MoreWidth,
-            Flyout = flyout, HorizontalContentAlignment = HorizontalAlignment.Center,
-        };
-        AutomationProperties.SetName(more, $"Show {flyout.Items.Count} parent folders");
-        ToolTipService.SetToolTip(more, "Show parent folders");
-        return more;
     }
 
     private sealed record TabStripState(string Layout, List<TabCaption> Captions);
@@ -554,7 +397,7 @@ public sealed partial class MainWindow
 
     private void ApplySidebarLayout()
     {
-        if (_workspace is null)
+        if (_workspace is null || _engineRoute is not null)
         {
             return;
         }
@@ -720,7 +563,7 @@ public sealed partial class MainWindow
         _tagsCollapsed = _workspace.Settings.TagsCollapsed;
     }
 
-    private static T? ChromeResource<T>(string key) where T : class
+    internal static T? ChromeResource<T>(string key) where T : class
     {
         return Application.Current.Resources.TryGetValue(key, out var value) && value is T resource
             ? resource
@@ -765,8 +608,8 @@ public sealed partial class MainWindow
         PrimaryColumnHeader.Visibility = primaryView == "details" ? Visibility.Visible : Visibility.Collapsed;
         SecondaryColumnHeader.Visibility = secondaryView == "details" ? Visibility.Visible : Visibility.Collapsed;
 
-        ApplyFileListPresentation(PrimaryFileList, primaryView, primaryIconSize);
-        ApplyFileListPresentation(SecondaryFileList, secondaryView, secondaryIconSize);
+        _fileListPresentation.Apply(PrimaryFileList, primaryView, primaryIconSize);
+        _fileListPresentation.Apply(SecondaryFileList, secondaryView, secondaryIconSize);
         ApplyFileListSurfaceVisibility(PaneId.Primary, primaryView);
         ApplyFileListSurfaceVisibility(PaneId.Secondary, secondaryView);
     }
@@ -790,149 +633,6 @@ public sealed partial class MainWindow
         var list = pane == PaneId.Secondary ? SecondaryFileList : PrimaryFileList;
         detailsList.Visibility = details ? Visibility.Visible : Visibility.Collapsed;
         list.Visibility = details ? Visibility.Collapsed : Visibility.Visible;
-    }
-
-    private void ApplyFileListPresentation(ListView list, string view, int iconSize)
-    {
-        var usesTiles = view == "tiles";
-        var usesDetails = view == "details";
-        var itemStyleKey = usesTiles
-            ? "SfFileTileItemStyle"
-            : usesDetails
-                ? "SfFileDetailsItemStyle"
-                : "SfFileListItemStyle";
-        var itemsPanelKey = usesTiles ? "SfWrapItemsPanelTemplate" : "SfStackItemsPanelTemplate";
-
-        var style = usesTiles ? TileItemStyleFor(iconSize) : ChromeStyle(itemStyleKey);
-        if (style is not null && !ReferenceEquals(list.ItemContainerStyle, style))
-        {
-            list.ItemContainerStyle = style;
-        }
-
-        var itemsPanel = ChromeResource<ItemsPanelTemplate>(itemsPanelKey);
-        if (itemsPanel is not null && !ReferenceEquals(list.ItemsPanel, itemsPanel))
-        {
-            list.ItemsPanel = itemsPanel;
-        }
-
-        list.Loaded -= OnTileFileListLoaded;
-        if (usesTiles)
-        {
-            list.Loaded += OnTileFileListLoaded;
-            ApplyTileItemsPanelMetrics(list, iconSize);
-        }
-
-        list.Padding = usesTiles
-            ? new Thickness(6, 6, 2, 6)
-            : usesDetails
-                ? new Thickness(10, 4, 0, 6)
-                : new Thickness(2, 4, 2, 6);
-        ScrollViewer.SetHorizontalScrollBarVisibility(
-            list,
-            ScrollBarVisibility.Disabled);
-        ScrollViewer.SetHorizontalScrollMode(
-            list,
-            ScrollMode.Disabled);
-        ScrollViewer.SetVerticalScrollBarVisibility(list, ScrollBarVisibility.Auto);
-        list.Loaded -= OnFileListLoadedResetHiddenHorizontalScroll;
-        list.Loaded += OnFileListLoadedResetHiddenHorizontalScroll;
-        WindowLayoutController.ResetHiddenListHorizontalScroll(list);
-        list.ContainerContentChanging -= OnFileListContainerContentChanging;
-        if (usesDetails)
-        {
-            list.ContainerContentChanging += OnFileListContainerContentChanging;
-        }
-    }
-
-    private void OnFileListLoadedResetHiddenHorizontalScroll(object sender, RoutedEventArgs e)
-    {
-        if (sender is ListView list)
-        {
-            WindowLayoutController.ResetHiddenListHorizontalScroll(list);
-            if (FindDescendant<ScrollViewer>(list) is { } scroll)
-            {
-                scroll.ViewChanged -= OnThumbnailViewportChanged;
-                scroll.ViewChanged += OnThumbnailViewportChanged;
-            }
-        }
-    }
-
-    private Style? TileItemStyleFor(int iconSize)
-    {
-        var normalized = UiSettings.NormalizeIconSize(iconSize);
-        if (_tileItemStyles.TryGetValue(normalized, out var cached))
-        {
-            return cached;
-        }
-
-        var baseStyle = ChromeStyle("SfFileTileItemStyle");
-        if (baseStyle is null)
-        {
-            return null;
-        }
-
-        var style = new Style(typeof(ListViewItem))
-        {
-            BasedOn = baseStyle,
-        };
-        style.Setters.Add(new Setter(FrameworkElement.WidthProperty, FileTileLayoutMetrics.ContainerWidthFor(normalized)));
-        _tileItemStyles[normalized] = style;
-        return style;
-    }
-
-    private void OnTileFileListLoaded(object sender, RoutedEventArgs e)
-    {
-        if (sender is not ListView list || _workspace is null)
-        {
-            return;
-        }
-
-        var pane = ReferenceEquals(list, SecondaryFileList) ? PaneId.Secondary : PaneId.Primary;
-        if (_workspace.ViewFor(pane) == "tiles")
-        {
-            ApplyTileItemsPanelMetrics(list, _workspace.IconSizeFor(pane));
-        }
-    }
-
-    private void ApplyTileItemsPanelMetrics(ListView list, int iconSize, bool deferIfMissing = true)
-    {
-        if (FindDescendant<ItemsWrapGrid>(list) is { } panel)
-        {
-            ApplyTileItemsPanelMetrics(panel, iconSize);
-            return;
-        }
-
-        if (deferIfMissing)
-        {
-            _ = DispatcherQueue.TryEnqueue(() => ApplyTileItemsPanelMetrics(list, iconSize, deferIfMissing: false));
-        }
-    }
-
-    private static void ApplyTileItemsPanelMetrics(ItemsWrapGrid panel, int iconSize)
-    {
-        SetPanelDimension(panel.ItemWidth, FileTileLayoutMetrics.ContainerWidthFor(iconSize), value => panel.ItemWidth = value);
-        SetPanelDimension(panel.ItemHeight, FileTileLayoutMetrics.ContainerHeightFor(iconSize), value => panel.ItemHeight = value);
-    }
-
-    private static void SetPanelDimension(double current, double next, Action<double> assign)
-    {
-        if (double.IsNaN(current) || Math.Abs(current - next) > 0.1)
-        {
-            assign(next);
-        }
-    }
-
-    private void OnFileListContainerContentChanging(ListViewBase sender, ContainerContentChangingEventArgs args)
-    {
-        if (args.ItemContainer is ListViewItem item)
-        {
-            var pane = ReferenceEquals(sender, SecondaryFileList) ? PaneId.Secondary : PaneId.Primary;
-            var viewport = pane == PaneId.Secondary ? SecondaryFileViewport : PrimaryFileViewport;
-            var viewportWidth = Math.Max(1, viewport.ActualWidth > 0 ? viewport.ActualWidth : sender.ActualWidth);
-            item.Width = viewportWidth;
-            item.MinWidth = 0;
-            item.HorizontalAlignment = HorizontalAlignment.Left;
-        }
     }
 
     private void ApplyFileListThumbnailPolicy()

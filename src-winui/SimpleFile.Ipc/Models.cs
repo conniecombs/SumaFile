@@ -668,6 +668,169 @@ public sealed class RenameRequest
     public string? ReviewedRevision { get; set; }
 }
 
+/// <summary>One immutable attempt outcome in the isolated local copy pilot.</summary>
+public sealed record LocalCopyReceipt
+{
+    [JsonPropertyName("operationId")]
+    public required string OperationId { get; init; }
+    [JsonPropertyName("attemptId")]
+    public required string AttemptId { get; init; }
+    [JsonPropertyName("receiptId")]
+    public required string ReceiptId { get; init; }
+    [JsonPropertyName("intentDigest")]
+    public required string IntentDigest { get; init; }
+    [JsonPropertyName("sequence")]
+    public required long Sequence { get; init; }
+    [JsonPropertyName("status")]
+    public required string Status { get; init; }
+    [JsonPropertyName("reason")]
+    public required string Reason { get; init; }
+    [JsonPropertyName("source")]
+    public required string Source { get; init; }
+    [JsonPropertyName("sourceRevision")]
+    public required string SourceRevision { get; init; }
+    [JsonPropertyName("destination")]
+    public required string Destination { get; init; }
+    [JsonPropertyName("revision")]
+    public string? Revision { get; init; }
+    [JsonPropertyName("undoEligible")]
+    public required bool UndoEligible { get; init; }
+}
+
+/// <summary>Read-only view of one isolated queue ticket at a service epoch and high-water mark.</summary>
+public sealed record LocalCopySnapshot
+{
+    [JsonPropertyName("operationId")]
+    public required string OperationId { get; init; }
+    [JsonPropertyName("epoch")]
+    public required string Epoch { get; init; }
+    [JsonPropertyName("highWater")]
+    public required long HighWater { get; init; }
+    [JsonPropertyName("state")]
+    public required string State { get; init; }
+    [JsonPropertyName("receiptCount")]
+    public required int ReceiptCount { get; init; }
+    [JsonPropertyName("receipt")]
+    public required LocalCopyReceipt? Receipt { get; init; }
+    [JsonPropertyName("acknowledged")]
+    public required bool Acknowledged { get; init; }
+}
+
+/// <summary>One immutable change in profile order. Only terminal changes carry a receipt.</summary>
+public sealed record LocalCopyChange
+{
+    [JsonPropertyName("sequence")]
+    public required long Sequence { get; init; }
+    [JsonPropertyName("operationId")]
+    public required string OperationId { get; init; }
+    [JsonPropertyName("state")]
+    public required string State { get; init; }
+    [JsonPropertyName("receipt")]
+    public required LocalCopyReceipt? Receipt { get; init; }
+}
+
+/// <summary>A contiguous page of profile changes through a fixed high-water mark.</summary>
+public sealed record LocalCopyPage
+{
+    [JsonPropertyName("epoch")]
+    public required string Epoch { get; init; }
+    [JsonPropertyName("highWater")]
+    public required long HighWater { get; init; }
+    [JsonPropertyName("nextSequence")]
+    public required long NextSequence { get; init; }
+    [JsonPropertyName("hasMore")]
+    public required bool HasMore { get; init; }
+    [JsonPropertyName("entries")]
+    public required LocalCopyChange[] Entries { get; init; }
+    [JsonPropertyName("activeOperations")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string[]? ActiveOperations { get; init; }
+}
+
+/// <summary>Latest advisory sample for one copy. Read the durable receipt for its outcome.</summary>
+public sealed record LocalCopyProgress
+{
+    [JsonPropertyName("epoch")]
+    public required string Epoch { get; init; }
+    [JsonPropertyName("operationId")]
+    public required string OperationId { get; init; }
+    [JsonPropertyName("active")]
+    public required bool Active { get; init; }
+    [JsonPropertyName("sample")]
+    public required long Sample { get; init; }
+    [JsonPropertyName("bytesTransferred")]
+    public required long BytesTransferred { get; init; }
+    [JsonPropertyName("totalBytes")]
+    public required long TotalBytes { get; init; }
+}
+
+/// <summary>A requested pause becomes effective only once the worker reports Paused.</summary>
+public sealed record LocalCopyPause
+{
+    [JsonPropertyName("epoch")]
+    public required string Epoch { get; init; }
+    [JsonPropertyName("operationId")]
+    public required string OperationId { get; init; }
+    [JsonPropertyName("version")]
+    public required long Version { get; init; }
+    [JsonPropertyName("active")]
+    public required bool Active { get; init; }
+    [JsonPropertyName("requested")]
+    public required bool Requested { get; init; }
+    [JsonPropertyName("paused")]
+    public required bool Paused { get; init; }
+}
+
+/// <summary>Current Undo or Redo state, independent of the immutable copy receipt.</summary>
+public sealed record LocalCopyHistory
+{
+    [JsonPropertyName("epoch")]
+    public required string Epoch { get; init; }
+    [JsonPropertyName("operationId")]
+    public required string OperationId { get; init; }
+    [JsonPropertyName("version")]
+    public required long Version { get; init; }
+    [JsonPropertyName("state")]
+    public required string State { get; init; }
+    [JsonPropertyName("commandId")]
+    public required string? CommandId { get; init; }
+    [JsonPropertyName("revision")]
+    public required string? Revision { get; init; }
+}
+
+/// <summary>Exact source and destination revisions reviewed for a create-only copy.</summary>
+public sealed record LocalCopyConflict
+{
+    [JsonPropertyName("epoch")]
+    public required string Epoch { get; init; }
+    [JsonPropertyName("operationId")]
+    public required string OperationId { get; init; }
+    [JsonPropertyName("conflictId")]
+    public required string ConflictId { get; init; }
+    [JsonPropertyName("version")]
+    public required string Version { get; init; }
+    [JsonPropertyName("sourceRevision")]
+    public required string SourceRevision { get; init; }
+    [JsonPropertyName("destinationRevision")]
+    public required string DestinationRevision { get; init; }
+}
+
+/// <summary>Admission and drain state for the shared copy profile.</summary>
+public sealed record LocalCopyAdmission
+{
+    [JsonPropertyName("epoch")]
+    public required string Epoch { get; init; }
+    [JsonPropertyName("version")]
+    public required long Version { get; init; }
+    [JsonPropertyName("frozen")]
+    public required bool Frozen { get; init; }
+    [JsonPropertyName("drained")]
+    public required bool Drained { get; init; }
+    [JsonPropertyName("capacityBlock")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? CapacityBlock { get; init; }
+}
+
 public sealed class TransferResult
 {
     [JsonPropertyName("revision")]
@@ -1747,12 +1910,34 @@ public sealed class AppAboutInfo
     [JsonPropertyName("repository")] public string Repository { get; set; } = "";
 }
 
+public sealed record UpdateOffer(
+    [property: JsonPropertyName("version")] string Version,
+    [property: JsonPropertyName("channel")] string? Channel,
+    [property: JsonPropertyName("url")] string Url,
+    [property: JsonPropertyName("sha256")] string Sha256,
+    [property: JsonPropertyName("size")] long Size)
+{
+    // Bound by the service when it checked the running Setup copy.
+    [JsonPropertyName("installationSha256")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? InstallationSha256 { get; init; }
+
+    // Attached after the user accepts and the workspace is saved.
+    [JsonPropertyName("profileSha256")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? ProfileSha256 { get; init; }
+    [JsonPropertyName("transfersSha256")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? TransfersSha256 { get; init; }
+}
+
 public sealed class UpdateInfo
 {
     [JsonPropertyName("version")] public string Version { get; set; } = "";
     [JsonPropertyName("date")] public string? Date { get; set; }
     [JsonPropertyName("body")] public string? Body { get; set; }
     [JsonPropertyName("installable")] public bool Installable { get; set; }
+    [JsonPropertyName("installation_sha256")] public string? InstallationSha256 { get; set; }
     [JsonPropertyName("channel")] public string? Channel { get; set; }
     [JsonPropertyName("url")] public string? Url { get; set; }
     [JsonPropertyName("sha256")] public string? Sha256 { get; set; }

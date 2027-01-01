@@ -28,7 +28,7 @@ public class ContextMenuBuilderTests
     }
 
     [Fact]
-    public void ContextMenu_KeepsDisabledItemsGreyedAndKeepsWinUiIds()
+    public void ContextMenu_KeepsWinUiIdsAndSeparatesPermanentDeletion()
     {
         var empty = ContextMenuBuilder.Build(new ContextMenuRequest());
         Assert.Contains(empty, entry => entry.Id == "ctx-tools-menu");
@@ -57,16 +57,17 @@ public class ContextMenuBuilderTests
         Assert.Contains(selected, entry => entry.Id == "ctx-send-to-menu");
         Assert.Contains(selectedFlat, entry => entry.Id == "ctx-copy-to-pane");
         Assert.Contains(selectedFlat, entry => entry.Id == "ctx-copy-path" && entry.Shortcut == "Ctrl+Shift+C");
-        Assert.True(Assert.Single(selectedFlat, entry => entry.Id == "ctx-open-tab").Disabled);
-        Assert.True(Assert.Single(selectedFlat, entry => entry.Id == "ctx-open-other-pane").Disabled);
-        Assert.True(Assert.Single(selectedFlat, entry => entry.Id == "ctx-bookmark").Disabled);
+        Assert.DoesNotContain(selectedFlat, entry => entry.Id is "ctx-open-tab" or "ctx-open-other-pane" or "ctx-bookmark");
         Assert.DoesNotContain(selectedFlat, entry => entry.Id == "ctx-delete-menu");
         var recycleIndex = selected.ToList().FindIndex(entry => entry.Id == "ctx-delete-recycle");
         Assert.True(recycleIndex >= 0);
         var delete = selected[recycleIndex];
         Assert.Equal("Delete", delete.Label);
         Assert.Equal("Delete", delete.Shortcut);
-        var permanent = selected[recycleIndex + 1];
+        Assert.DoesNotContain(selected, entry => entry.Id == "ctx-delete-permanent");
+        var more = Assert.Single(selected, entry => entry.Id == "ctx-more-actions-menu");
+        Assert.Equal(ContextMenuKind.Divider, more.Children[^2].Kind);
+        var permanent = more.Children[^1];
         Assert.Equal("ctx-delete-permanent", permanent.Id);
         Assert.Equal("Delete permanently", permanent.Label);
         Assert.Equal("Shift+Delete", permanent.Shortcut);
@@ -80,18 +81,17 @@ public class ContextMenuBuilderTests
     public void ContextMenu_VisibleEntriesKeepDisabledAndSkipOnlyHidden()
     {
         var noClipboard = ContextMenuBuilder.Build(new ContextMenuRequest { SelectionCount = 1, AllSelectedAreFiles = true });
-        var paste = Assert.Single(noClipboard, entry => entry.Id == "ctx-paste");
-        Assert.True(paste.Disabled);
+        Assert.DoesNotContain(noClipboard, entry => entry.Id == "ctx-paste");
+        Assert.Contains(Flatten(noClipboard), entry => entry.Id == "ctx-paste-as-file" && !entry.Disabled);
 
         var multi = ContextMenuBuilder.Build(new ContextMenuRequest { SelectionCount = 3, AllSelectedAreFiles = true });
-        Assert.True(Assert.Single(multi, entry => entry.Id == "ctx-rename").Disabled);
-        Assert.True(Assert.Single(Flatten(multi), entry => entry.Id == "ctx-compare").Disabled);
-        Assert.False(Assert.Single(Flatten(multi), entry => entry.Id == "ctx-transfer-to").Disabled);
-        Assert.True(Assert.Single(Flatten(multi), entry => entry.Id == "ctx-copy-to-pane").Disabled);
+        Assert.DoesNotContain(Flatten(multi), entry => entry.Id is "ctx-rename" or "ctx-compare" or "ctx-copy-to-pane");
+        Assert.False(Assert.Single(multi, entry => entry.Id == "ctx-advanced-rename").Disabled);
+        Assert.False(Assert.Single(multi, entry => entry.Id == "ctx-transfer-to").Disabled);
 
         // A file among the selected items: there is nothing to unpack in a file.
         var mixed = ContextMenuBuilder.Build(new ContextMenuRequest { SelectionCount = 2, FolderSelectionCount = 1, HasFolderSelection = true });
-        Assert.True(Assert.Single(Flatten(mixed), entry => entry.Id == "ctx-unpack").Disabled);
+        Assert.DoesNotContain(Flatten(mixed), entry => entry.Id == "ctx-unpack");
 
         var visible = ContextMenuBuilder.VisibleEntries(
         [
@@ -117,7 +117,7 @@ public class ContextMenuBuilderTests
     }
 
     [Fact]
-    public void ContextMenu_CopyPathAndBookmarkSitAtTopLevelAndSendToOffersBothFolderAndPaneTargets()
+    public void ContextMenu_ClipboardOrganizeAndSendToGroupRelatedCommands()
     {
         var menu = ContextMenuBuilder.Build(new ContextMenuRequest
         {
@@ -126,12 +126,10 @@ public class ContextMenuBuilderTests
             DualPaneEnabled = true,
             OtherPaneHasPath = true,
         });
-        var ids = menu.Select(entry => entry.Id).ToList();
-        var shortcutIndex = ids.IndexOf("ctx-create-shortcut");
-        Assert.Equal("ctx-copy-path", ids[shortcutIndex + 1]);
-        Assert.Equal("ctx-bookmark", ids[shortcutIndex + 2]);
-        Assert.Equal("Copy path", menu[shortcutIndex + 1].Label);
-        Assert.Equal("Bookmark folder", menu[shortcutIndex + 2].Label);
+        var clipboard = Assert.Single(menu, entry => entry.Id == "ctx-clipboard-menu");
+        Assert.Equal(["Copy path", "Paste as file…"], clipboard.Children.Select(entry => entry.Label));
+        var organize = Assert.Single(menu, entry => entry.Id == "ctx-organize-menu");
+        Assert.Equal(["Bookmark folder", "Create shortcut"], organize.Children.Take(2).Select(entry => entry.Label));
 
         var sendTo = Assert.Single(menu, entry => entry.Id == "ctx-send-to-menu");
         Assert.Equal(
@@ -147,8 +145,9 @@ public class ContextMenuBuilderTests
         Assert.Contains(flat, entry => entry.Id == "ctx-view-archive");
         Assert.Contains(flat, entry => entry.Id == "ctx-extract-folder" && entry.Label == "Extract to folder");
         Assert.Contains(flat, entry => entry.Id == "ctx-color-label" && entry.Label == "Edit labels…");
-        Assert.Contains(flat, entry => entry.Id == "ctx-cleanup" && entry.Label == "Large files and duplicates here...");
-        Assert.Contains(flat, entry => entry.Id == "ctx-duplicates" && entry.Label == "Find duplicates here...");
+        var storage = Assert.Single(ContextMenuBuilder.Build(new()), entry => entry.Id == "ctx-storage-menu");
+        Assert.Contains(storage.Children, entry => entry.Id == "ctx-cleanup" && entry.Label == "Large files and duplicates here...");
+        Assert.Contains(storage.Children, entry => entry.Id == "ctx-duplicates" && entry.Label == "Find duplicates here...");
         Assert.Contains(flat, entry => entry.Id == "ctx-compress" && entry.Label == "Create archive...");
     }
 
@@ -233,11 +232,14 @@ public class ContextMenuBuilderTests
         Assert.Contains(secondarySendTo.Children, entry => entry.Id == "ctx-move-to-pane" && entry.Label == @"Move to left pane: R:\Inbox");
         Assert.Contains(secondarySendTo.Children, entry => entry.Id == "ctx-compare-to-pane" && entry.Label == @"Compare with left pane: R:\Inbox…");
 
-        // With one pane, or nothing selected, it is there and cannot be chosen, like the other two.
+        // With just one destination, the transfer dialog is one click away.
         var single = ContextMenuBuilder.Build(new ContextMenuRequest { SelectionCount = 1 });
-        var alone = Assert.Single(Assert.Single(single, entry => entry.Id == "ctx-send-to-menu").Children, entry => entry.Id == "ctx-compare-to-pane");
-        Assert.Equal("Compare with other pane…", alone.Label);
-        Assert.True(alone.Disabled);
+        Assert.DoesNotContain(single, entry => entry.Id == "ctx-send-to-menu");
+        Assert.Equal("Ctrl+Alt+D", Assert.Single(single, entry => entry.Id == "ctx-transfer-to").Shortcut);
+        var connected = ContextMenuBuilder.Build(new ContextMenuRequest { SelectionCount = 1, ConnectionName = "Backup" });
+        var send = Assert.Single(connected, entry => entry.Id == "ctx-send-to-menu");
+        Assert.Equal(["Copy or move to…", "Upload to Backup…"], send.Children.Select(item => item.Label));
+        Assert.All(send.Children, item => Assert.False(item.Disabled));
     }
 
     [Fact]
@@ -258,17 +260,18 @@ public class ContextMenuBuilderTests
         Assert.Equal(ContextMenuIconCatalog.OpenWith, Assert.Single(selected, entry => entry.Id == "ctx-open-with").IconGlyph);
         Assert.Equal(ContextMenuIconCatalog.Preview, Assert.Single(selected, entry => entry.Id == "ctx-preview").IconGlyph);
         var sendTo = Assert.Single(selected, entry => entry.Id == "ctx-send-to-menu");
-        var tools = Assert.Single(selected, entry => entry.Id == "ctx-tools-menu");
+        var tools = Assert.Single(selected, entry => entry.Id == "ctx-more-actions-menu");
         Assert.Equal(ContextMenuIconCatalog.MoveToFolder, sendTo.IconGlyph);
-        Assert.Equal(ContextMenuIconCatalog.AreaChart, tools.IconGlyph);
+        Assert.Equal(ContextMenuIconCatalog.GlyphFor("ctx-more-actions-menu"), tools.IconGlyph);
         Assert.Equal(ContextMenuIconCatalog.Package, Assert.Single(selected, entry => entry.Id == "ctx-archive-menu").IconGlyph);
         Assert.All(sendTo.Children, entry => Assert.True(string.IsNullOrWhiteSpace(entry.IconGlyph)));
-        Assert.All(tools.Children, entry => Assert.True(string.IsNullOrWhiteSpace(entry.IconGlyph)));
+        Assert.All(tools.Children.Where(entry => entry.Id != "ctx-delete-permanent"),
+            entry => Assert.True(string.IsNullOrWhiteSpace(entry.IconGlyph)));
 
         var rename = Assert.Single(selected, entry => entry.Id == "ctx-rename");
         var advancedRename = Assert.Single(selectedFlat, entry => entry.Id == "ctx-advanced-rename");
         var copy = Assert.Single(selected, entry => entry.Id == "ctx-copy");
-        var duplicates = Assert.Single(selectedFlat, entry => entry.Id == "ctx-duplicates");
+        var duplicates = Assert.Single(Flatten(ContextMenuBuilder.Build(new())), entry => entry.Id == "ctx-duplicates");
         Assert.NotEqual(rename.IconGlyph, advancedRename.IconGlyph);
         Assert.NotEqual(copy.IconGlyph, duplicates.IconGlyph);
 
@@ -317,7 +320,7 @@ public class ContextMenuBuilderTests
             SelectionCount = 1,
             AllSelectedAreFiles = true,
         });
-        Assert.True(Assert.Single(Flatten(oneFile), entry => entry.Id == "ctx-compare").Disabled);
+        Assert.DoesNotContain(Flatten(oneFile), entry => entry.Id == "ctx-compare");
 
         var twoFiles = ContextMenuBuilder.Build(new ContextMenuRequest
         {
@@ -344,16 +347,16 @@ public class ContextMenuBuilderTests
         Assert.Equal("Ctrl+Enter", openTab.Shortcut);
         Assert.Equal(ContextMenuIconCatalog.NewTab, openTab.IconGlyph);
         Assert.Contains(folder, entry => entry.Id == "ctx-open-other-pane");
-        Assert.Contains(folder, entry => entry.Id == "ctx-send-to-menu");
-        Assert.Contains(folder, entry => entry.Id == "ctx-bookmark" && entry.Shortcut == "Ctrl+B" && !entry.Disabled);
+        Assert.Contains(folder, entry => entry.Id == "ctx-transfer-to");
+        Assert.Contains(folderFlat, entry => entry.Id == "ctx-bookmark" && entry.Shortcut == "Ctrl+B" && !entry.Disabled);
         Assert.Contains(folderFlat, entry => entry.Id == "ctx-copy-path");
         var paste = Assert.Single(folder, entry => entry.Id == "ctx-paste");
         Assert.Equal("Paste into folder", paste.Label);
-        var document = Assert.Single(folder, entry => entry.Id == "ctx-paste-as-file");
+        var document = Assert.Single(folderFlat, entry => entry.Id == "ctx-paste-as-file");
         Assert.Equal(paste.CommandParameter, document.CommandParameter);
         Assert.Equal("Ctrl+Alt+V", document.Shortcut);
         Assert.Equal(@"C:\Users\test\Desktop", paste.CommandParameter);
-        Assert.True(Assert.Single(folderFlat, entry => entry.Id == "ctx-folder-metrics").Disabled);
+        Assert.DoesNotContain(folderFlat, entry => entry.Id == "ctx-folder-metrics");
     }
 
     [Fact]
@@ -366,7 +369,7 @@ public class ContextMenuBuilderTests
             HasFolderSelection = true,
             FolderSelectionCount = 1,
         });
-        Assert.True(Assert.Single(Flatten(oneFolder), entry => entry.Id == "ctx-folder-metrics").Disabled);
+        Assert.DoesNotContain(Flatten(oneFolder), entry => entry.Id == "ctx-folder-metrics");
 
         var twoFolders = ContextMenuBuilder.Build(new ContextMenuRequest
         {
@@ -434,17 +437,17 @@ public class ContextMenuBuilderTests
     public void ContextMenu_SingleSelectionOffersCreateShortcut()
     {
         var single = ContextMenuBuilder.Build(new ContextMenuRequest { SelectionCount = 1, AllSelectedAreFiles = true });
-        var createShortcut = Assert.Single(single, entry => entry.Id == "ctx-create-shortcut");
+        var organize = Assert.Single(single, entry => entry.Id == "ctx-organize-menu");
+        var createShortcut = Assert.Single(organize.Children, entry => entry.Id == "ctx-create-shortcut");
         Assert.Equal("Create shortcut", createShortcut.Label);
         Assert.Equal(ContextMenuIconCatalog.Link, createShortcut.IconGlyph);
-        var renameIndex = single.ToList().FindIndex(entry => entry.Id == "ctx-rename");
-        Assert.Equal(renameIndex + 1, single.ToList().IndexOf(createShortcut));
+        Assert.Same(createShortcut, organize.Children[0]);
 
         var two = ContextMenuBuilder.Build(new ContextMenuRequest { SelectionCount = 2, AllSelectedAreFiles = true });
-        Assert.True(Assert.Single(two, entry => entry.Id == "ctx-create-shortcut").Disabled);
+        Assert.DoesNotContain(Flatten(two), entry => entry.Id == "ctx-create-shortcut");
 
         var folder = ContextMenuBuilder.Build(new ContextMenuRequest { SelectionCount = 1, SelectedIsDirectory = true });
-        Assert.Contains(folder, entry => entry.Id == "ctx-create-shortcut");
+        Assert.Contains(Flatten(folder), entry => entry.Id == "ctx-create-shortcut");
 
         var recycleBin = ContextMenuBuilder.Build(new ContextMenuRequest { SelectionCount = 1, InRecycleBin = true });
         Assert.DoesNotContain(Flatten(recycleBin), entry => entry.Id == "ctx-create-shortcut");
@@ -478,11 +481,11 @@ public class ContextMenuBuilderTests
     }
 
     [Fact]
-    public void ContextMenu_EmptySelectionGreysPasteWithoutClipboard()
+    public void ContextMenu_EmptySelectionKeepsPasteAsFileWithoutAFileClipboard()
     {
         var background = ContextMenuBuilder.Build(new ContextMenuRequest());
 
-        Assert.True(Assert.Single(background, entry => entry.Id == "ctx-paste").Disabled);
+        Assert.DoesNotContain(background, entry => entry.Id is "ctx-paste" or "ctx-paste-options-menu");
         Assert.False(Assert.Single(background, entry => entry.Id == "ctx-paste-as-file").Disabled);
         Assert.Contains(background, entry => entry.Id == "overflow-new");
         Assert.Contains(background, entry => entry.Id == "ctx-refresh");
@@ -661,18 +664,18 @@ public class ContextMenuBuilderTests
     [InlineData(2, true, true, "Unpack 2 folders here")]
     public void Unpack_IsOfferedForAnyNumberOfFolders(int folders, bool insideArchive, bool disabled, string label)
     {
-        var menu = ContextMenuBuilder.Build(new ContextMenuRequest
+        var request = new ContextMenuRequest
         {
             SelectionCount = folders,
             FolderSelectionCount = folders,
             HasFolderSelection = true,
             SelectedIsDirectory = folders == 1,
             SelectionInsideArchive = insideArchive,
-        });
-
-        var unpack = Assert.Single(Flatten(menu), entry => entry.Id == "ctx-unpack");
+        };
+        var unpack = Assert.Single(Flatten(ContextMenuBuilder.BuildAll(request)), entry => entry.Id == "ctx-unpack");
         Assert.Equal(disabled, unpack.Disabled);
         Assert.Equal(label, unpack.Label);
+        Assert.Equal(!disabled, Flatten(ContextMenuBuilder.Build(request)).Any(entry => entry.Id == "ctx-unpack"));
     }
 
     /// <summary>Folders from a search can lie in different places; they are unpacked only from one place.</summary>
@@ -687,7 +690,7 @@ public class ContextMenuBuilderTests
             SelectionInSeveralFolders = true,
         });
 
-        Assert.True(Assert.Single(Flatten(menu), entry => entry.Id == "ctx-unpack").Disabled);
+        Assert.DoesNotContain(Flatten(menu), entry => entry.Id == "ctx-unpack");
     }
 
     /// <summary>With nothing selected the menu is the one of the empty part of a pane, which has no such entry.</summary>
@@ -728,19 +731,27 @@ public class ContextMenuBuilderTests
         {
             var entries = ContextMenuBuilder.Build(request);
             var ids = entries.Select(entry => entry.Id).ToList();
-            Assert.Equal(ids.IndexOf("ctx-paste") + 1, ids.IndexOf("ctx-paste-as"));
-            var pasteAs = entries.Single(entry => entry.Id == "ctx-paste-as");
-            Assert.Equal("Paste as", pasteAs.Label);
+            var selection = request.SelectionCount > 0;
+            var pasteAs = entries[ids.IndexOf("ctx-paste") + 1];
+            Assert.Equal(selection ? "Clipboard" : "Paste as", pasteAs.Label);
+            Assert.Contains(pasteAs.Children, child => child.Id == "ctx-paste-as-file");
+            var links = pasteAs.Children.TakeLast(3);
             Assert.Equal(
-                [("ctx-paste-as-hard-link", "Hard link"), ("ctx-paste-as-symbolic-link", "Symbolic link"), ("ctx-paste-as-junction", "Junction")],
-                pasteAs.Children.Select(child => (child.Id, child.Label)));
+                ["ctx-paste-as-hard-link", "ctx-paste-as-symbolic-link", "ctx-paste-as-junction"],
+                links.Select(child => child.Id));
+            Assert.Equal(selection
+                ? new[] { "Paste as hard link", "Paste as symbolic link", "Paste as junction" }
+                : ["Hard link", "Symbolic link", "Junction"], links.Select(child => child.Label));
         }
 
         Assert.DoesNotContain(ContextMenuBuilder.Build(new ContextMenuRequest { SelectionCount = 0 }), entry => entry.Id == "ctx-paste-as");
 
         // Into the one folder selected, as Paste into folder does.
         var intoFolder = ContextMenuBuilder.Build(new ContextMenuRequest { SelectionCount = 1, SelectedIsDirectory = true, SelectedDirectoryPath = @"C:\Work\Sub", HasClipboard = true, ClipboardIsCopy = true });
-        Assert.All(intoFolder.Single(entry => entry.Id == "ctx-paste-as").Children, child => Assert.Equal(@"C:\Work\Sub", child.CommandParameter));
+        var pastes = intoFolder.Single(entry => entry.Id == "ctx-clipboard-menu").Children
+            .Where(entry => entry.Id.StartsWith("ctx-paste-as-", StringComparison.Ordinal)).ToList();
+        Assert.Equal(4, pastes.Count);
+        Assert.All(pastes, child => Assert.Equal(@"C:\Work\Sub", child.CommandParameter));
     }
 
     [Fact]
@@ -755,7 +766,7 @@ public class ContextMenuBuilderTests
             PasteAsJunctionReason = null,
         });
 
-        var children = entries.Single(entry => entry.Id == "ctx-paste-as").Children;
+        var children = entries.Single(entry => entry.Id == "ctx-paste-options-menu").Children;
         Assert.Equal("Hard links are for files", children.Single(child => child.Id == "ctx-paste-as-hard-link").UnavailableReason);
         Assert.Null(children.Single(child => child.Id == "ctx-paste-as-junction").UnavailableReason);
         Assert.All(children, child => Assert.False(child.Disabled, "dimmed with a reason, not greyed out, so the reason can show"));
@@ -791,7 +802,7 @@ public class ContextMenuBuilderTests
             var menu = ContextMenuBuilder.Build(PluginRequest("", count)).ToList();
             Assert.DoesNotContain(Flatten(menu), entry => entry.Id.StartsWith("ctx-git-", StringComparison.Ordinal));
             var plugin = menu.FindIndex(entry => entry.Id == "ctx-plugin-menu:com.a");
-            var tools = menu.FindIndex(entry => entry.Id == "ctx-tools-menu");
+            var tools = menu.FindIndex(entry => entry.Id == (count == 1 ? "ctx-more-actions-menu" : "ctx-tools-menu"));
             Assert.True(tools >= 0 && plugin > tools);
             Assert.Equal(ContextMenuKind.Divider, menu[plugin + 1].Kind);
             Assert.Equal(count == 1 ? "ctx-info" : "ctx-folder-info", menu[plugin + 2].Id);

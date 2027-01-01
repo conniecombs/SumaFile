@@ -37,6 +37,8 @@ function requiredFor(expression, event) {
     'github.ref_name': event.ref,
     'github.event.pull_request.user.login': event.author,
     'github.head_ref': event.head ?? '',
+    'github.event.pull_request.head.repo.full_name': event.source ?? 'example/SumaFile',
+    'github.repository': 'example/SumaFile',
   };
   const terms = expression.trim().replace(/^\$\{\{\s*|\s*\}\}$/gu, '').split(/\s+\|\|\s+/u);
   return terms.map(term => {
@@ -44,16 +46,18 @@ function requiredFor(expression, event) {
     if (prefix) return fields['github.head_ref'].startsWith(prefix[1]);
     const checks = term.replace(/^\((.*)\)$/u, '$1').split(/\s+&&\s+/u);
     return checks.map(check => {
-      const match = /^(github\.[a-z_.]+) == '([^']+)'$/u.exec(check);
+      const match = /^(github\.[a-z_.]+) == (?:'([^']+)'|(github\.repository))$/u.exec(check);
       assert.ok(match && Object.hasOwn(fields, match[1]), check);
-      return fields[match[1]] === match[2];
+      return fields[match[1]] === (match[2] ?? fields[match[3]]);
     }).every(Boolean);
   }).some(Boolean);
 }
 
 test('actual installer eligibility and aggregate policy agree for each event', () => {
   for (const [event, required] of [
-    [{ name: 'push', ref: 'WorkingBranch' }, true],
+    [{ name: 'workflow_dispatch', ref: 'WorkingBranch' }, true],
+    [{ name: 'pull_request', head: 'WorkingBranch' }, true],
+    [{ name: 'pull_request', head: 'WorkingBranch', source: 'someone/fork' }, false],
     [{ name: 'push', ref: 'main' }, false],
     [{ name: 'workflow_dispatch', ref: 'main' }, true],
     [{ name: 'pull_request', head: 'feature', author: 'developer' }, false],

@@ -11,8 +11,9 @@ Participation is covered by the [code of conduct](CODE_OF_CONDUCT.md).
 
 ## Setup
 
-Work on Windows 10 version 2004 or later, or Windows 11, x64. The tool versions
-are pinned exactly, and CI uses the same ones.
+Work on Windows 10 version 2004 or later, or Windows 11, x64. Install
+PowerShell 7 and put `pwsh.exe` on `PATH`. Use 7.6 or later to run every test.
+CI uses the same version pins for the following tools.
 
 | Tool | Install the version specified by |
 | --- | --- |
@@ -43,10 +44,17 @@ and starts the app.
 | `crates/simplefile-ipc` | Framing and generated protocol names |
 | `crates/sumafile-transfer` | Transfer policy, staging, ownership records, retry and tuning |
 | `crates/sumafile-plugin` | The helper crate for plugin backends |
-| `plugins/` | The bundled Git, FTP/SFTP and 7-Zip plugins |
-| `templates/sumafile-plugin` | A starting point for a third-party plugin |
+| [plugins.lock.json](../plugins.lock.json) | Plugin and SDK commits, six plugin versions, Debug and Release URLs and hashes |
+| [sumafile-plugins](https://github.com/conniecombs/sumafile-plugins) | Git, Remote, 7-Zip, Text Inspector, File Mix, Intelligent Auto-Tagger and the [starter template](https://github.com/conniecombs/sumafile-plugins/tree/main/templates/sumafile-plugin) |
 | `ipc/schema/` | The IPC contract both sides are generated from and checked against |
 | `scripts/`, `.github/workflows/` | Checks, build, smoke and release tooling |
+
+To change a plugin, work in a clone of `sumafile-plugins` and run
+`node scripts/build.mjs --check-only` there. Follow the
+[plugin set review](development/PLUGIN_REPOSITORY_PLAN.md#review-a-plugin-set)
+before and after publication. Update the host lockfile with the reviewed pins,
+then run `npm run build:plugins -- -Test`. See [building plugins](development/README.md#build-the-plugins)
+for local Debug development.
 
 ## Rules that keep the two sides in step
 
@@ -86,14 +94,58 @@ tests, including the ones that read the documentation. `npm run check:rust`
 runs rustfmt, clippy with warnings denied, and the Rust tests.
 `npm run check:security` runs the dependency audit and needs `cargo-audit`.
 
+The Rust check gives Cargo a disposable profile so the active user's
+thumbnail limits and video settings cannot affect the media tests. If
+you invoke `cargo test` directly and need the same isolation,
+set `SIMPLEFILE_APP_DATA_DIR`, `LOCALAPPDATA` and `APPDATA` to fresh test
+directories and `SIMPLEFILE_METADATA_DB` to a new database path in that
+profile. Scope those overrides to the test process.
+
 The C# tests start the real service and the plugins, so build those first:
 
 ```powershell
-cargo build -p simplefile-service
-powershell -NoProfile -ExecutionPolicy Bypass -File scripts/build-fixture-plugin.ps1
-powershell -NoProfile -ExecutionPolicy Bypass -File scripts/build-plugins.ps1
+cargo build --locked -p simplefile-service
+pwsh -NoProfile -ExecutionPolicy Bypass -File scripts/build-fixture-plugin.ps1
+npm run build:plugins
 npm run check:winui
 ```
+
+The five .NET checks that read the pinned plugin checkout carry the
+`Category=PluginSource` trait. The host checks for Git UI isolation and
+template consent run independently against the host and staged fixtures.
+The normal WinUI check runs both groups.
+
+A full drive refresh can contact mapped shares. To run the service checks
+without that probe, add `--filter "Category!=FullDriveProbe"` to the
+`dotnet test` command. The remaining session tests exercise the lightweight
+drive list, directory streaming and host-owned commands. Include the full
+drive refresh when qualifying mapped drives.
+
+### Live Windows Search
+
+The [four integration tests](../src-winui/SimpleFile.Tests/LiveWindowsSearchTests.cs)
+use the temporary directory by default. The ordinary test suite reports skips
+if Windows Search is unavailable or the folder is outside the index. For
+release evidence, run the following after the build above. Point the variable
+at an existing, writable local test folder already indexed by Windows.
+
+```powershell
+$env:SUMAFILE_TEST_INDEXED_ROOT = 'C:\Path\To\IndexedTestFolder'
+npm run check:windows-search
+```
+
+The PowerShell 7 command saves a fresh `test-results/windows-search/<run>/search.trx`
+and requires one pass each for scoped results, streamed batches, extension
+filtering and literal filenames. Skips, duplicate results and incomplete
+reports fail the check.
+
+The tests reject network drives and redirected folders. They create two
+files in a selected subfolder and a third text file outside that subfolder
+but inside the temporary fixture. They wait up to 60 seconds for the catalog
+to find all three before checking that the scoped queries exclude the third
+file. The fixture removes its own files and leaves indexing settings unchanged.
+
+### UI smoke
 
 For a change to what the window shows or how it performs, also run the UI
 smoke, described in [runtime verification](development/WINUI_RUNTIME_VERIFICATION.md):

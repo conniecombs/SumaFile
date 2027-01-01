@@ -97,7 +97,10 @@ public static class ContextMenuLayout
     public static IReadOnlyList<string> Menus { get; } = [File, Folder, Several, Background, RecycleBin];
 
     /// <summary>Built-in items whose children are found when the menu opens: each stays one item.</summary>
-    private static readonly HashSet<string> WholeItems = new(StringComparer.Ordinal) { "ctx-open-with", "ctx-paste-as" };
+    private static readonly HashSet<string> WholeItems = new(StringComparer.Ordinal)
+    {
+        "ctx-open-with", "ctx-paste-as", "ctx-workflows-menu",
+    };
 
     /// <summary>Built-in items the builder never shows in a menu that otherwise holds them.</summary>
     private static readonly Dictionary<string, string[]> NeverShown = new(StringComparer.Ordinal)
@@ -106,8 +109,12 @@ public static class ContextMenuLayout
         [Several] = ["ctx-go-to-target"],
     };
 
-    private static readonly Lazy<Dictionary<string, List<ContextMenuLayoutEntry>>> Defaults = new(() =>
+    // The command catalog also covers older custom layouts and items no longer on the default menu.
+    private static readonly Lazy<Dictionary<string, List<ContextMenuLayoutEntry>>> Catalog = new(() =>
         Menus.ToDictionary(menu => menu, menu => FromBuilt(ContextMenuBuilder.BuildAll(Sample(menu))), StringComparer.Ordinal));
+
+    private static readonly Lazy<Dictionary<string, List<ContextMenuLayoutEntry>>> Defaults = new(() =>
+        Menus.ToDictionary(menu => menu, menu => ContextMenuTasks.Default(menu, Catalog.Value[menu]), StringComparer.Ordinal));
 
     public static bool IsMenu(string? menu) => menu is not null && Menus.Contains(menu, StringComparer.Ordinal);
 
@@ -162,25 +169,28 @@ public static class ContextMenuLayout
 
     /// <summary>Whether a built-in item (or built-in submenu) may be put in the menu: the builder shows it there.</summary>
     public static bool CanAppear(string menu, string id) =>
-        DefaultIds(menu).Contains(id)
+        BuiltInIds(menu).Contains(id)
         && !(NeverShown.TryGetValue(menu, out var never) && never.Contains(id, StringComparer.Ordinal));
 
     /// <summary>Whether the id is a built-in menu item or submenu of any menu.</summary>
-    public static bool IsBuiltInItem(string id) => Menus.Any(menu => DefaultIds(menu).Contains(id));
+    public static bool IsBuiltInItem(string id) => Menus.Any(menu => BuiltInIds(menu).Contains(id));
 
     /// <summary>Whether an app command may be added to a menu: a known command that does not act on the selection.
     /// One that does is offered only through its built-in item, which carries the rules of when it can run.</summary>
     public static bool IsMenuAppCommand(string id) =>
         AppCommandCatalog.Find(id) is not null && !AppCommandCatalog.ActsOnSelection(id);
 
-    private static readonly Lazy<Dictionary<string, HashSet<string>>> DefaultIdSets = new(() =>
+    internal static IEnumerable<ContextMenuLayoutEntry> BuiltIns(string menu) =>
+        Flatten(Catalog.Value[menu]).Concat(Flatten(Defaults.Value[menu])).DistinctBy(entry => entry.Key);
+
+    private static readonly Lazy<Dictionary<string, HashSet<string>>> BuiltInIdSets = new(() =>
         Menus.ToDictionary(
             menu => menu,
-            menu => Flatten(Defaults.Value[menu]).Select(entry => entry.Key).OfType<string>().ToHashSet(StringComparer.Ordinal),
+            menu => BuiltIns(menu).Select(entry => entry.Key).OfType<string>().ToHashSet(StringComparer.Ordinal),
             StringComparer.Ordinal));
 
-    private static HashSet<string> DefaultIds(string menu) =>
-        DefaultIdSets.Value.TryGetValue(menu, out var ids) ? ids : [];
+    private static HashSet<string> BuiltInIds(string menu) =>
+        BuiltInIdSets.Value.TryGetValue(menu, out var ids) ? ids : [];
 
     public static IEnumerable<ContextMenuLayoutEntry> Flatten(IEnumerable<ContextMenuLayoutEntry> entries)
     {
@@ -341,6 +351,18 @@ public static class ContextMenuLayout
     /// an item: the item is not put into that menu's saved layout again.</summary>
     public static string OfferKey(string menu, string itemKey) => menu + "|" + itemKey;
 
+    // Older custom menus must keep their Tools placement and their removed commands. Use the existing
+    // offer history to recognize a task layout even after its groups have been removed in the editor.
+    internal static List<ContextMenuLayoutEntry> DefaultsForSavedMenu(
+        string menu, IEnumerable<ContextMenuLayoutEntry> saved, IReadOnlyCollection<string> offered)
+    {
+        var grouped = Defaults.Value[menu];
+        return grouped.Any(item => item.Id is { } id && ContextMenuTasks.Label(id) != null &&
+                    offered.Contains(OfferKey(menu, id))) ||
+            Flatten(saved).Any(item => item.Id is { } id && ContextMenuTasks.Label(id) != null)
+            ? grouped : Catalog.Value[menu];
+    }
+
     /// <summary>
     /// The saved menu with the items it has never been offered put at their default places: a built-in item a newer
     /// version added, and a plugin's group among <paramref name="pluginGroups"/> (plugin ids, in the builder's order).
@@ -356,12 +378,11 @@ public static class ContextMenuLayout
         var present = Flatten(layout).Select(entry => entry.Key).OfType<string>().ToHashSet(StringComparer.Ordinal);
         bool IsNew(string key) => !present.Contains(key) && !offered.Contains(OfferKey(menu, key));
 
-        AddNewBuiltIns(layout, DefaultMenu(menu), parent: null);
+        AddNewBuiltIns(layout, DefaultsForSavedMenu(menu, layout, offered), parent: null);
 
-        // Plugin groups follow Archive, or Tools where there is no Archive, as the builder puts them.
-        string? after = present.Contains("ctx-archive-menu") ? "ctx-archive-menu"
-            : present.Contains("ctx-tools-menu") ? "ctx-tools-menu"
-            : null;
+        // Use the last task group that remains in this layout, including older layouts with just Archive or Tools.
+        string? after = new[] { "ctx-workflows-menu", "ctx-more-actions-menu", "ctx-archive-menu", "ctx-tools-menu" }
+            .FirstOrDefault(present.Contains);
         foreach (var pluginId in pluginGroups)
         {
             var key = PluginGroupPrefix + pluginId;
@@ -394,6 +415,8 @@ public static class ContextMenuLayout
                     // With its whole default content when it is a submenu.
                     var added = entry.Clone();
                     added.Children = added.Children?.Where(child => child.Key is not { } childKey || IsNew(childKey)).ToList();
+                    // Regrouping existing commands must not add empty headings to a saved layout.
+                    if (added.Children is { } remaining && remaining.All(child => child.IsSeparator)) continue;
                     InsertAfter(into, added, previous, parent);
                     foreach (var inside in Flatten([added]))
                     {
@@ -460,13 +483,15 @@ public static class ContextMenuLayout
     public static List<ContextMenuEntry> Arrange(
         IReadOnlyList<ContextMenuEntry> built,
         string menu,
-        IEnumerable<ContextMenuLayoutEntry> saved,
+        IEnumerable<ContextMenuLayoutEntry>? saved,
         IReadOnlyCollection<string> offered)
     {
         var byId = new Dictionary<string, ContextMenuEntry>(StringComparer.Ordinal);
         var pluginGroups = new List<string>();
         Index(built);
-        var layout = WithNewItems(menu, saved, offered, pluginGroups);
+        var layout = saved is null && pluginGroups.Count == 0
+            ? Defaults.Value[menu]
+            : WithNewItems(menu, saved ?? Defaults.Value[menu], offered, pluginGroups);
         return Lay(layout);
 
         void Index(IEnumerable<ContextMenuEntry> entries)
@@ -504,12 +529,15 @@ public static class ContextMenuLayout
                 else if (entry.IsSubmenu)
                 {
                     byId.TryGetValue(id, out var own);
+                    var label = ContextMenuTasks.Label(id);
+                    var children = Lay(entry.Children ?? []);
+                    if (children.Count == 0) continue;
                     laid.Add(new ContextMenuEntry
                     {
-                        Id = own?.Id ?? UserSubmenuId,
-                        Label = entry.Name ?? own?.Label ?? "Menu",
-                        IconGlyph = own?.IconGlyph,
-                        Children = Lay(entry.Children ?? []),
+                        Id = own?.Id ?? (label is null ? UserSubmenuId : id),
+                        Label = entry.Name ?? own?.Label ?? label ?? "Menu",
+                        IconGlyph = own?.IconGlyph ?? ContextMenuIconCatalog.GlyphFor(id),
+                        Children = children,
                     });
                 }
                 else if (entry.Is(ContextMenuLayoutEntry.PluginGroupKind))

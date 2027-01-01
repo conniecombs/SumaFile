@@ -1,5 +1,4 @@
 import { parseDocument } from 'yaml';
-import { FULLY_TESTED_ON_PUSH } from './nightly.mjs';
 
 export function parseWorkflow(source) {
   const document = parseDocument(source, { uniqueKeys: true, version: '1.2' });
@@ -12,6 +11,15 @@ const steps = job => job?.steps ?? [];
 const runs = job => steps(job).flatMap(step => (step.run ?? '').split(/\r?\n/))
   .map(line => line.trim()).filter(line => line && !line.startsWith('#'));
 const action = (job, name) => steps(job).find(step => step.uses?.startsWith(`${name}@`));
+
+function usesWindowsRunner(job) {
+  const runner = job['runs-on'];
+  const matrix = job.strategy?.matrix;
+  const labels = runner === '${{ matrix.os }}'
+    ? [...list(matrix?.os), ...list(matrix?.include).map(row => row.os)]
+    : list(runner);
+  return labels.some(label => /^windows(?:-|$)/i.test(label));
+}
 
 const COMMIT = /^[a-f0-9]{40}$/;
 /** The composite action that makes a release's software bill of materials. */
@@ -86,11 +94,16 @@ export function validateWorkflows(workflows, dependabot, readScript = () => '') 
     check(workflow.permissions && workflow.permissions !== 'write-all', `${file}: declare scoped permissions`);
     for (const [id, current] of Object.entries(workflow.jobs ?? {})) {
       check(current['continue-on-error'] !== true, `${file}/${id}: cannot ignore job failure`);
+      const windows = usesWindowsRunner(current);
+      const defaultShell = current.defaults?.run?.shell ?? workflow.defaults?.run?.shell;
       // The retired Tauri app's secrets: nothing reads them any more.
       for (const name of [...Object.keys(current.env ?? {}), ...steps(current).flatMap(step => Object.keys(step.env ?? {}))]) {
         check(!/^TAURI_/.test(name), `${file}/${id}: ${name} belongs to the retired app`);
       }
       for (const step of steps(current)) {
+        if (windows && step.run) {
+          check((step.shell ?? defaultShell) === 'pwsh', `${file}/${id}/${step.name}: Windows steps must use pwsh`);
+        }
         check(step['continue-on-error'] !== true, `${file}/${id}/${step.name}: cannot ignore step failure`);
         check(!/dual-stack/i.test(step.name ?? ''), `${file}/${id}: step "${step.name}" names the retired dual stack`);
         // A step kept for one past version never runs again, and reads as a check that is made.
@@ -117,25 +130,20 @@ export function validateWorkflows(workflows, dependabot, readScript = () => '') 
 
   const ci = workflows['ci.yml'];
   const condition = value => String(value ?? '').replace(/\s+/g, ' ').trim();
-  // CI runs for main and the branches whose pushes the nightly takes for CI in full, and for no branch that is gone.
-  const worked = ['main', ...FULLY_TESTED_ON_PUSH];
+  // WorkingBranch selects either the PR or a full dispatch. A direct push trigger would run both.
   for (const event of ['push', 'pull_request']) {
     check(list(ci?.on?.[event]?.branches).includes('main'), `CI ${event}: missing main`);
     for (const branch of list(ci?.on?.[event]?.branches)) {
-      check(worked.includes(branch), `CI ${event}: ${branch} is not a branch this repository works on`);
+      check(branch === 'main', `CI ${event}: unexpected branch ${branch}, expected main`);
     }
   }
   check(Object.hasOwn(ci?.on ?? {}, 'workflow_dispatch'), 'CI: manual dispatch is required');
-  // The nightly takes a passing push run of these branches as CI in full, so their pushes run all of it.
-  for (const branch of FULLY_TESTED_ON_PUSH) {
-    check(list(ci?.on?.push?.branches).includes(branch), `CI push: missing ${branch}`);
-    check(String(ci?.jobs?.installer?.if ?? '').replace(/\s+/g, ' ')
-      .includes(`(github.event_name == 'push' && github.ref_name == '${branch}')`),
-    `CI: installer verification must run on a push to ${branch}`);
-  }
+  const selector = workflows['working-branch.yml'];
+  check(list(selector?.on?.push?.branches).join(',') === 'WorkingBranch',
+    'CI: standalone pushes to WorkingBranch must select a full CI run');
   const installerCondition = [
     "github.event_name == 'workflow_dispatch'",
-    ...FULLY_TESTED_ON_PUSH.map(branch => `(github.event_name == 'push' && github.ref_name == '${branch}')`),
+    "(github.head_ref == 'WorkingBranch' && github.event.pull_request.head.repo.full_name == github.repository)",
     "github.event.pull_request.user.login == 'dependabot[bot]'",
     "startsWith(github.head_ref, 'connie/maintenance/')",
   ].join(' || ');
@@ -198,6 +206,18 @@ export function validateWorkflows(workflows, dependabot, readScript = () => '') 
   command('ci.yml', 'repo-checks', /^npm run check\s*$/, 'repository checks');
   command('ci.yml', 'repo-checks', /^npm ci\b/, 'locked JavaScript install');
   command('ci.yml', 'security', /^node scripts\/cargo-audit-release\.mjs$/, 'Rust security audit');
+  for (const [file, id, audit] of [['ci.yml', 'quality', 'security'], ['release.yml', 'checks', 'checks']]) {
+    const current = job(file, id);
+    const commands = runs(current);
+    const plugins = commands.indexOf('npm run build:plugins -- -Test');
+    check(action(current, 'actions/setup-node') && action(current, 'actions/setup-dotnet')
+      && plugins >= 0 && plugins < commands.findIndex(line => /^cargo test\b/.test(line)),
+    `${file}/${id}: build and test pinned plugins before Rust integration tests`);
+    command(file, audit, /^node scripts\/cargo-audit-release\.mjs --plugins$/, 'pinned plugin audit');
+  }
+  const transferNode = action(workflows['transfer-validation.yml']?.jobs?.validate, 'actions/setup-node');
+  check(transferNode && transferNode.if === undefined,
+    'Transfer validation: every group needs Node to prepare pinned inputs');
   command('ci.yml', 'build', /^cargo build\b.*simplefile-service.*--locked.*--release/, 'backend build');
   needs('ci.yml', 'build', ['quality', 'repo-checks', 'security']);
   needs('ci.yml', 'winui', ['quality']);
@@ -206,6 +226,7 @@ export function validateWorkflows(workflows, dependabot, readScript = () => '') 
     [/^npm run build:winui\s*$/, 'XAML application build'],
     [/scripts\/check-winui-release-hash\.ps1/, 'behavioral release hashing check'],
     [/^npm run smoke:winui-ui\b/, 'real application UI smoke'],
+    [/^\.\/scripts\/smoke-desktop\.ps1 -Scenario Marketplace\b/, 'standalone and combined plugin smoke'],
     [/^node scripts\/check-winui-packaging\.mjs$/, 'packaging checks'],
     [/^npm run pack:sdk\s*$/, 'plugin SDK pack (dry run)'],
   ]) command('ci.yml', 'winui', pattern, description);
@@ -229,7 +250,13 @@ export function validateWorkflows(workflows, dependabot, readScript = () => '') 
   command('release.yml', 'validate', /^node scripts\/release-version\.mjs --resolve$/, 'manifest-derived release version');
   command('release.yml', 'validate', /^node scripts\/release-version\.mjs --require-unpublished$/, 'published release guard');
   needs('release.yml', 'checks', ['validate']);
-  needs('release.yml', 'build', ['validate', 'checks']);
+  needs('release.yml', 'transfer-validation', ['validate']);
+  const transfers = release?.jobs?.['transfer-validation'];
+  check(transfers?.uses === './.github/workflows/transfer-validation.yml' && transfers.with?.profile === 'release'
+    && transfers.if === undefined, 'Release: run the release transfer validation profile before every build');
+  needs('release.yml', 'build', ['validate', 'checks', 'transfer-validation']);
+  check(release?.jobs?.checks?.if === undefined && release?.jobs?.build?.if === undefined,
+    'Release: build only after all release gates succeed');
   needs('release.yml', 'publish', ['validate', 'build']);
   check(release?.jobs?.publish?.if === "needs.validate.outputs.draft == 'false'", 'Release: publication must honor draft selection');
   const releaseUpload = action(release?.jobs?.build, 'softprops/action-gh-release')?.with;
@@ -237,12 +264,13 @@ export function validateWorkflows(workflows, dependabot, readScript = () => '') 
     && releaseUpload?.body_path === '${{ needs.validate.outputs.notes }}'
     && releaseUpload?.body === undefined, 'Release: publish the validated version-specific release notes');
   command('release.yml', 'checks', /^npm run check\s*$/, 'repository checks');
+  check(steps(release?.jobs?.checks).some(step => step.if === undefined && step.run?.trim() === 'npm run test:maintenance'),
+    'Release: run the maintenance and workflow tests on every release');
   command('release.yml', 'checks', /^npm ci\b/, 'locked JavaScript install');
   command('release.yml', 'checks', /^cargo fmt\b.*--check/, 'format check');
   command('release.yml', 'checks', /^cargo clippy\b.*--locked.*-D warnings/, 'strict Clippy');
   command('release.yml', 'checks', /^cargo test\b.*--locked/, 'Rust tests');
   command('release.yml', 'checks', /^node scripts\/cargo-audit-release\.mjs$/, 'security audit');
-  command('release.yml', 'build', /build-winui-release\.ps1.*-RequireInstaller.*-RequireUpdaterSignature/, 'signed installer build');
   check(action(release?.jobs?.build, 'softprops/action-gh-release')?.with?.fail_on_unmatched_files === true,
     'Release: fail if expected assets are absent');
   // The software bill of materials and the attestation of where the files were built: listed after the files are
@@ -250,6 +278,13 @@ export function validateWorkflows(workflows, dependabot, readScript = () => '') 
   const releaseSteps = steps(release?.jobs?.build);
   const releaseAt = predicate => releaseSteps.findIndex(predicate);
   const stagedAt = releaseAt(step => step.name === 'Stage WinUI release assets');
+  const signedAt = releaseAt(step => step.if === undefined
+    && /^pwsh -NoProfile -ExecutionPolicy Bypass -File scripts\/build-winui-release\.ps1 -SkipChecks -RequireInstaller -RequireUpdaterSignature$/.test(step.run?.trim()));
+  check(signedAt >= 0, 'release.yml/build: require a signed installer build with basic smoke enabled');
+  const verifiedAt = releaseAt(step => step.if === undefined
+    && step.env?.SIMPLEFILE_UPDATER_PUBLIC_KEY === '${{ vars.SIMPLEFILE_UPDATER_PUBLIC_KEY }}'
+    && /^cargo test --locked --release -p simplefile-core --lib updater::tests::signed_setup_passes_the_installed_updater -- --exact --ignored$/.test(step.run?.trim()));
+  check(verifiedAt > signedAt && verifiedAt < stagedAt, 'release.yml/build: verify the signed setup after building and before staging');
   const sbomAt = releaseAt(step => step.uses === `./${MAKE_SBOM}` && /^release-assets\//.test(step.with?.['output-file'] ?? ''));
   const attestAt = releaseAt(step => step.uses?.startsWith('actions/attest-build-provenance@')
     && step.with?.['subject-path'] === 'release-assets/*');
@@ -260,6 +295,17 @@ export function validateWorkflows(workflows, dependabot, readScript = () => '') 
   check(buildPermissions['id-token'] === 'write' && buildPermissions.attestations === 'write' && buildPermissions.contents === 'write',
     'Release: the build needs id-token and attestations write permissions, and contents write for the upload');
   const tryBuild = workflows['release-build.yml']?.jobs?.['windows-release-build'];
+  const manualInputs = workflows['release-build.yml']?.on?.workflow_dispatch?.inputs;
+  for (const name of ['run_smoke', 'full_installer_smoke']) {
+    check(manualInputs?.[name]?.type === 'boolean' && manualInputs[name].default === true,
+      `release-build.yml: ${name} must be a boolean that defaults to true`);
+  }
+  const manualBuild = steps(tryBuild).find(step => /build-winui-release\.ps1/.test(step.run));
+  const smokeOptions = manualBuild?.run.match(/^\s*if \(\$env:RUN_SMOKE -eq 'false'\) \{\s*\$(\w+) \+= '-SkipSmoke'\s*\}/m);
+  check(tryBuild?.if === undefined && manualBuild?.if === undefined && manualBuild?.env?.RUN_SMOKE === '${{ inputs.run_smoke }}'
+    && smokeOptions && runs(tryBuild).some(line => line.includes('build-winui-release.ps1')
+      && line.split(/\s+/).includes(`@${smokeOptions[1]}`)),
+  'release-build.yml: skip basic smoke only when run_smoke is false');
   check(steps(tryBuild).some(step => step.uses === `./${MAKE_SBOM}`) && /SumaFile-sbom\.spdx\.json/.test(action(tryBuild, 'actions/upload-artifact')?.with?.path ?? ''),
     'Release build: make the SBOM and keep it with the artifacts');
   let sbom = null;
@@ -272,21 +318,46 @@ export function validateWorkflows(workflows, dependabot, readScript = () => '') 
   for (const [file, id] of [['release.yml', 'build'], ['release-build.yml', 'windows-release-build'], ['installer-smoke.yml', 'windows-installer-smoke']]) {
     const current = job(file, id);
     check(action(current, 'actions/checkout')?.with?.['fetch-depth'] === 0, `${file}: upgrade smoke requires full history`);
-    command(file, id, /build-winui-release\.ps1.*-RequireInstaller/, 'installer build');
-    command(file, id, /^npm run smoke:winui-msi-lifecycle\s*$/, 'MSI lifecycle smoke');
-    command(file, id, /^npm run smoke:winui-file-ops\s*$/, 'packaged file operations');
+    const commands = runs(current);
+    const builds = commands.filter(line => /build-winui-release\.ps1/.test(line));
+    check(builds.length === 1 && builds[0].includes('-RequireInstaller'), `${file}/${id}: require exactly one installer build`);
+    const full = file === 'release-build.yml' ? 'inputs.full_installer_smoke' : undefined;
+    const smoke = (suffix, description, when = full) => {
+      const run = `npm run smoke:winui${suffix}`;
+      const step = steps(current).find(item => item.run?.trim() === run);
+      const count = commands.filter(line => line === run).length;
+      check(step && count === 1, `${file}/${id}: ${count > 1 ? 'duplicate' : 'missing'} ${description}`);
+      check(condition(step?.if) === condition(when), when
+        ? `${file}/${id}: require the ${description} when ${when}`
+        : `${file}: the ${description} runs on every run`);
+      if (file === 'release.yml') {
+        const index = releaseSteps.indexOf(step);
+        check(index > signedAt && index < stagedAt, `${file}/${id}: run ${description} after building and before staging`);
+      }
+    };
+    // The installer workflow exposes the checks as separate steps. The release workflows use the build's group.
+    if (file === 'installer-smoke.yml') {
+      check(builds[0]?.includes('-SkipSmoke'), 'installer-smoke.yml: skip built-in smoke when the steps run separately');
+      smoke('', 'startup smoke');
+      smoke('-file-ops', 'packaged file operations');
+      smoke('-msi', 'MSI smoke');
+      smoke('-ui', 'full UI smoke');
+    } else {
+      check(!commands.some(line => /smoke:winui(?:-file-ops|-msi)?(?![\w:-])|smoke-winui-(?:startup|file-ops|msi)\.ps1/i.test(line)),
+        `${file}/${id}: only the build script runs the basic smoke tests`);
+    }
+    smoke('-installer', 'NSIS smoke');
+    smoke('-msi-lifecycle', 'MSI lifecycle smoke');
     // Require a real upgrade from source until a published installer exists.
     if (file === 'release.yml') {
-      const upgrade = steps(current).find(step => /^npm run smoke:winui-upgrade:required\s*$/.test(step.run ?? ''));
-      check(upgrade, 'release.yml/build: missing published-version upgrade smoke that cannot skip');
-      const baseline = steps(current).find(step => /^npm run smoke:winui-upgrade-from-ref\s*$/.test(step.run ?? ''));
-      check(condition(upgrade?.if) === "needs.validate.outputs.published_count != '0'"
-        && condition(baseline?.if) === "needs.validate.outputs.published_count == '0'"
-        && release?.jobs?.validate?.outputs?.published_count === '${{ steps.previous.outputs.count }}',
-      'release.yml/build: require the baseline upgrade before first publication and the published installer thereafter');
-    } else command(file, id, /^npm run smoke:winui-upgrade\s*$/, 'published-version upgrade smoke');
-    // Other installer workflows also exercise the original baseline after publication.
-    if (file !== 'release.yml') command(file, id, /^npm run smoke:winui-upgrade-from-ref\b/, 'baseline upgrade smoke');
+      smoke('-upgrade:required', 'published-version upgrade smoke that cannot skip', "needs.validate.outputs.published_count != '0'");
+      smoke('-upgrade-from-ref', 'baseline upgrade before first publication', "needs.validate.outputs.published_count == '0'");
+      check(release?.jobs?.validate?.outputs?.published_count === '${{ steps.previous.outputs.count }}',
+        'release.yml/build: select the upgrade from the number of published installers');
+    } else {
+      smoke('-upgrade', 'published-version upgrade smoke');
+      smoke('-upgrade-from-ref', 'baseline upgrade smoke');
+    }
     check(action(current, 'actions/setup-dotnet'), `${file}: explicit .NET setup required`);
     const upload = action(current, file === 'release.yml' ? 'softprops/action-gh-release' : 'actions/upload-artifact');
     check(upload, `${file}: artifact upload is required`);
@@ -309,9 +380,6 @@ export function validateWorkflows(workflows, dependabot, readScript = () => '') 
     && wixAt(/Resolve-WixBin/) < wixAt(/choco install wixtoolset\b/), `${INSTALLER_TOOLS}: shared WiX resolver (scripts/lib/wix-msi.ps1) before the bootstrap`);
   check(wixAt(/choco install nsis\b/) >= 0, `${INSTALLER_TOOLS}: NSIS bootstrap`);
   check(list(workflows['installer-smoke.yml']?.on?.schedule).length > 0, 'Installer smoke: schedule required');
-  check(steps(workflows['installer-smoke.yml']?.jobs?.['windows-installer-smoke'])
-    .some(step => /^npm run smoke:winui-upgrade-from-ref\b/.test(step.run ?? '') && step.if === undefined),
-  'installer-smoke.yml: the baseline upgrade smoke runs on every run');
   let packageScripts = {};
   try { packageScripts = JSON.parse(readScript('package.json')).scripts ?? {}; } catch { /* reported below */ }
   check(/smoke-winui-upgrade\.ps1/.test(packageScripts['smoke:winui-upgrade:required'] ?? '')
@@ -322,9 +390,6 @@ export function validateWorkflows(workflows, dependabot, readScript = () => '') 
   check(action(tryBuildJob, 'taiki-e/install-action')?.with?.tool !== 'cargo-audit' || runs(tryBuildJob).some(line => /cargo-audit-release\.mjs|cargo audit\b/.test(line)),
     'release-build.yml/windows-release-build: installs cargo-audit and runs no audit');
   check(Object.hasOwn(workflows['installer-smoke.yml']?.on ?? {}, 'workflow_call'), 'Installer smoke must be callable from CI');
-  command('installer-smoke.yml', 'windows-installer-smoke', /^npm run smoke:winui-ui\s*$/, 'full UI smoke');
-  command('installer-smoke.yml', 'windows-installer-smoke', /^npm run smoke:winui-msi\s*$/, 'MSI smoke');
-  command('installer-smoke.yml', 'windows-installer-smoke', /^npm run smoke:winui-installer\s*$/, 'NSIS smoke');
 
   const merge = workflows['dependabot-automerge.yml'];
   check(list(merge?.on?.workflow_run?.workflows).includes('CI') && list(merge?.on?.workflow_run?.types).includes('completed'),

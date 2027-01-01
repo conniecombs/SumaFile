@@ -1,0 +1,84 @@
+<Window
+    x:Class="SimpleFile.App.BackgroundTransferWindow"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    Title="SumaFile · Background transfers">
+    <Grid x:Name="Body" Padding="24,20" RowSpacing="14" Background="{ThemeResource SfBgPrimaryBrush}">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/>
+            <RowDefinition Height="*"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/>
+        </Grid.RowDefinitions>
+        <StackPanel Spacing="4">
+            <Grid ColumnSpacing="12">
+                <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                <TextBlock Text="Background transfers" FontSize="22" FontWeight="SemiBold"/>
+                <Button Grid.Column="1" x:Name="Recover" Content="Resume accepting transfers" Visibility="Collapsed"
+                        AutomationProperties.AutomationId="BackgroundRecover" Click="RecoverClick"/>
+            </Grid>
+            <TextBlock x:Name="RecoveryNote" TextWrapping="Wrap" Visibility="Collapsed"
+                       AutomationProperties.LiveSetting="Polite" AutomationProperties.AutomationId="BackgroundRecoveryNote"/>
+            <TextBlock TextWrapping="Wrap" Text="Choose separate folders on local NTFS drives. Keep both drives connected during transfers and preserve .sumafile-* files for Undo."/>
+        </StackPanel>
+        <Grid Grid.Row="1" ColumnSpacing="10" RowSpacing="8">
+            <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+            <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+            <TextBox x:Name="FromFolder" Header="Source folder" PlaceholderText="Left pane" AutomationProperties.AutomationId="BackgroundInput"/>
+            <Button Grid.Column="1" VerticalAlignment="Bottom" Content="Browse…" Click="ChooseSource"
+                    AutomationProperties.Name="Browse for source folder"/>
+            <TextBox x:Name="ToFolder" Grid.Row="1" Header="Destination folder" PlaceholderText="Right pane" AutomationProperties.AutomationId="BackgroundOutput"/>
+            <Button Grid.Row="1" Grid.Column="1" VerticalAlignment="Bottom" Content="Browse…" Click="ChooseDestination"
+                    AutomationProperties.Name="Browse for destination folder"/>
+        </Grid>
+        <Grid Grid.Row="2" ColumnSpacing="12">
+            <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+            <TextBlock Text="Transfers" TextWrapping="Wrap" FontSize="16" FontWeight="SemiBold" VerticalAlignment="Bottom"/>
+            <Button x:Name="Interrupted" Grid.Column="1" Content="Interrupted copy…" Click="InterruptedClick"
+                    Visibility="Collapsed" IsEnabled="False" AutomationProperties.AutomationId="BackgroundInterrupted"/>
+            <Button x:Name="Import" Grid.Column="2" Content="Saved transfers…" Click="ImportClick" IsEnabled="False"
+                    AutomationProperties.AutomationId="BackgroundImport"/>
+            <Button x:Name="Open" Grid.Column="3" Content="Open Explorer" Style="{StaticResource AccentButtonStyle}"
+                    Click="OpenExplorer" IsEnabled="False" AutomationProperties.AutomationId="BackgroundOpen"/>
+        </Grid>
+        <Grid Grid.Row="3" BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" BorderThickness="1" CornerRadius="6">
+            <Grid.RowDefinitions><RowDefinition Height="*"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+            <ListView x:Name="Copies" SelectionMode="Single" AutomationProperties.Name="Transfers" SelectionChanged="SelectionChanged"/>
+            <TextBlock x:Name="Empty" HorizontalAlignment="Center" VerticalAlignment="Center"
+                       Foreground="{ThemeResource SfTextMutedBrush}" Text="No transfers to show"/>
+            <Grid Grid.Row="1" x:Name="HistoryBar" Margin="10,4,10,8" ColumnSpacing="6" Visibility="Collapsed">
+                <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                <TextBlock x:Name="PageLabel" VerticalAlignment="Center" TextWrapping="Wrap"
+                           AutomationProperties.LiveSetting="Polite" AutomationProperties.AutomationId="BackgroundPage"/>
+                <Button Grid.Column="1" x:Name="Latest" Content="Latest" Click="BrowseClick"
+                        AutomationProperties.Name="Show latest transfers" AutomationProperties.AutomationId="BackgroundLatest"/>
+                <Button Grid.Column="2" x:Name="Newer" Content="Newer" Click="BrowseClick"
+                        AutomationProperties.Name="Show newer transfers" AutomationProperties.AutomationId="BackgroundNewer"/>
+                <Button Grid.Column="3" x:Name="Older" Content="Older" Click="BrowseClick"
+                        AutomationProperties.Name="Show older transfers" AutomationProperties.AutomationId="BackgroundOlder"/>
+            </Grid>
+        </Grid>
+        <StackPanel Grid.Row="4" Spacing="8">
+            <ProgressBar x:Name="Progress" Maximum="100" Visibility="Collapsed" AutomationProperties.Name="Selected transfer progress"/>
+            <TextBlock x:Name="Detail" TextWrapping="Wrap" MaxLines="3" TextTrimming="CharacterEllipsis" IsTextSelectionEnabled="True"/>
+            <StackPanel Orientation="Horizontal" Spacing="8">
+                <Button x:Name="Pause" Content="Pause" IsEnabled="False" Click="PauseClick" AutomationProperties.AutomationId="BackgroundPause"/>
+                <Button x:Name="CancelJob" Content="Cancel transfer" IsEnabled="False" Click="CancelClick" AutomationProperties.AutomationId="BackgroundCancel"/>
+                <Button x:Name="History" Content="Undo" IsEnabled="False" Click="HistoryClick" AutomationProperties.AutomationId="BackgroundHistory"/>
+                <Button x:Name="Review" Content="Review…" Visibility="Collapsed" Click="ReviewClick"
+                        AutomationProperties.AutomationId="BackgroundReview"/>
+                <Button x:Name="CheckReceipt" Content="Check receipt…" Visibility="Collapsed" Click="CheckReceiptClick"
+                        AutomationProperties.AutomationId="BackgroundCheckReceipt"/>
+                <Button x:Name="Refresh" Content="Refresh" Click="RefreshClick"/>
+            </StackPanel>
+        </StackPanel>
+        <Grid Grid.Row="5" ColumnSpacing="12">
+            <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+            <StackPanel Spacing="4">
+                <TextBlock x:Name="Notice" AutomationProperties.LiveSetting="Polite" TextWrapping="Wrap" Text="Connecting to the transfer engine…"/>
+                <TextBlock TextWrapping="Wrap" Foreground="{ThemeResource SfTextMutedBrush}"
+                           Text="Closing this window leaves accepted transfers running. Stop background mode to return to ordinary SumaFile."/>
+            </StackPanel>
+            <Button Grid.Column="1" x:Name="Stop" Content="Stop background mode" Click="StopClick" IsEnabled="False"
+                    AutomationProperties.AutomationId="BackgroundStop"/>
+        </Grid>
+    </Grid>
+</Window>

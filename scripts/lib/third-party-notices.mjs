@@ -126,6 +126,25 @@ function pinnedNotices(folder, pins, entry) {
   });
 }
 
+// Reuse the producer's resolved notices, including optional plugin dependencies
+// that have no entry in the host's dependency graph. Reassign IDs during rendering.
+export function pluginComponents(inventory, text) {
+  if (inventory.schema !== 1 || digest(text) !== inventory.noticesSha256 || !inventory.packages?.length) {
+    throw new Error('Invalid plugin dependency inventory');
+  }
+  const parts = text.trimEnd().split(/\n\n======== \[(\d+)\] ========\n\n/);
+  const texts = new Map();
+  for (let i = 1; i < parts.length; i += 2) texts.set(Number(parts[i]), parts[i + 1]);
+  return inventory.packages.map(({ notices, ...entry }) => {
+    const embedded = notices.map(({ name, id, sha256, source }) => {
+      const body = texts.get(id);
+      if (!body || digest(body) !== sha256) throw new Error('Invalid plugin notice for ' + entry.name);
+      return { name, text: body, source };
+    });
+    return { ...entry, embedded };
+  });
+}
+
 // Repeated copies of, for example, the Apache license share a text section.
 // Keep each distinct copyright and every file name associated with its package.
 export function renderNotices(components, supplements) {
@@ -150,11 +169,11 @@ export function renderNotices(components, supplements) {
   for (const item of [...components].sort((a, b) => compare(key(a), key(b)))) {
     if (seen.has(key(item))) throw new Error('Duplicate package ' + key(item));
     seen.add(key(item));
-    const { folder, explicit, ...entry } = item;
+    const { folder, explicit, embedded, ...entry } = item;
     entry.notices = [];
     lines.push(key(item), '  ' + entry.license, '  ' + entry.source);
     if (entry.copyright) lines.push('  ' + entry.copyright);
-    const enclosed = notices(folder, explicit);
+    const enclosed = embedded ?? notices(folder, explicit);
     const files = enclosed.length ? enclosed : pinnedNotices(folderRoot, pins, entry);
     for (const { name, text, source } of files) {
       const sha256 = digest(text);

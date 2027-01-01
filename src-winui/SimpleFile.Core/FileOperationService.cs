@@ -288,27 +288,8 @@ public sealed class FileOperationService : ISettingsBackend, IAnnotationBackend,
         var ipc = _ipc;
         var operationId = GenerateOperationId();
         _journal?.Started(operationType, operationId, sources, destination);
-        // For the journal line that ends the pass: how long it took and how far the readout got.
-        var started = System.Diagnostics.Stopwatch.StartNew();
-        ProgressUpdate? lastProgress = null;
-        using var journalProgress = _journal is null ? null : ipc.On<ProgressUpdate>(Protocol.OperationProgressEvent, update =>
-        {
-            if (update.OperationId == operationId) lastProgress = update;
-        });
-        OperationSummary Summary(
-            IReadOnlyCollection<TransferResult>? committed,
-            IReadOnlyCollection<TransferResult>? skipped = null,
-            IReadOnlyList<TransferFailure>? failures = null) => new()
-        {
-            Duration = started.Elapsed,
-            Bytes = lastProgress?.Current,
-            TotalBytes = lastProgress?.Total,
-            Files = lastProgress?.CurrentFiles,
-            TotalFiles = lastProgress?.TotalFiles,
-            Items = committed?.Count,
-            Skipped = skipped is { Count: > 0 } ? skipped.Count : null,
-            Failures = failures,
-        };
+        var pass = new TransferJournalProgress(operationId);
+        using var journalProgress = _journal is null ? null : ipc.On<ProgressUpdate>(Protocol.OperationProgressEvent, pass.Observe);
         IDisposable? subscription = null;
         var receipts = new TransferReceiptCollector(operationId);
         using var changesSubscription = ipc.On<TransferChangeChunk>(Protocol.TransferChangesEvent, receipts.AddChanges);
@@ -367,7 +348,7 @@ public sealed class FileOperationService : ISettingsBackend, IAnnotationBackend,
                     ct);
             }
 
-            _journal?.Completed(operationType, operationId, Summary(results));
+            _journal?.Completed(operationType, operationId, pass.Summary(results));
             return results;
         }
         catch (OperationCanceledException exception)
@@ -383,10 +364,10 @@ public sealed class FileOperationService : ISettingsBackend, IAnnotationBackend,
                 // pipe write or a shutdown during that wait leaves the destination uncertain.
                 var lost = IpcException.Transport(
                     "The file service did not confirm the transfer. Check the source and destination.", exception);
-                _journal?.Failed(operationType, operationId, lost, Summary(committed: null));
+                _journal?.Failed(operationType, operationId, lost, pass.Summary(committed: null));
                 throw lost;
             }
-            _journal?.Cancelled(operationType, operationId, Summary(committed: null));
+            _journal?.Cancelled(operationType, operationId, pass.Summary(committed: null));
             if (exception is TransferCanceledException) throw;
             throw new TransferCanceledException(operationId, [], [.. sources], ct);
         }
@@ -395,22 +376,22 @@ public sealed class FileOperationService : ISettingsBackend, IAnnotationBackend,
             try { receipts.Complete(outcome); }
             catch (IOException invalid)
             {
-                _journal?.Failed(operationType, operationId, invalid, Summary(committed: null));
+                _journal?.Failed(operationType, operationId, invalid, pass.Summary(committed: null));
                 throw;
             }
             if (string.Equals(outcome.Status, "cancelled", StringComparison.Ordinal)
                 && !TransferHoldReview.Required(exception.Message, outcome))
             {
-                _journal?.Cancelled(operationType, operationId, Summary(outcome.Committed, outcome.Skipped));
+                _journal?.Cancelled(operationType, operationId, pass.Summary(outcome.Committed, outcome.Skipped));
                 throw new TransferCanceledException(operationId, outcome, ct);
             }
             _journal?.Failed(operationType, operationId, exception,
-                Summary(outcome.Committed, outcome.Skipped, outcome.Failed));
+                pass.Summary(outcome.Committed, outcome.Skipped, outcome.Failed));
             throw new TransferOperationException(exception.Message, outcome, exception);
         }
         catch (Exception exception)
         {
-            _journal?.Failed(operationType, operationId, exception, Summary(committed: null));
+            _journal?.Failed(operationType, operationId, exception, pass.Summary(committed: null));
             throw;
         }
         finally
@@ -1240,8 +1221,9 @@ public sealed class FileOperationService : ISettingsBackend, IAnnotationBackend,
     public Task<AppAboutInfo> GetAppAboutInfoAsync(CancellationToken ct = default) => _ipc.GetAppAboutInfoAsync(ct);
     public Task<UpdateInfo?> CheckForUpdateAsync(CancellationToken ct = default) => _ipc.CheckForUpdateAsync(ct);
 
-    public async Task InstallUpdateAsync(IProgress<long[]>? progress = null, CancellationToken ct = default)
+    public async Task InstallUpdateAsync(UpdateOffer offer, IProgress<long[]>? progress = null, CancellationToken ct = default)
     {
+        ArgumentNullException.ThrowIfNull(offer);
         var ipc = _ipc;
         var operationId = GenerateOperationId();
         _journal?.Started("update", operationId);
@@ -1255,7 +1237,7 @@ public sealed class FileOperationService : ISettingsBackend, IAnnotationBackend,
         }
         try
         {
-            await ipc.InstallUpdateAsync(ct).ConfigureAwait(false);
+            await ipc.InstallUpdateAsync(offer, ct).ConfigureAwait(false);
             _journal?.Completed("update", operationId);
         }
         catch (OperationCanceledException)

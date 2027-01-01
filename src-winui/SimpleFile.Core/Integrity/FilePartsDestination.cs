@@ -23,6 +23,7 @@ internal sealed record FilePartsDestination(string Folder, string Revision, stri
 
     internal static void RequireFreeName(string path)
     {
+        TransferArtifacts.RequireOrdinaryPath(path);
         if (NativePath.Existence(path) != PathExistence.Missing)
             throw new IOException($"This name is taken or unavailable. Choose another name. {path}");
     }

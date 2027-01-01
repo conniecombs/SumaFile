@@ -46,6 +46,14 @@ public sealed class TransferQueueStore
 {
     private readonly string _folder;
 
+    private bool HasCopyOwner()
+    {
+        try { _ = File.GetAttributes(Path.Combine(Path.GetDirectoryName(_folder)!, "local-copy.owner")); }
+        catch (FileNotFoundException) { return false; }
+        catch (DirectoryNotFoundException) { return false; }
+        return true;
+    }
+
     public TransferQueueStore(string? directory = null) =>
         _folder = Path.Combine(directory ?? SumaFilePaths.DataDirectory, "transfer-queue");
 
@@ -61,8 +69,18 @@ public sealed class TransferQueueStore
         if (sources.Count == 0 || items is not null && items.Count != sources.Count)
             throw new InvalidDataException("A transfer needs its complete list of sources.");
         Directory.CreateDirectory(_folder);
+        if (HasCopyOwner())
+            throw new InvalidDataException("The transfer queue belongs to the isolated copy service.");
         var id = Guid.NewGuid();
         var ticket = Take(id);
+        try
+        {
+            // The isolated owner rechecks for existing leases after creating
+            // its marker. Check it with our lease visible, before creating any job.
+            if (HasCopyOwner())
+                throw new InvalidDataException("The transfer queue belongs to the isolated copy service.");
+        }
+        catch { ticket.Dispose(); throw; }
         try
         {
             ticket.Create(sources, destination, move, items, chosen, policy, syncReview);
@@ -76,14 +94,22 @@ public sealed class TransferQueueStore
         }
     }
 
+    internal string TicketPrefix(Guid id) => Path.Combine(_folder, id.ToString("N"));
+
     // Only a live job's exclusive lease prevents another window from claiming the same record.
-    private TransferTicket Take(Guid id) => new(id, Path.Combine(_folder, id.ToString("N")));
+    private TransferTicket Take(Guid id) => new(id, TicketPrefix(id));
 
     public TransferTicket Claim(Guid id, SavedTransfer? reviewed = null)
     {
+        if (HasCopyOwner())
+            throw new InvalidDataException("The transfer queue belongs to the isolated copy service.");
         var ticket = Take(id);
         try
         {
+            // A quiescent handoff may have fenced the profile between the
+            // initial check and acquisition of this ticket's lease.
+            if (HasCopyOwner())
+                throw new InvalidDataException("The transfer queue belongs to the isolated copy service.");
             ticket.ReadHeader();
             if (reviewed is not null && ticket.Header != reviewed)
                 throw new IOException("The saved job changed. Reopen the queue to review it.");
@@ -98,13 +124,14 @@ public sealed class TransferQueueStore
     {
         var list = new List<SavedTransfer>();
         var unreadable = 0;
-        if (!Directory.Exists(_folder)) return (list, 0);
+        if (!Directory.Exists(_folder) || HasCopyOwner()) return (list, 0);
         foreach (var file in Directory.EnumerateFiles(_folder, "*.queue"))
         {
             if (!Guid.TryParseExact(Path.GetFileNameWithoutExtension(file), "N", out var id)) continue;
             try
             {
                 using var ticket = Take(id);
+                if (HasCopyOwner()) return ([], 0);
                 try
                 {
                     ticket.ReadHeader();
@@ -159,13 +186,17 @@ public sealed class TransferTicket : IDisposable
     private bool _hasChecksums;
     public SavedTransfer Header { get; private set; } = null!;
 
-    internal TransferTicket(Guid id, string prefix)
+    internal TransferTicket(Guid id, string prefix, bool requireNewLease = false)
     {
         _id = id;
         _path = prefix + ".queue";
-        _lease = new FileStream(prefix + ".busy", FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None,
-            1, FileOptions.DeleteOnClose);
+        _lease = requireNewLease
+            ? new FileStream(prefix + ".busy", FileMode.CreateNew, FileAccess.ReadWrite, FileShare.None, 1, FileOptions.DeleteOnClose)
+            : AcquireLease(prefix);
     }
+
+    internal static FileStream AcquireLease(string prefix) =>
+        new(prefix + ".busy", FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None, 1, FileOptions.DeleteOnClose);
 
     internal void Create(IReadOnlyList<string> sources, string destination, bool move, IReadOnlyList<TransferItemRequest>? exact,
         TransferTarget? chosen, TransferPolicy? policy, bool syncReview = false)
@@ -193,7 +224,7 @@ public sealed class TransferTicket : IDisposable
             if (exact is not null && !PathRules.PathsEqual(source, exact[i].Source))
                 throw new InvalidDataException("Inconsistent source list.");
             CheckPaths(source, target, prefix);
-            add.Bind(1, i).Bind(2, source).Bind(3, target).Bind(4, Checksum(hash, i, source, target)).Run();
+            add.Bind(1, i).Bind(2, source).Bind(3, target).Bind(4, Checksum(hash, _id, i, source, target)).Run();
         }
         using var header = db.Prepare("INSERT INTO job VALUES(?,?,?,?,?,?,?,?,?)");
         header.Bind(1, created.ToUnixTimeMilliseconds()).Bind(2, move ? 1 : 0).Bind(3, destination)
@@ -222,10 +253,10 @@ public sealed class TransferTicket : IDisposable
     // move. Bind each row to its job and position so review can verify a page
     // independently. Keep the first 64 bits of SHA-256 in one SQLite integer.
     // This detects damage. It does not authenticate a database from elsewhere.
-    private long Checksum(IncrementalHash hash, int position, string source, string target)
+    private static long Checksum(IncrementalHash hash, Guid id, int position, string source, string target)
     {
         Span<byte> prefix = stackalloc byte[24];
-        _id.TryWriteBytes(prefix);
+        id.TryWriteBytes(prefix);
         BinaryPrimitives.WriteInt32LittleEndian(prefix[16..], position);
         BinaryPrimitives.WriteInt32LittleEndian(prefix[20..], source.Length);
         hash.AppendData(prefix);
@@ -238,12 +269,12 @@ public sealed class TransferTicket : IDisposable
 
     // State and policy change while a job is running, including in builds
     // that predate the optional checksum columns. Only the request is fixed.
-    private long HeaderChecksum(IncrementalHash hash, SavedTransfer job)
+    private static long HeaderChecksum(IncrementalHash hash, SavedTransfer job)
     {
         var fields = FormattableString.Invariant(
             $"{job.Created.ToUnixTimeMilliseconds()}\0{job.Move}\0{job.Count}\0{job.Exact}\0{job.Destination}\0{job.ChosenFolder?.Resolved}\0{job.ChosenFolder?.Identity}");
         if (job.State == SavedTransferState.SyncReview) fields += "\0sync-review-only";
-        return Checksum(hash, -1, job.FirstSource, fields);
+        return Checksum(hash, job.Id, -1, job.FirstSource, fields);
     }
 
     private static string DestinationPrefix(string destination)
@@ -263,20 +294,30 @@ public sealed class TransferTicket : IDisposable
     internal void ReadHeader()
     {
         using var db = Open();
+        ReadHeader(db);
+    }
+
+    internal void ReadHeader(LocalDatabase db) =>
+        (Header, _hasChecksums) = ReadStoredHeader(db, _id);
+
+    // A read-only update check must not create or remove a .busy lease.
+    internal static (SavedTransfer Job, bool Checksums) ReadStoredHeader(LocalDatabase db, Guid id)
+    {
         var version = db.Scalar("PRAGMA user_version");
-        if (version is not (1 or 2 or 3)) throw new InvalidDataException("Unknown transfer queue version.");
+        if (!TransferStorage.Saved.Supports(version)) throw new InvalidDataException("Unknown transfer queue version.");
         // Older jobs have neither column. A partial schema is never a legacy job.
         var columns = db.Scalar("""
             SELECT (SELECT count(*) FROM pragma_table_info('job') WHERE name='checksum')
                  + (SELECT count(*) FROM pragma_table_info('items') WHERE name='checksum')
             """);
         if (columns == 1) throw new InvalidDataException("Incomplete saved transfer checksums.");
-        _hasChecksums = columns == 2;
-        var check = _hasChecksums ? ", checksum, typeof(checksum)='integer'" : "";
+        var hasChecksums = columns == 2;
+        var check = hasChecksums ? ", checksum, typeof(checksum)='integer'" : "";
         using var read = db.Prepare($"""
             SELECT move,destination,total,example,created,state,exact,policy,
                 typeof(move)='integer' AND typeof(total)='integer' AND typeof(created)='integer'
-                AND typeof(state)='integer' AND typeof(exact)='integer'{check}
+                AND typeof(state)='integer' AND typeof(exact)='integer'
+                AND typeof(destination)='text' AND typeof(example)='text' AND typeof(policy) IN ('text','null'){check}
             FROM job
             """);
         if (!read.Read() || read.Int(8) == 0 || read.Long(2) is < 1 or > int.MaxValue
@@ -286,29 +327,30 @@ public sealed class TransferTicket : IDisposable
             || read.Long(0) is not (0 or 1) || read.Long(6) is not (0 or 1))
             throw new InvalidDataException("Incomplete transfer queue entry.");
         var policy = read.String(7) is { } json ? TransferPolicy.Parse(json) with { Inplace = false } : null;
-        Header = new(_id, read.Int(0) != 0, read.Text(1), read.Long(2), read.Text(3),
+        var job = new SavedTransfer(id, read.Int(0) != 0, read.Text(1), read.Long(2), read.Text(3),
             DateTimeOffset.FromUnixTimeMilliseconds(read.Long(4)), (SavedTransferState)read.Int(5), read.Int(6) != 0, policy);
-        if ((version == 3) != (Header.State == SavedTransferState.SyncReview)
-            || version == 3 && (Header.Move || !Header.Exact || !_hasChecksums || policy is not null))
+        if ((version == 3) != (job.State == SavedTransferState.SyncReview)
+            || version == 3 && (job.Move || !job.Exact || !hasChecksums || policy is not null))
             throw new InvalidDataException("Invalid Sync review record.");
-        long? checksum = _hasChecksums && read.Int(10) == 1 ? read.Long(9) : null;
+        long? checksum = hasChecksums && read.Int(10) == 1 ? read.Long(9) : null;
         if (read.Read()) throw new InvalidDataException("More than one job was found in this transfer record.");
         if (version == 2)
         {
             using var folder = db.Prepare("SELECT path,resolved,identity FROM folder");
-            if (!folder.Read() || folder.Text(0) != Header.Destination || !Path.IsPathFullyQualified(folder.Text(1))
+            if (!folder.Read() || folder.Text(0) != job.Destination || !Path.IsPathFullyQualified(folder.Text(1))
                 || folder.String(2) is not { Length: <= 128 } identity)
                 throw new InvalidDataException("The saved folder does not match this transfer.");
             var chosen = new TransferTarget(folder.Text(0), folder.Text(1), identity);
             if (folder.Read()) throw new InvalidDataException("Multiple destinations in one queue record.");
-            Header = Header with { ChosenFolder = chosen };
+            job = job with { ChosenFolder = chosen };
         }
-        if (_hasChecksums)
+        if (hasChecksums)
         {
             using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
-            if (HeaderChecksum(hash, Header) != checksum)
+            if (HeaderChecksum(hash, job) != checksum)
                 throw new InvalidDataException("The saved transfer details changed. No files were changed.");
         }
+        return (job, hasChecksums);
     }
 
     private LocalDatabase Open()
@@ -324,53 +366,90 @@ public sealed class TransferTicket : IDisposable
             || Header.Destination != transfer.Destination || Header.Count != transfer.Items.Length) return false;
         using var db = Open();
         using var hash = _hasChecksums ? IncrementalHash.CreateHash(HashAlgorithmName.SHA256) : null;
-        using var query = db.Prepare(ItemsSql("ORDER BY position"));
+        using var query = db.Prepare(ItemsSql(_hasChecksums, "ORDER BY position"));
         for (var i = 0; i < transfer.Items.Length; i++)
         {
             var item = transfer.Items[i];
             if (!query.Read() || query.Text(0) != item.Source || query.Text(1) != item.Destination
-                || query.Long(2) != i || !ChecksumMatches(query, hash, i, item.Source, item.Destination)) return false;
+                || query.Long(2) != i || !ChecksumMatches(query, hash, _id, i, item.Source, item.Destination)) return false;
         }
         return !query.Read();
     }
 
-    private string ItemsSql(string range) =>
-        "SELECT source,target,position" + (_hasChecksums ? ",checksum,typeof(checksum)='integer'" : "")
+    private static string ItemsSql(bool checksums, string range) =>
+        "SELECT source,target,position,typeof(source)='text' AND typeof(target)='text' AND typeof(position)='integer'"
+        + (checksums ? ",checksum,typeof(checksum)='integer'" : "")
         + " FROM items " + range;
 
-    private bool ChecksumMatches(LocalDatabase.Statement row, IncrementalHash? hash, int position, string source, string target) =>
-        hash is null || row.Int(4) == 1 && row.Long(3) == Checksum(hash, position, source, target);
+    private static bool ChecksumMatches(LocalDatabase.Statement row, IncrementalHash? hash, Guid id,
+        int position, string source, string target) =>
+        row.Int(3) == 1 && (hash is null || row.Int(5) == 1 && row.Long(4) == Checksum(hash, id, position, source, target));
 
     /// <summary>Never replay an old Replace, stream loss or in-place permission after a restart.</summary>
     public TransferItemRequest[] ReadItems(int offset = 0, int? limit = null, CancellationToken token = default)
     {
         using var db = Open();
-        offset = Math.Max(0, offset);
-        var remaining = Math.Max(0, Header.Count - offset);
+        return ReadItems(db, offset, limit, token);
+    }
+
+    // Read only an already pinned database. This path must never create a
+    // missing job, recover a journal, or relax a saved destination check.
+    internal void RequireQueuedTransfer(LocalDatabase db, string source, string destination, TransferTarget folder, bool move)
+    {
+        ReadHeader(db);
+        if (!_hasChecksums || Header is not { State: SavedTransferState.Queued, Count: 1, Policy: null } || Header.Move != move
+            || Header.Destination != folder.Path || Header.FirstSource != source
+            || Header.ChosenFolder is { } chosen && (chosen.Identity.Length == 0 || chosen != folder))
+            throw new InvalidDataException("Expected the reviewed, never-started single-file transfer.");
+        var item = ReadItems(db, 0, null, default).Single();
+        if (item.Source != source || item.Destination != destination)
+            throw new InvalidDataException("The queued transfer differs from the reviewed file.");
+    }
+
+    private TransferItemRequest[] ReadItems(LocalDatabase db, int offset, int? limit, CancellationToken token)
+    {
+        var result = new List<TransferItemRequest>();
+        ReadStoredItems(db, Header, _hasChecksums, Math.Max(0, offset), limit, token, result);
+        return result.ToArray();
+    }
+
+    // Setup must exercise the same reader as Resume, without a lease, a writer or a list of every path.
+    internal static void VerifyStoredJob(LocalDatabase db, Guid id, CancellationToken token)
+    {
+        var (job, checksums) = ReadStoredHeader(db, id);
+        ReadStoredItems(db, job, checksums, 0, null, token, null);
+    }
+
+    private static void ReadStoredItems(LocalDatabase db, SavedTransfer job, bool checksums, int offset,
+        int? limit, CancellationToken token, List<TransferItemRequest>? result)
+    {
+        var remaining = Math.Max(0, job.Count - offset);
         var expected = limit.HasValue ? Math.Min(remaining, Math.Max(0, limit.Value)) : remaining;
-        var prefix = DestinationPrefix(Header.Destination);
-        using var hash = _hasChecksums ? IncrementalHash.CreateHash(HashAlgorithmName.SHA256) : null;
-        using var read = db.Prepare(ItemsSql("WHERE position>=? ORDER BY position LIMIT ?"));
-        read.Bind(1, offset).Bind(2, limit.HasValue ? Math.Max(0, limit.Value) : -1);
+        var prefix = DestinationPrefix(job.Destination);
+        using var hash = checksums ? IncrementalHash.CreateHash(HashAlgorithmName.SHA256) : null;
+        using var read = db.Prepare(ItemsSql(checksums, result is null
+            ? "ORDER BY position" : "WHERE position>=? ORDER BY position LIMIT ?"));
+        if (result is not null) read.Bind(1, offset).Bind(2, limit.HasValue ? Math.Max(0, limit.Value) : -1);
         // A corrupt count must not force an allocation for billions of entries.
-        var result = new List<TransferItemRequest>((int)Math.Min(expected, 100_000));
+        result?.EnsureCapacity((int)Math.Min(expected, 100_000));
+        long count = 0;
         while (read.Read())
         {
             token.ThrowIfCancellationRequested();
             var source = read.Text(0);
             var target = read.Text(1);
             var position = read.Long(2);
-            if (position != (long)offset + result.Count || position >= Header.Count
-                || !ChecksumMatches(read, hash, (int)position, source, target)
-                || position == 0 && source != Header.FirstSource
-                || !Header.Exact && target != PathRules.JoinPath(Header.Destination, PathRules.Basename(source)))
+            if (position != offset + count || position >= job.Count
+                || !ChecksumMatches(read, hash, job.Id, (int)position, source, target)
+                || position == 0 && source != job.FirstSource
+                || !job.Exact && target != PathRules.JoinPath(job.Destination, PathRules.Basename(source)))
                 throw new InvalidDataException("The saved paths do not match the transfer. No files were changed.");
             CheckPaths(source, target, prefix);
-            result.Add(new() { Source = source, Destination = target, Action = "error" });
+            result?.Add(new() { Source = source, Destination = target, Action = "error" });
+            count++;
         }
-        if (result.Count != expected)
+        if (count != expected)
             throw new InvalidDataException("The saved source list is incomplete. Review it before continuing.");
-        return result.ToArray();
     }
 
     /// <summary>Bound allocations while validating or comparing a saved selection.</summary>

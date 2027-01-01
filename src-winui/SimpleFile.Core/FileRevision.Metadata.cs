@@ -8,6 +8,26 @@ internal static partial class FileRevision
 {
     private const int FileBasicInfo = 0;
 
+    internal static bool IsPlainInventoryFile(SafeFileHandle handle) =>
+        GetFileInformationByHandle(handle, out var info) && info.Links == 1
+        && ((FileAttributes)info.Attributes & (FileAttributes.Directory | FileAttributes.Device |
+            FileAttributes.Offline | FileAttributes.ReparsePoint)) == 0
+        && HasSingleDataStream(handle);
+
+    // FILE_STREAM_INFO. A single unnamed stream fits in this buffer.
+    // Reject a named stream, a linked second entry or incomplete data.
+    internal static bool HasSingleDataStream(SafeFileHandle handle)
+    {
+        const int fileStreamInfo = 7;
+        var stream = new byte[64];
+        return ReadStreams(handle, fileStreamInfo, stream, (uint)stream.Length)
+            && BitConverter.ToUInt32(stream, 0) == 0 && BitConverter.ToUInt32(stream, 4) == 14
+            && System.Text.Encoding.Unicode.GetString(stream, 24, 14) == "::$DATA";
+    }
+
+    [DllImport("kernel32.dll", EntryPoint = "GetFileInformationByHandleEx")]
+    private static extern bool ReadStreams(SafeFileHandle handle, int kind, [Out] byte[] data, uint length);
+
     internal static MetadataSource ReadMetadata(string path)
     {
         using var handle = OpenMetadata(path, write: false);
@@ -16,6 +36,7 @@ internal static partial class FileRevision
 
     private static SafeFileHandle OpenMetadata(string path, bool write)
     {
+        TransferArtifacts.RequireOrdinaryPath(path);
         var native = NativePath.Win32Path(path) ?? throw new IOException($"Invalid path. {path}");
         const uint readAttributes = 0x80, writeAttributes = 0x100, openExisting = 3;
         const uint openReparsePoint = 0x00200000, backupSemantics = 0x02000000;

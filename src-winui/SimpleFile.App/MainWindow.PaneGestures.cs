@@ -220,6 +220,7 @@ public sealed partial class MainWindow
     /// <summary>Lets files be dropped onto a tab or a breadcrumb, whose <c>Tag</c> names the folder.</summary>
     private void AttachPathDropTarget(FrameworkElement element)
     {
+        if (_engineRoute is not null) return;
         element.AllowDrop = true;
         element.DragOver += OnPathTargetDragOver;
         element.DragLeave += OnPathTargetDragLeave;

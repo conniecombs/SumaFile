@@ -2,8 +2,11 @@
 
 This guide is for authors of SumaFile plugins. It covers the plugin folder and its `plugin.json`, every contribution
 kind, declarative settings, the C# SDK, the backend protocol, the limits and deadlines the host applies, where
-SumaFile keeps plugin files, trust and signing, packaging, the plugin template, the plugins in this repository to
-read as worked examples, and the packages.
+SumaFile keeps plugin files, trust and signing, packaging, and worked examples.
+The host and SDK live here. The [sumafile-plugins repository](https://github.com/conniecombs/sumafile-plugins)
+holds the six product plugins and the starter template. Paths beginning with
+`plugins/` or `templates/` in source examples refer to that repository.
+For the files matching your build, use the [pinned checkout](development/README.md#build-the-plugins).
 
 Where this guide and the code disagree, the code is right; please report the difference. The sources are:
 
@@ -62,7 +65,7 @@ SumaFile itself runs as two processes: the app, which this guide calls the host,
 There is no sandbox. A plugin runs with the user's permissions, which is why SumaFile asks the user before it enables
 one (see [Trust and consent](#trust-and-consent)).
 
-The quickest start is the template in `templates/sumafile-plugin` (see [The plugin template](#the-plugin-template)).
+Start with the [plugin template](#the-plugin-template) in `sumafile-plugins`.
 
 ## Folder layout
 
@@ -101,7 +104,7 @@ A complete example (the template's manifest):
   "name": "Example plugin",
   "version": "0.1.0",
   "publisher": { "name": "Example Publisher" },
-  "sdkVersion": "1.1.0",
+  "sdkVersion": "1.2.0",
   "ui": { "assembly": "Example.Plugin.dll", "entryType": "Example.Plugin.ExamplePlugin" },
   "backend": { "executable": "example-plugin-backend.exe", "args": [], "activateOn": "first-call", "acceptsMultipleClients": false },
   "permissions": ["backend-process"],
@@ -124,7 +127,7 @@ A complete example (the template's manifest):
 | `name` | yes | string | The display name, at most 100 characters. |
 | `version` | yes | string | The plugin's version, shown in the consent dialog and Settings > Plugins. Any non-empty string of at most 64 characters is accepted; use semantic versioning. |
 | `publisher` | yes | object | See below. |
-| `sdkVersion` | yes | string | The SDK version the plugin was built against, `major.minor.patch` (a `-` or `+` suffix is allowed). The host loads the plugin only when the major equals the major of its `PluginSdk.Version` (`1.1.0`) and the minor is not above its minor: the SDK assembly binds by major.minor, so a plugin built against SDK `1.1` cannot load in a `1.0` host. |
+| `sdkVersion` | yes | string | The SDK version the plugin was built against, `major.minor.patch` (a `-` or `+` suffix is allowed). The host loads the plugin only when the major equals the major of its `PluginSdk.Version` (`1.2.0`) and the minor is not above its minor: the SDK assembly binds by major.minor, so a plugin built against SDK `1.1` cannot load in a `1.0` host. |
 | `description` | no | string | At most 2000 characters. Read and bounded, not shown yet. |
 | `ui` | no | object | The UI half; see below. |
 | `backend` | no | object | The backend; see below. |
@@ -222,6 +225,9 @@ A command id is 1 to 128 characters with no whitespace, wherever it is declared 
 | `group` | no | The palette group, and the toolbar group in Settings > Toolbar. Default empty. |
 | `shortcut` | no | Display text only: the palette shows it next to the command. This host does not bind it to a key. |
 
+The **Plugins** menu groups commands by their owning plugin. The submenu uses the plugin's display name
+and adds its ID when names collide or the name is **Pinned**. A command's `group` still controls its palette category.
+
 The entry type handles every command in `ICommandHandler.ExecuteAsync`, on the UI thread, with the active folder and
 selection (`PluginCommandContext`; see [Data types](#data-types)). Commands need a `ui` assembly: the reader accepts
 them without one, but running one marks the plugin Load failed. A command of an entry type that does not implement
@@ -248,10 +254,13 @@ public async Task ExecuteAsync(PluginCommandContext context, CancellationToken c
 ]
 ```
 
-Each entry is a submenu, titled `group`, appended after SumaFile's own entries. `items[].command` names a command the
-plugin declares in `commands` (the reader checks only its grammar; an undeclared command fails when it runs);
-`items[].label` is required. An item whose `when` is false is hidden, and a submenu whose items are all hidden is
-hidden too. Without `when` the item always shows.
+Each entry contributes a submenu titled `group`. Plugins with `"group": "Inspect"` share one submenu under the same
+parent. SumaFile combines their visible commands in layout order at the first visible group's position. Each plugin
+keeps its own layout entry and command IDs. A user-created submenu named Inspect stays separate.
+
+`items[].command` names a command the plugin declares in `commands`. The reader checks only its grammar, so an
+undeclared command fails when it runs. `items[].label` is required. An item whose `when` is false is hidden, and a
+submenu whose items are all hidden is hidden too. Without `when` the item always shows.
 
 #### `when` expressions
 
@@ -284,11 +293,11 @@ evaluating a `when` never asks a provider.
 | `command` | yes | Names a command the plugin declares in `commands`. As for context-menu items, the reader checks only its grammar, and an undeclared command fails when it runs. A command appears at most once in `toolbar` (`The toolbar command '<c>' is declared more than once in contributions.toolbar.`). |
 | `label` | yes | The button's text and tooltip. |
 | `glyph` | no | An icon character from SumaFile's icon font (Segoe Fluent Icons), at most 8 characters. Default empty. |
-| `placement` | no | `primary` (on the toolbar) or `overflow` (in the overflow menu, the default). |
-| `when` | no | Hides the button while it is false, evaluated for the active pane's selection. A button that toggles a panel stays visible while its panel is shown, so the user can always hide it. |
+| `placement` | no | `primary` offers a pin in **Plugins → Pinned**. The default, `overflow`, leaves the command unpinned. |
+| `when` | no | Hides the pin while it is false, evaluated for the active pane's selection. A panel pin stays visible while its panel is shown, so the user can always hide it. |
 
-Users arrange plugin buttons like SumaFile's own in Settings > Toolbar, where a button is listed under its command's
-`group`. A saved toolbar keeps a plugin button while the plugin is absent.
+Users arrange plugin pins in **Settings → Toolbar**, where each action is listed under its command's
+`group`. The saved toolbar arrangement keeps a pin in place while its plugin is absent.
 
 ### `sidebar`
 
@@ -330,7 +339,7 @@ public object CreateSidebarSection(PluginSidebarSectionRequest request) =>
 | `provider` | yes | Passed to the provider in the request. |
 | `placement` | no | `bottom` (the default) or `right` of the file list. |
 | `detachable` | no | Whether the host offers to move the panel into its own window. Default `false`. |
-| `command` | no | A command the plugin declares in `commands`; an undeclared one makes the manifest invalid, as for `sidebar`. A command belongs to at most one panel. The host handles the command itself: run from the palette or a menu it shows the panel, its toolbar button toggles the panel, and `ExecuteAsync` never receives it. |
+| `command` | no | A command the plugin declares in `commands`. An undeclared command makes the manifest invalid, as for `sidebar`. A command belongs to at most one panel. The host handles it directly. Its ordinary menu or palette entry shows the panel. Its **Plugins → Pinned** entry toggles the panel. `ExecuteAsync` never receives it. |
 
 Panels need a `ui` assembly. The host draws the chrome (title, dock-or-window toggle, close button, resize grip) and
 shows one plugin panel at a time. The entry type implements `IPanelProvider`; `CreatePanel(PluginPanelRequest(PanelId,
@@ -488,13 +497,14 @@ folder:
   <EnableDynamicLoading>true</EnableDynamicLoading>
 </PropertyGroup>
 <ItemGroup>
-  <PackageReference Include="SumaFile.PluginSdk" Version="1.1.0" ExcludeAssets="runtime" PrivateAssets="all" />
+  <PackageReference Include="SumaFile.PluginSdk" Version="1.2.0" ExcludeAssets="runtime" PrivateAssets="all" />
 </ItemGroup>
 ```
 
-The repository packs the package but does not publish it: outside this repository, pack it from a SumaFile checkout
-and add it as a local source (see [Packages](#packages)); inside this repository the template uses a project
-reference instead. A plugin that builds WinUI elements targets `net10.0-windows10.0.19041.0` and also references
+For a standalone project, pack the SDK from a SumaFile checkout and add the package
+directory as a [local source](#packages). In `sumafile-plugins` the build supplies the packed SDK
+assembly to the template at compile time.
+A plugin that builds WinUI elements targets `net10.0-windows10.0.19041.0` and also references
 `Microsoft.WindowsAppSDK` and `Microsoft.Windows.SDK.BuildTools` compile-only, at the versions SumaFile ships
 ([Host-shared assemblies](#host-shared-assemblies)), as `plugins/git/ui/SumaFile.Git` does.
 
@@ -531,6 +541,23 @@ enabled (see [`commands`](#commands)).
 | `Panels` (`IPluginPanels`) | `ShowAsync(panelId, ct)`, `Hide(panelId)`, `IsVisible(panelId)` for the plugin's own panels. |
 | `Decorations` (`IPluginDecorations`) | `Invalidate()` asks the plugin's row decoration provider again. |
 
+Folder runs use a separate optional capability on `host.Dialogs`. Check for
+`IPluginFolderLabels`, then call `ConfirmLabelFolderAsync` with the active local
+folder, subfolder preference, automatic mode and cancellation token. The host
+asks before granting access and returns null on decline. Dispose the returned
+`IPluginLabelFolder` when the command ends. It implements `IPluginLabels` for
+that directory. Each submission is undoable. Navigating away invalidates
+the grant and resuming requires fresh confirmation.
+
+With SDK 1.2, check `host.Workspace is IPluginLabels labels` before offering label edits.
+`await labels.ListLabelsAsync(ct)` returns existing label IDs and names. After review, call
+`await labels.AddLabelsAsync(additions, ct)` once with one `PluginLabelAddition` per changed file.
+Pass the exact selected path and distinct `PluginLabel` values from the list. The host checks that
+each file is still selected, local and accessible and that each label still has the same name.
+It preserves previous assignments and returns the count of changed files. Undo and redo cover the
+whole batch. A submitted write runs to completion even if cancelled. Create definitions in Manage
+labels. This interface does not expose unselected paths or remove or rename labels.
+
 The host sets no deadline on `InvokeBackendAsync`, and cancelling its token only ends the wait: no `cancel` reaches the
 backend. A long backend operation therefore takes an operation id, and the plugin cancels it through its own method,
 or through a progress row (see [Cancellation](#cancellation)).
@@ -558,9 +585,11 @@ The values that cross the interfaces are positional records, apart from one enum
 | `PluginDecorationRequest` | `Provider` (the `provider` of `rowDecorations`), `FolderPath` (the listed folder) and `Paths` (the full paths of its listed rows). |
 | `PluginFolderDecorations` | `Rows` (a dictionary from row path to `RowDecoration`) and `FolderFlags` (a list of names); the static `Empty` has neither. |
 | `RowDecoration` | `Text`, and the optional `BrushKey` and `Tooltip`. |
+| `PluginLabel` | `Id` and `Name` of an existing label. |
+| `PluginLabelAddition` | `Path` of the selected file and `Labels` to add. |
 | `PluginWindowOptions` | `Title`, `Width` and `Height`. |
 | `PluginDialogResult` | The result of `ShowDialogAsync`: `Primary` or `Secondary` for those buttons, `None` for the close button or Escape, or when the host hid the dialog. |
-| `PluginSdk` | The constants `Version` (`1.1.0`, also the package version) and `Major` (`1`). |
+| `PluginSdk` | The constants `Version` (`1.2.0`, also the package version) and `Major` (`1`). |
 
 ### The `object` hand-off rule
 
@@ -692,22 +721,22 @@ Both clients send `plugin.handshake` as their first request. The host
 and file service identify the SumaFile display version in `hostVersion`.
 
 ```json
-{ "jsonrpc": "2.0", "id": 1, "method": "plugin.handshake", "params": { "pluginId": "com.example.tool", "hostVersion": "0.8.0", "sdkVersion": "1.1.0", "authToken": "<launch token>" } }
+{ "jsonrpc": "2.0", "id": 1, "method": "plugin.handshake", "params": { "pluginId": "com.example.tool", "hostVersion": "0.8.0", "sdkVersion": "1.2.0", "authToken": "<launch token>" } }
 ```
 
 The file service also sends `"client": "simplefile-service"` so a backend
 can distinguish its connection. A typical backend reply follows.
 
 ```json
-{ "jsonrpc": "2.0", "id": 1, "result": { "pluginId": "com.example.tool", "pluginVersion": "1.2.0", "sdkVersion": "1.1.0" } }
+{ "jsonrpc": "2.0", "id": 1, "result": { "pluginId": "com.example.tool", "pluginVersion": "1.2.0", "sdkVersion": "1.2.0" } }
 ```
 
 The reply's `pluginId` must match the manifest. Both clients expect
 `sdkVersion` as three dot-separated decimal numbers, each between 0 and
 2147483647, with no leading zeros, prefixes or suffixes. The major
 version must match the host and the minor must be no higher than the
-host's. Patch updates are compatible. With SDK 1.1.0, a backend using
-1.0.0 or 1.1.5 can connect. A backend requiring 1.2.0 cannot.
+host's. Patch updates are compatible. With SDK 1.2.0, a backend using
+1.0.0, 1.1.5 or 1.2.1 can connect. A backend requiring 1.3.0 cannot.
 Each client waits up to five seconds for the reply. Any other request
 before the handshake fails with `-32600`.
 
@@ -730,7 +759,7 @@ repeated data and exclude skipped files. The drive graph uses that counter.
 Leave it null if the provider reports only overall completion. The original
 four-argument constructor and deconstruction signature are unchanged.
 A retry applies only to the unfinished part of
-the same request in that session. The [remote plugin](../plugins/remote/ui/SumaFile.Remote/RemotePlugin.Panes.cs)
+the same request in that session. The [remote plugin](https://github.com/conniecombs/sumafile-plugins/blob/main/plugins/remote/ui/SumaFile.Remote/RemotePlugin.Panes.cs)
 is a working example.
 
 ### Requests and routing
@@ -933,7 +962,7 @@ Implement [Framing](#framing), [Handshake](#handshake), [Cancellation](#cancella
 1. Parse `--pipe-name` and `--data-dir`; read the [launch token](#launch-token) when one is announced; create
    `\\.\pipe\<name>` as the first instance (and more instances as clients connect, when `acceptsMultipleClients` is
    `true`).
-2. Read frames in a loop. Answer `plugin.handshake` with `pluginId`, `pluginVersion` and `sdkVersion` `1.1.0` when it
+2. Read frames in a loop. Answer `plugin.handshake` with `pluginId`, `pluginVersion` and `sdkVersion` `1.2.0` when it
    carries the launch token (or when there is none), and answer every other request before it with `-32600`.
 3. Run each request concurrently and keep reading; reply with the request's `id`.
 4. Keep a backend-wide set of in-flight operation ids and their cancel flags.
@@ -1098,7 +1127,14 @@ file against its scanned digest before using the regular installer. The
 plugin's manifest, signature state and requested access remain subject
 to the same review as installation from a file.
 
-The examples [File mix](../plugins/file-mix) and [Text inspector](../plugins/text-inspector)
+[Intelligent Auto-Tagger](REFERENCE.md#intelligent-auto-tagger) uses SDK 1.2's
+`IPluginLabels` and `IPluginFolderLabels` for selections and explicitly approved
+folder runs. Each changed group is one undoable edit. Version 0.2.1 lets users choose
+up to five automatic labels per photo. Automatic commands remain off by default,
+and a user who enables them starts with a one-label limit. The plugin embeds the
+model manifest in its assembly. The weights and tokenizer live outside the catalog and installer.
+
+The examples [File Mix](https://github.com/conniecombs/sumafile-plugins/tree/main/plugins/file-mix) and [Text Inspector](https://github.com/conniecombs/sumafile-plugins/tree/main/plugins/text-inspector)
 contain a manifest, a managed assembly and its dependency descriptor.
 A managed UI that has no file-based dependencies can opt into
 `"loadFromMemory": true` within `ui` so its assembly file can be replaced
@@ -1141,7 +1177,8 @@ the plugin first, clears its stored approval, and keeps its settings and its `pl
 
 ## The plugin template
 
-`templates/sumafile-plugin` is a copyable starter, `com.example.template`, with both halves:
+Copy [`templates/sumafile-plugin`](https://github.com/conniecombs/sumafile-plugins/tree/main/templates/sumafile-plugin)
+from the plugin repository to start with `com.example.template`. It includes the following files.
 
 - `plugin.json`: one command (**Example: echo the greeting**), one declarative setting (**Greeting**) and a
   `first-call` backend;
@@ -1151,18 +1188,27 @@ the plugin first, clears its stored approval, and keeps its settings and its `pl
   length }`, with handler tests on `HostClient::fake`;
 - `stage.ps1`: builds both halves and stages `target\template-plugins\com.example.template`.
 
-Inside this repository the template builds with everything else (the backend is a Cargo workspace member, the UI
-project is in `src-winui/SimpleFile.sln`), and `SimpleFile.Tests` loads it through the real plugin host. To try it in
-SumaFile, stage it, point `SUMAFILE_PLUGIN_ROOTS` at `target\template-plugins`, start SumaFile and enable it. Its
-README, `templates/sumafile-plugin/README.md`, has the template's own commands for building, staging, loading,
-signing and packaging it, the names to change when renaming it, and the template's steps for a copy outside this
-repository; the rules behind those steps are in this guide ([Trust and consent](#trust-and-consent),
-[Signing](#signing), [Packaging and installing a `.sfplugin`](#packaging-and-installing-a-sfplugin),
-[Packages](#packages)).
+The backend belongs to the plugin repository’s Cargo workspace and the UI project
+to `SumaFile.Plugins.sln`. SumaFile’s tests load the staged template through the
+real plugin host. To try it yourself, run these commands in a separate
+`sumafile-plugins` checkout.
+
+```powershell
+node scripts/build.mjs --sdk-only
+pwsh -NoProfile -ExecutionPolicy Bypass -File templates\sumafile-plugin\stage.ps1
+$env:SUMAFILE_PLUGIN_ROOTS = (Resolve-Path target\template-plugins).Path
+```
+
+Start SumaFile from that PowerShell session, review the plugin and enable it.
+The override replaces the default plugin roots. Remove it after testing with
+`Remove-Item Env:SUMAFILE_PLUGIN_ROOTS`. The [template guide](https://github.com/conniecombs/sumafile-plugins/tree/main/templates/sumafile-plugin)
+covers renaming, signing, packaging and standalone builds.
 
 ## Worked examples
 
-The repository holds five complete plugins. Each has a `plugin.json` to read beside its code:
+Read each `plugin.json` beside the corresponding implementation in
+[sumafile-plugins](https://github.com/conniecombs/sumafile-plugins). The final example, Hello,
+is part of SumaFile’s host tests.
 
 - **The template**, `templates/sumafile-plugin` (`com.example.template`): the smallest plugin with both halves. One
   command, one declarative setting and a `first-call` backend with one method (see
@@ -1180,6 +1226,10 @@ The repository holds five complete plugins. Each has a `plugin.json` to read bes
   `toolbar` button whose `when` read `folderFlag(inRepository)` and `hasDecoration`, a detachable panel with its
   command, a setting with `migrateFrom`, and a `startup` backend whose fetch, pull and push open Transfers rows.
   `plugins/git/protocol.json` documents the backend's methods.
+- **Text Inspector** and **File Mix**, `plugins/text-inspector` and `plugins/file-mix`, show how to
+  package managed commands without a backend.
+- **Intelligent Auto-Tagger**, `plugins/intelligent-auto-tagger`, shows local inference, folder approval,
+  resumable work, and undoable label assignments.
 - **The Hello fixture**, `src-winui/SimpleFile.Tests/Fixtures/HelloPlugin` (`com.sumafile.hello`) with the backend
   `crates/hello-plugin-backend`: the test plugin of SumaFile's own test suite. It declares all eight contribution
   kinds and its entry type implements all six interfaces of the [Interfaces](#interfaces) table; its backend serves a
@@ -1188,21 +1238,27 @@ The repository holds five complete plugins. Each has a `plugin.json` to read bes
 
 ### Building and staging the bundled plugins
 
-The 7-Zip, FTP/SFTP and Git plugins ship with SumaFile. `npm run build:plugins` (`scripts/build-plugins.ps1`) builds
-and stages them:
+From SumaFile, run `npm run build:plugins`. Both `npm run dev:winui` and
+`npm run build:winui` run that step automatically.
 
-1. It builds the three backends with `cargo build --locked` and the FTP/SFTP and Git UI projects with `dotnet build`,
-   in Debug unless the script gets `-Configuration Release`.
-2. It writes one folder per plugin under `target\plugins\<plugin id>\`: `plugin.json`, the backend executable and,
-   for a plugin with a UI half, its UI assembly, its model assembly and the `.deps.json`. The 7-Zip folder also gets
-   the bundled 7-Zip files from `third_party\7zip\win-x64`.
-3. It writes `target\plugins\bundled.json` from the staged `plugin.json` files and checks the staged root.
+1. The build reads [plugins.lock.json](../plugins.lock.json), retrieves the Debug
+   ZIP from the cache or pinned URL and checks its SHA-256 before extraction.
+2. SumaFile checks the IDs, versions, manifests, files and marketplace archives.
+   It creates its own `bundled.json` from the three verified bundled manifests.
+3. The Debug import writes `target/plugin-stage/Debug/plugins` for 7-Zip, Remote and Git
+   and `target/plugin-stage/Debug/marketplace` for Text Inspector, File Mix and Intelligent
+   Auto-Tagger. The Debug app replaces each bundled plugin folder while preserving
+   user-installed plugins and data. The test server and template stay in
+   `target/plugin-stage/Debug/test-tools`, outside the app.
+4. Release builds import the pinned Release ZIP into `target/plugin-stage/Release`.
+   CI and Release reject local source overrides.
 
-`npm run dev:winui` runs it before it starts the app. A Debug build of `SimpleFile.App` copies `target\plugins` into
-the `plugins` folder of its output folder when `target\plugins\bundled.json` exists, replacing each staged plugin
-folder whole. The release build (`scripts/build-winui-release.ps1`) stages the same three plugins from Release builds
-into the release payload's `plugins` folder. Both use the functions and the file lists in
-`scripts/lib/plugin-staging.ps1`.
+Run `npm run plugins:verify` to check the Debug import. `npm run build:plugins -- -Test`
+also tests the pinned source and compares it with the Debug archive. For local
+Debug builds from Git, use `npm run build:plugins -- -Source ..\sumafile-plugins`
+with a repository containing the pinned commit. See the
+[build instructions](development/README.md#build-the-plugins) and
+[backup and restore plan](development/PLUGIN_REPOSITORY_PLAN.md#source-backups-and-offline-builds).
 
 ## Packages
 
@@ -1210,7 +1266,7 @@ The repository packs the SDK and the helper crate but publishes neither: no npm 
 to nuget.org or crates.io, and `scripts/tests/plugin-crates-package.test.mjs` fails if one does.
 
 - **`SumaFile.PluginSdk`** (NuGet), from `src-winui/SimpleFile.PluginSdk`. `npm run pack:sdk` (`dotnet pack
-  src-winui/SimpleFile.PluginSdk -c Release -o target/packages`) writes `target/packages/SumaFile.PluginSdk.1.1.0.nupkg`
+  src-winui/SimpleFile.PluginSdk -c Release -o target/packages`) writes `target/packages/SumaFile.PluginSdk.1.2.0.nupkg`
   with `lib/net10.0-windows7.0/SimpleFile.PluginSdk.dll`, its XML documentation and `README.md`. The package version
   is the SDK contract version, `PluginSdk.Version`; the assembly keeps the name `SimpleFile.PluginSdk`. CI runs the
   pack after the WinUI tests.
@@ -1221,7 +1277,7 @@ to nuget.org or crates.io, and `scripts/tests/plugin-crates-package.test.mjs` fa
 
 A plugin outside this repository therefore builds against a local SumaFile checkout (`<checkout>`):
 
-1. Run `npm run pack:sdk` in the checkout; it writes `<checkout>/target/packages/SumaFile.PluginSdk.1.1.0.nupkg`.
+1. Run `npm run pack:sdk` in the checkout; it writes `<checkout>/target/packages/SumaFile.PluginSdk.1.2.0.nupkg`.
 2. Add a `nuget.config` beside the plugin's project (or any folder above it) with that folder as a package source,
    here for a checkout in `C:\src\SumaFile`:
 
@@ -1234,17 +1290,16 @@ A plugin outside this repository therefore builds against a local SumaFile check
    </configuration>
    ```
 
-3. Reference the package compile-only, as in [Project setup](#project-setup) (the template's in-repository
-   `ProjectReference` has `<Private>false</Private>` and `<ExcludeAssets>runtime</ExcludeAssets>`; the package
-   reference is its equivalent), then run `dotnet restore --force-evaluate` when the project has a
-   `packages.lock.json`:
+3. Replace the template’s compile-only SDK assembly reference with the
+   package reference below. If your project has a `packages.lock.json`, run
+   `dotnet restore --force-evaluate` to update it.
 
    ```xml
-   <PackageReference Include="SumaFile.PluginSdk" Version="1.1.0" ExcludeAssets="runtime" PrivateAssets="all" />
+   <PackageReference Include="SumaFile.PluginSdk" Version="1.2.0" ExcludeAssets="runtime" PrivateAssets="all" />
    ```
 
    NuGet caches a package by id and version: after packing the SDK again at the same version, delete
-   `%USERPROFILE%\.nuget\packages\sumafile.pluginsdk\1.1.0` before restoring.
+   `%USERPROFILE%\.nuget\packages\sumafile.pluginsdk\1.2.0` before restoring.
 4. Take the crate by path, in `[dependencies]` and, with `features = ["test-support"]`, in `[dev-dependencies]`. It
    finds `simplefile-ipc` in the checkout by itself, and it needs Rust 1.98.0 or newer (the checkout's
    `rust-toolchain.toml` does not apply outside it):
@@ -1253,8 +1308,8 @@ A plugin outside this repository therefore builds against a local SumaFile check
    sumafile-plugin = { path = "<checkout>/crates/sumafile-plugin" }
    ```
 
-The template's README, `templates/sumafile-plugin/README.md` ("Outside this repository"), lists the same steps with
-the template's file names.
+The [standalone template instructions](https://github.com/conniecombs/sumafile-plugins/tree/main/templates/sumafile-plugin#outside-this-repository)
+list the steps with the template’s file names.
 
 ## Plugin states and troubleshooting
 

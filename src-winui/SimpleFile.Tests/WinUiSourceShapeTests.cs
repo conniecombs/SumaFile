@@ -54,12 +54,14 @@ public class WinUiSourceShapeTests
         Assert.Contains("ColumnResizeTarget", mainWindow);
         Assert.Contains("Size Column to Fit", mainWindow);
         // The column picker: a toggle per column and the presets, on the header's and the list background's menus.
-        Assert.Contains("new ToggleMenuFlyoutItem", mainWindow);
-        Assert.Contains("Text = \"Presets\"", mainWindow);
+        var picker = File.ReadAllText(Path.Combine(root, "SimpleFile.App", "ColumnPickerView.cs"));
+        Assert.Contains("ColumnPickerView.Items(workspace.ColumnsFor(pane)", mainWindow);
+        Assert.Contains("new ToggleMenuFlyoutItem", picker);
+        Assert.Contains("Text = \"Presets\"", picker);
         Assert.Contains("Text = \"Columns\"", mainWindow);
         Assert.Contains("workspace.SetColumnVisible(", mainWindow);
         var settingsMarkup = File.ReadAllText(Path.Combine(root, "SimpleFile.App", "SettingsWindow.xaml"));
-        Assert.Contains("ColumnLayout.PresetLabel(preset)", mainWindow);
+        Assert.Contains("ColumnLayout.PresetLabel(preset)", picker);
         foreach (var key in SimpleFile.Core.ColumnLayout.Presets.Keys)
             Assert.Contains($"Content=\"{SimpleFile.Core.ColumnLayout.PresetLabel(key)}\" Tag=\"{key}\"", settingsMarkup);
         Assert.Contains("workspace.ApplyColumnPreset(", mainWindow);
@@ -253,7 +255,9 @@ public class WinUiSourceShapeTests
         Assert.Contains("view.DetailsFileList.UpdateLayout()", layout);
         Assert.Contains("ResetHiddenListHorizontalScroll(view.FileList)", layout);
         Assert.Contains("scroller.ChangeView(0, null, null, disableAnimation: true)", layout);
-        Assert.Contains("ScrollViewer.SetHorizontalScrollMode", mainWindow);
+        var presentation = File.ReadAllText(Path.Combine(root, "SimpleFile.App", "FileListPresentation.cs"));
+        Assert.Contains("ScrollViewer.SetHorizontalScrollMode", presentation);
+        Assert.Contains("ScrollMode.Disabled", presentation);
         Assert.Contains("ScrollMode.Disabled", layout);
         Assert.Contains("ScrollBar scrollBar", layout);
         Assert.DoesNotContain("HookFileListColumnScroll", mainWindow);
@@ -301,18 +305,21 @@ public class WinUiSourceShapeTests
         var metrics = File.ReadAllText(Path.Combine(root, "SimpleFile.App", "FileTileLayoutMetrics.cs"));
         var fileRowView = File.ReadAllText(Path.Combine(root, "SimpleFile.App", "FileRowView.xaml.cs"));
         var mainWindow = ReadMainWindowSource(Path.Combine(root, "SimpleFile.App"));
+        var presentation = File.ReadAllText(Path.Combine(root, "SimpleFile.App", "FileListPresentation.cs"));
         var app = File.ReadAllText(Path.Combine(root, "SimpleFile.App", "App.xaml"));
 
         Assert.Contains("StackedIconThreshold = 128", metrics);
         Assert.Contains("ContainerHeightFor", metrics);
         Assert.Contains("UsesStackedLayout", fileRowView);
         Assert.Contains("RebuildStackedTileLayout(iconSize)", fileRowView);
-        Assert.Contains("TileItemStyleFor(iconSize)", mainWindow);
-        Assert.Contains("ContainerWidthFor(normalized)", mainWindow);
-        Assert.Contains("ApplyTileItemsPanelMetrics(list, iconSize)", mainWindow);
-        Assert.Contains("FindDescendant<ItemsWrapGrid>(list)", mainWindow);
-        Assert.Contains("panel.ItemWidth", mainWindow);
-        Assert.Contains("panel.ItemHeight", mainWindow);
+        Assert.Contains("_fileListPresentation.Apply(PrimaryFileList, primaryView, primaryIconSize)", mainWindow);
+        Assert.Contains("_fileListPresentation.Apply(SecondaryFileList, secondaryView, secondaryIconSize)", mainWindow);
+        Assert.Contains("TileItemStyleFor(iconSize)", presentation);
+        Assert.Contains("ContainerWidthFor(normalized)", presentation);
+        Assert.Contains("ApplyTileItemsPanelMetrics(list, iconSize)", presentation);
+        Assert.Contains("VisualDescendants.Find<ItemsWrapGrid>(list)", presentation);
+        Assert.Contains("panel.ItemWidth", presentation);
+        Assert.Contains("panel.ItemHeight", presentation);
         Assert.Contains("HorizontalContentAlignment\" Value=\"Left", app);
         Assert.DoesNotContain("<Setter Property=\"Width\" Value=\"236\" />", app);
     }
@@ -461,7 +468,6 @@ public class WinUiSourceShapeTests
         var appRoot = Path.Combine(root, "SimpleFile.App");
         var settingsXaml = File.ReadAllText(Path.Combine(appRoot, "SettingsWindow.xaml"));
         var settingsCode = ReadSettingsWindowSource(appRoot);
-        var dialogService = File.ReadAllText(Path.Combine(appRoot, "FileOperationDialogService.cs"));
         var mainWindowXaml = File.ReadAllText(Path.Combine(appRoot, "MainWindow.xaml"));
         var mainWindowCode = ReadMainWindowSource(appRoot);
         var shortcutBinder = File.ReadAllText(Path.Combine(appRoot, "MainWindow.Shortcuts.cs"));
@@ -478,8 +484,6 @@ public class WinUiSourceShapeTests
         Assert.Contains("<NavigationView", settingsXaml);
         Assert.Contains("SettingsNavigation", settingsCode);
         Assert.Contains("SecondaryWindowChrome.Apply(this, \"Settings\"", settingsCode);
-        Assert.Contains("new SettingsWindow", dialogService);
-        Assert.Contains("LoadSettingsAsync(fileOps, workspace.Settings", dialogService);
         Assert.Contains("SettingsWindow.SettingsState.cs", Directory.EnumerateFiles(appRoot, "SettingsWindow*.cs").Select(Path.GetFileName));
         Assert.Contains("SettingsWindow.Tools.cs", Directory.EnumerateFiles(appRoot, "SettingsWindow*.cs").Select(Path.GetFileName));
         Assert.DoesNotContain("GetSettingOrDefaultAsync", settingsCode);
@@ -492,7 +496,7 @@ public class WinUiSourceShapeTests
     }
 
     [Fact]
-    public void GitUi_LivesOnlyInTheGitPlugin()
+    public void GitUi_StaysOutOfTheHost()
     {
         // Phase 4 moved Git to the com.sumafile.git plugin. Its "complete disable" is
         // pinned by behaviour tests (GitWorkbenchControllerTests and the Task 16 smoke),
@@ -535,8 +539,14 @@ public class WinUiSourceShapeTests
         var mainWindowXaml = File.ReadAllText(Path.Combine(root, "SimpleFile.App", "MainWindow.xaml"));
         Assert.DoesNotContain("GitPanel", mainWindowXaml);
         Assert.DoesNotContain("GitToggleButton", mainWindowXaml);
+    }
+
+    [Fact]
+    [Trait("Category", "PluginSource")]
+    public void GitUi_WorkbenchBelongsToThePlugin()
+    {
         Assert.True(
-            File.Exists(Path.Combine(root, "..", "plugins", "git", "ui", "SumaFile.Git", "Views", "GitWorkbenchPanel.cs")),
+            File.Exists(Path.Combine(PluginTestInputs.SourceRoot, "plugins", "git", "ui", "SumaFile.Git", "Views", "GitWorkbenchPanel.cs")),
             "The Git workbench must live in the Git plugin.");
     }
 
@@ -1240,7 +1250,7 @@ public class WinUiSourceShapeTests
         string[] ordered =
         [
             "timer.Lap(\"plugins-begin\")",
-            "new PluginManager(",
+            "var manager = CreatePluginManager(fileOps, pending, cts);",
             "timer.Lap(\"plugins-manager-built\")",
             "await pending.Scan",
             "timer.Lap(\"plugins-scan-awaited\")",
@@ -1258,6 +1268,10 @@ public class WinUiSourceShapeTests
             Assert.True(positions[index - 1] < positions[index], $"'{ordered[index - 1]}' must come before '{ordered[index]}'.");
         }
 
+        var factory = MethodBody(plugins, "PluginManager CreatePluginManager(");
+        Assert.Equal(1, CountOccurrences(factory, "new PluginManager("));
+        Assert.DoesNotContain("DiscoverAsync(", factory);
+        Assert.DoesNotContain("StartStartupBackends(", factory);
         Assert.Equal(1, CountOccurrences(body, "ApplyPluginContributions();"));
         Assert.Equal(1, CountOccurrences(plugins, "Changed += OnPluginsChanged"));
         Assert.Equal(1, CountOccurrences(plugins, "StartStartupBackends()"));
@@ -1335,15 +1349,23 @@ public class WinUiSourceShapeTests
     }
 
     [Fact]
-    public void PrimaryToolbar_RendersOnlyTheVisibleItems()
+    public void ClassicNavigation_SeparatesBuiltInControlsFromAvailablePluginPins()
     {
-        // A saved toolbar keeps an absent plugin's item; only the catalog-known items are drawn.
+        // Missing plugin offers stay in the saved layout. Only installed actions with a command reach Plugins → Pinned.
         var root = FindRepoRoot();
         var surface = File.ReadAllText(Path.Combine(root, "SimpleFile.App", "MainWindow.CommandSurface.cs"));
         var body = MethodBody(surface, "private void ApplyCommandSurfaceLayout(");
 
-        Assert.Contains("in layout.VisibleItems()", body);
+        Assert.Contains("in ClassicNavigation.Controls", body);
+        Assert.Contains("ToolbarActionCatalog.Find(id)", body);
+        Assert.Contains("AddPrimaryToolbarElement(id, button);", body);
         Assert.DoesNotContain("layout.PrimaryToolbar", body);
+        var catalog = File.ReadAllText(Path.Combine(root, "SimpleFile.Core", "ClassicMenuCatalog.cs"));
+        Assert.Contains("new(\"Pinned\", PinnedActions(pins, commands, scope, canRun))", catalog);
+        var pins = MethodBody(catalog, "private static IReadOnlyList<ClassicMenuItem> PinnedActions(");
+        Assert.Contains("pins.Layout.PrimaryToolbar.Where(item => item.IsCommand)", pins);
+        Assert.Contains("!actions.TryGetValue(item.Id, out var action)", pins);
+        Assert.Contains("!commands.ContainsKey(item.Id)) continue;", pins);
     }
 
     [Fact]
@@ -1383,7 +1405,7 @@ public class WinUiSourceShapeTests
         var plugins = File.ReadAllText(Path.Combine(root, "SimpleFile.App", "PluginIntegrationController.cs"));
         Assert.Contains("SyncPluginPanels(enabled);", MethodBody(plugins, "void ApplyPluginContributions("));
         Assert.Contains("ClearPluginPanels();", MethodBody(plugins, "async Task DisposePluginsAsync("));
-        Assert.Contains("PanelsFor = ", MethodBody(plugins, "async Task InitializePluginsAsync("));
+        Assert.Contains("PanelsFor = ", MethodBody(plugins, "PluginManager CreatePluginManager("));
     }
 
     [Fact]
@@ -1433,9 +1455,9 @@ public class WinUiSourceShapeTests
     }
 
     [Fact]
-    public void PanelCommands_ShowFromCommandsAndToggleFromTheToolbar()
+    public void PanelCommands_ShowFromCommandsAndToggleFromPinnedEntries()
     {
-        // A panel's command shows it from the palette, a menu or RunAppCommandAsync, and its toolbar button toggles it.
+        // A panel's ordinary command shows it. Its pinned entry toggles it.
         // The plugin's ICommandHandler never receives a panel command.
         var root = FindRepoRoot();
         var plugins = File.ReadAllText(Path.Combine(root, "SimpleFile.App", "PluginIntegrationController.cs"));
@@ -1448,38 +1470,50 @@ public class WinUiSourceShapeTests
         Assert.True(command > show, "RunPluginCommandAsync must consult the panels before it runs the plugin's command.");
         Assert.Contains("return;", run[show..command]);
 
-        var surface = File.ReadAllText(Path.Combine(root, "SimpleFile.App", "MainWindow.CommandSurface.cs"));
-        var click = MethodBody(surface, "private async void OnGeneratedToolbarCommandClick(");
-        Assert.Contains("_panelHost.PanelForCommand(", click);
-        Assert.Contains("TogglePluginPanelAsync(", click);
-        Assert.Contains("RefreshPluginPanelToggleButtons();", MethodBody(surface, "private void ApplyPrimaryToolbarCommandVisibility("));
+        var menu = File.ReadAllText(Path.Combine(root, "SimpleFile.App", "MainWindow.ClassicMenu.cs"));
+        Assert.Contains("InvokeClassicEntryAsync, DescribeClassicEntry", MethodBody(menu, "private void InstallClassicMenu("));
+        var click = MethodBody(menu, "internal Task InvokeClassicEntryAsync(");
+        var guard = click.IndexOf("!captured.CanDispatch(CaptureClassicMenu()?.Find(entry.Id, entry.IsPinned))", StringComparison.Ordinal);
+        var toggle = click.IndexOf("if (entry.Action == ClassicMenuAction.TogglePanel)", StringComparison.Ordinal);
+        Assert.True(guard >= 0 && toggle > guard, "Revalidate the captured pin before toggling its panel.");
+        Assert.Contains("return;", click[guard..toggle]);
+        Assert.Contains("await _panelHost.TogglePluginPanelAsync(entry.Id);", click[toggle..]);
+        Assert.Contains("else await RunAppCommandAsync(entry.Id);", click[toggle..]);
 
         var panels = File.ReadAllText(Path.Combine(root, "SimpleFile.App", "PluginPanelHost.cs"));
-        Assert.Contains("ApplyPluginPanelToggleChrome(", MethodBody(panels, "void RefreshPluginPanelToggleButtons("));
-        Assert.Contains("SetToggleChromeState(", MethodBody(panels, "void ApplyPluginPanelToggleChrome("));
+        var handler = MethodBody(panels, "internal Task TogglePluginPanelAsync(");
+        Assert.Contains("PanelForCommand(hostCommandId)", handler);
+        Assert.Contains("if (IsPluginPanelShown(panel))", handler);
+        Assert.Contains("HidePluginPanel();", handler);
+        Assert.Contains("ShowPluginPanelAsync(panel.PluginId, panel.PanelId)", handler);
     }
 
     [Fact]
-    public void PanelToggleChrome_SurvivesEveryToolbarBuildAndChromeRefresh()
+    public void PinnedPanelToggle_UsesCurrentStateForTextCheckAndAccessibleName()
     {
-        // ConfigureToolbarButton runs for every new toolbar button (a rebuild) and every chrome refresh, and resets the
-        // name, tooltip and background. It must end by drawing a panel's button as its toggle again, or "Hide <title>"
-        // is lost on any toolbar rebuild whose overflow set is unchanged.
+        // The same flyout item factory serves the full and compact menus on every opening.
         var root = FindRepoRoot();
-        var surface = File.ReadAllText(Path.Combine(root, "SimpleFile.App", "MainWindow.CommandSurface.cs"));
-        var configure = MethodBody(surface, "private void ConfigureToolbarButton(Button button, ToolbarAction action, bool showLabels)");
-        var toggle = configure.IndexOf("ApplyPluginPanelToggleChrome(button, ", StringComparison.Ordinal);
-        Assert.True(toggle >= 0, "ConfigureToolbarButton does not redraw a panel's toggle chrome.");
-        Assert.True(toggle > configure.LastIndexOf("AutomationProperties.SetName(button, ", StringComparison.Ordinal),
-            "The panel toggle chrome must be drawn after the action label's name.");
-        Assert.True(toggle > configure.LastIndexOf("ToolTipService.SetToolTip(button, ", StringComparison.Ordinal),
-            "The panel toggle chrome must be drawn after the action label's tooltip.");
+        var menu = File.ReadAllText(Path.Combine(root, "SimpleFile.App", "MainWindow.ClassicMenu.cs"));
+        var describe = MethodBody(menu, "private string DescribeClassicEntry(");
+        Assert.Contains("_panelHost.PanelForCommand(entry.Id)", describe);
+        Assert.Contains("(entry.IsChecked ? \"Hide \" : \"Show \") + panel.Title", describe);
+        var view = File.ReadAllText(Path.Combine(root, "SimpleFile.App", "ClassicMenuView.cs"));
+        var populate = MethodBody(view, "private void Populate(");
+        // ClassicMenuGroupingTests checks that the pinned entries reach this submenu path.
+        Assert.Contains("if (group.Submenu is { } title)", populate);
+        Assert.Contains("sub.Items.Add(Create(snapshot.Capture(entry)))", populate);
+        var create = MethodBody(view, "internal MenuFlyoutItem Create(");
+        Assert.Contains("var description = _describe(entry);", create);
+        Assert.Contains("new ToggleMenuFlyoutItem { IsChecked = entry.IsChecked }", create);
+        Assert.Contains("item.Text = entry.Action == ClassicMenuAction.TogglePanel ? description : entry.Label;", create);
+        Assert.Contains("Identify(item, (entry.IsPinned ? \"Pin.\" : \"Action.\") + entry.Id, description);", create);
+        Assert.Contains("AutomationProperties.SetName(element, name);", MethodBody(view, "private static void Identify("));
+        Assert.Contains("ToolTipService.SetToolTip(item, description);", create);
+        Assert.Contains("item.Tag = invocation;", create);
+        Assert.Contains("item.Click += OnItemClick;", create);
+        Assert.Contains("OnItemClick(object sender, RoutedEventArgs args) => _ = _invoke((MenuFlyoutItem)sender);", view);
 
-        // Both ApplyCommandSurfaceLayout branches reach ConfigureToolbarButton.
-        Assert.Contains("ConfigureToolbarButton(", MethodBody(surface, "private void RefreshPrimaryToolbarActionChrome(bool showLabels)"));
-        Assert.Contains("ConfigureToolbarButton(generated, ", MethodBody(surface, "private FrameworkElement? ToolbarElementFor("));
-
-        // Hello puts its panel toggle on the primary toolbar, so the UI smoke drives this path for real.
+        // Hello offers a primary pin, so the UI smoke drives this path for real.
         using var manifest = System.Text.Json.JsonDocument.Parse(File.ReadAllText(
             Path.Combine(root, "SimpleFile.Tests", "Fixtures", "HelloPlugin", "plugin.json")));
         Assert.Contains(manifest.RootElement.GetProperty("contributions").GetProperty("toolbar").EnumerateArray(), entry =>
@@ -1770,7 +1804,7 @@ public class WinUiSourceShapeTests
         Assert.Contains("ApplyRowDecorationSource();", MethodBody(plugins, "void ApplyPluginContributions("));
         Assert.Contains("ApplyRowDecorationSource();", MethodBody(plugins, "void OnPluginWorkspaceInitialized("));
         Assert.Contains("RowDecorations.SetSource(null)", MethodBody(plugins, "async Task DisposePluginsAsync("));
-        var options = MethodBody(plugins, "async Task InitializePluginsAsync(");
+        var options = MethodBody(plugins, "PluginManager CreatePluginManager(");
         Assert.Matches(@"InvalidateDecorations\s*=\s*\w+\s*=>\s*_\s*=\s*ObserveAsync\(", options);
     }
 
@@ -1811,32 +1845,38 @@ public class WinUiSourceShapeTests
     }
 
     [Fact]
-    public void PrimaryToolbar_HidesPluginActionsWhoseWhenIsFalse()
+    public void PinnedActions_KeepShownPanelsVisibleWhenTheSelectionStopsMatching()
     {
-        // Toolbar `when` reads the same request as menus; a panel toggle stays visible while its panel is shown, and the
-        // visibility is applied again after every workspace sync (which follows every decoration change).
+        // Reuse the active pane's selection and decorations on each capture, even if the overflow set hasn't changed.
         var root = FindRepoRoot();
-        var surface = File.ReadAllText(Path.Combine(root, "SimpleFile.App", "MainWindow.CommandSurface.cs"));
-        var visibility = MethodBody(surface, "private void ApplyPrimaryToolbarCommandVisibility(");
-        Assert.Contains("PluginToolbarWhenAllows(", visibility);
-        var when = MethodBody(surface, "private bool PluginToolbarWhenAllows(");
-        Assert.Contains("PluginMenuWhen.Evaluate(", when);
-        Assert.Contains("BuildContextMenuRequest(", when);
-        Assert.Contains("IsPluginPanelShownForCommand(", when);
+        var menu = File.ReadAllText(Path.Combine(root, "SimpleFile.App", "MainWindow.ClassicMenu.cs"));
+        var capture = MethodBody(menu, "private ClassicMenuSnapshot? CaptureClassicMenu(");
+        Assert.Contains("SelectedRowsForPane(pane)", capture);
+        Assert.Contains("BuildContextMenuRequest(rows, classicMenu: true)", capture);
+        Assert.Contains("new ClassicMenuPins(workspace.Settings.CommandSurface, ToolbarActionCatalog.All, _panelHost.Panels,", capture);
+        Assert.Contains("_panelHost.IsPluginPanelShownForCommand", capture);
+        Assert.Contains("ClassicMenuLayout.Project(PaletteCatalog(), scope, CanRun, pins, workspace.Settings.ShortcutOverrides)", capture);
+        var layout = File.ReadAllText(Path.Combine(root, "SimpleFile.Core", "ClassicMenuLayout.cs"));
+        Assert.Contains("ClassicMenuCatalog.Build(commands, scope, canRun, pins, shortcuts)", MethodBody(layout, "static ClassicMenuLayout Project("));
+        var catalog = File.ReadAllText(Path.Combine(root, "SimpleFile.Core", "ClassicMenuCatalog.cs"));
+        var pins = MethodBody(catalog, "private static IReadOnlyList<ClassicMenuItem> PinnedActions(");
+        Assert.Contains("var shown = toggle && pins.IsPanelShown(item.Id);", pins);
+        Assert.Contains("if (!shown && !PluginMenuWhen.Evaluate(action.When, action.PluginId!, scope)) continue;", pins);
+        Assert.Contains("toggle ? ClassicMenuAction.TogglePanel : ClassicMenuAction.Dispatch", pins);
+        Assert.Contains("canRun(item.Id, route), route, shown,", pins);
 
         var window = File.ReadAllText(Path.Combine(root, "SimpleFile.App", "MainWindow.xaml.cs"));
         var sync = MethodBody(window, "private void SyncFromWorkspaceCore()");
+        var apply = sync.IndexOf("ApplyCommandSurfaceLayout();", StringComparison.Ordinal);
         Assert.True(
-            sync.IndexOf("ApplyCommandSurfaceLayout();", StringComparison.Ordinal)
-                < sync.IndexOf("ApplyPrimaryOverflowVisibility(_primaryToolbarOverflow);", StringComparison.Ordinal),
+            apply >= 0 && apply < sync.IndexOf("ApplyPrimaryOverflowVisibility(_primaryToolbarOverflow);", StringComparison.Ordinal),
             "SyncFromWorkspaceCore does not apply the toolbar visibility after the command surface.");
     }
 
     [Fact]
-    public void PublishShownPluginPanel_RecomputesTheToolbarVisibility()
+    public void PublishShownPluginPanel_RefreshesNavigationAndEachFlyoutReadsFreshState()
     {
-        // A panel toggle with a `when` stays visible while its panel is shown. Showing or hiding a panel must recompute
-        // that visibility at once, not only redraw the toggle chrome and wait for the next workspace sync.
+        // The navigation strip refreshes when state is published. Pins are rebuilt when the flyout opens.
         var root = FindRepoRoot();
         var panels = File.ReadAllText(Path.Combine(root, "SimpleFile.App", "PluginPanelHost.cs"));
         var body = MethodBody(panels, "private void PublishShownPluginPanel(");
@@ -1847,11 +1887,33 @@ public class WinUiSourceShapeTests
         Assert.Contains("() => ApplyPrimaryOverflowVisibility(_primaryToolbarOverflow)", controls);
         Assert.True(key >= 0 && apply > key, "PublishShownPluginPanel must recompute the toolbar visibility after it publishes the state.");
 
-        // That pass redraws the toggles as well, so nothing is lost by not calling RefreshPluginPanelToggleButtons here.
-        var surface = File.ReadAllText(Path.Combine(root, "SimpleFile.App", "MainWindow.CommandSurface.cs"));
-        Assert.Contains("RefreshPluginPanelToggleButtons();", MethodBody(surface, "private void ApplyPrimaryToolbarCommandVisibility("));
         var window = File.ReadAllText(Path.Combine(root, "SimpleFile.App", "MainWindow.xaml.cs"));
         Assert.Contains("ApplyPrimaryToolbarCommandVisibility(overflowed);", MethodBody(window, "private void ApplyPrimaryOverflowVisibility("));
+        Assert.Contains("InstallClassicMenu();", window);
+        var menu = File.ReadAllText(Path.Combine(root, "SimpleFile.App", "MainWindow.ClassicMenu.cs"));
+        Assert.Contains("CaptureClassicMenu,", MethodBody(menu, "private void InstallClassicMenu("));
+        var view = File.ReadAllText(Path.Combine(root, "SimpleFile.App", "ClassicMenuView.cs"));
+        var heading = MethodBody(view, "private Button Heading(");
+        var opening = heading.IndexOf("flyout.Opening +=", StringComparison.Ordinal);
+        var clear = heading.IndexOf("ReleaseItems(flyout.Items);", StringComparison.Ordinal);
+        var capture = heading.IndexOf("_capture() is not { } snapshot", StringComparison.Ordinal);
+        Assert.True(opening >= 0 && clear > opening && capture > clear, "Every opening must replace the previous snapshot.");
+        Assert.Contains("Populate(flyout.Items, menu, snapshot)", heading[capture..]);
+        Assert.Contains("Populate(sub.Items, menu, snapshot)", heading[capture..]);
+        var closed = heading.IndexOf("flyout.Closed +=", StringComparison.Ordinal);
+        Assert.True(closed > capture, "Closing must retire the snapshot even if the flyout is never reopened.");
+        Assert.Contains("ReleaseItems(flyout.Items);", heading[closed..]);
+        var populate = MethodBody(view, "private void Populate(");
+        Assert.Contains("sub.PreviewKeyDown += OnArrow;", populate);
+        Assert.Contains("item.PreviewKeyDown += OnArrow;", populate);
+        var release = MethodBody(view, "private void ReleaseItems(");
+        var detach = release.IndexOf("entry.PreviewKeyDown -= OnArrow;", StringComparison.Ordinal);
+        Assert.True(detach >= 0 && detach < release.IndexOf("if (entry is", StringComparison.Ordinal),
+            "Detach keyboard navigation from both commands and submenus before releasing their snapshots.");
+        Assert.Contains("ReleaseItems(sub.Items);", release);
+        Assert.Contains("item.Click -= OnItemClick;", release);
+        Assert.Contains("item.Tag = null;", release);
+        Assert.Contains("items.Clear();", release);
     }
 
     [Fact]
@@ -1862,7 +1924,7 @@ public class WinUiSourceShapeTests
         // toolbar is rebuilt; the Settings save that follows writes them.
         var root = FindRepoRoot();
         var window = File.ReadAllText(Path.Combine(root, "SimpleFile.App", "MainWindow.xaml.cs"));
-        var construct = window[window.IndexOf("new FileOperationDialogService(", StringComparison.Ordinal)..];
+        var construct = window[window.IndexOf("new SettingsWindowHost(", StringComparison.Ordinal)..];
         construct = construct[..construct.IndexOf(");", StringComparison.Ordinal)];
         Assert.Contains("ApplySettingsCommandSurfaceLayout,", construct);
         Assert.DoesNotContain("            ApplyCommandSurfaceLayout,", construct);
@@ -1875,16 +1937,14 @@ public class WinUiSourceShapeTests
         Assert.True(apply.IndexOf("ApplyCommandSurfaceLayout();", StringComparison.Ordinal) > placements);
         Assert.Contains("if (added && save)", MethodBody(plugins, "private bool ApplyPluginToolbarPlacements("));
 
-        var dialogs = File.ReadAllText(Path.Combine(root, "SimpleFile.App", "FileOperationDialogService.cs"));
-        var show = MethodBody(dialogs, "public async Task ShowSettingsAsync(");
-        // What follows a change of the settings is one method, which Save, an import and an undone import all call:
-        // the toolbar is rebuilt in it.
-        Assert.Contains("_applyCommandSurfaceLayout();", MethodBody(dialogs, "private void ApplyChangedSettings("));
-        var applyTo = show.IndexOf("settingsWindow.ApplyTo(current.Settings);", StringComparison.Ordinal);
-        var applied = show.IndexOf("ApplyChangedSettings(current, listedWith);", applyTo, StringComparison.Ordinal);
-        // The workspace there is when Save is clicked (audit B20: a reconnect can replace it meanwhile).
-        Assert.True(applyTo >= 0 && applied > applyTo);
-        Assert.True(show.IndexOf("await current.SaveUiSettingsAsync(", StringComparison.Ordinal) > applied);
+        var host = File.ReadAllText(Path.Combine(root, "SimpleFile.App", "SettingsWindowHost.cs"));
+        // The smoke tests exercise the editor lifetime and saving across a reconnect.
+        // Keep this wiring check specific to reapplying the plugin toolbar before persistence.
+        Assert.Contains("applyCommandSurfaceLayout();", MethodBody(host, "private void ApplyChangedSettings("));
+        var save = host.IndexOf("settingsWindow.ApplyTo(current.Settings);", StringComparison.Ordinal);
+        Assert.True(save >= 0);
+        var applied = host.IndexOf("ApplyChangedSettings(current, listedWith);", save, StringComparison.Ordinal);
+        Assert.True(applied > save && host.IndexOf("await current.SaveUiSettingsAsync(", save, StringComparison.Ordinal) > applied);
     }
 
     [Fact]
@@ -1957,11 +2017,12 @@ public class WinUiSourceShapeTests
     }
 
     [Fact]
+    [Trait("Category", "PluginSource")]
     public void PluginUiSources_NeverResolveTempOrUserFolders()
     {
         // Plugin UI code runs in SumaFile's process: a temp or user folder it resolved itself would be outside the
         // installation folder. Backends get TMP and TEMP inside their data folder instead.
-        var pluginsFolder = Path.Combine(Path.GetDirectoryName(FindRepoRoot())!, "plugins");
+        var pluginsFolder = Path.Combine(PluginTestInputs.SourceRoot, "plugins");
         var sources = Directory.GetDirectories(pluginsFolder)
             .Select(plugin => Path.Combine(plugin, "ui"))
             .Where(Directory.Exists)
@@ -2008,13 +2069,13 @@ public class WinUiSourceShapeTests
         var remote = CopyTargetSteps(tests, "CopyRemotePluginFixture");
         var remoteRemove = Assert.Single(remote, step => step.Name == "RemoveDir");
         Assert.Equal(@"$(RemoteFixtureDest)plugins\com.sumafile.remote", remoteRemove.Directories);
-        Assert.Equal(@"Exists('$(_RepoTarget)plugins\com.sumafile.remote')", remoteRemove.Condition);
+        Assert.Null(remoteRemove.Condition);
         AssertRemovesBeforeEveryCopy(remote, "CopyRemotePluginFixture");
 
         var git = CopyTargetSteps(tests, "CopyGitPluginFixture");
         var gitRemove = Assert.Single(git, step => step.Name == "RemoveDir");
         Assert.Equal(@"$(GitFixtureDest)plugins\com.sumafile.git", gitRemove.Directories);
-        Assert.Equal(@"Exists('$(_RepoTarget)plugins\com.sumafile.git')", gitRemove.Condition);
+        Assert.Null(gitRemove.Condition);
         AssertRemovesBeforeEveryCopy(git, "CopyGitPluginFixture");
 
         foreach (var step in bundled.Concat(remote).Concat(git).Where(step => step.Name == "RemoveDir"))

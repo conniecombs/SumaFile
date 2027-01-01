@@ -1,3 +1,4 @@
+using System.Text.Json;
 using SimpleFile.Core;
 using SimpleFile.Ipc;
 using Xunit;
@@ -11,6 +12,13 @@ namespace SimpleFile.Tests;
 /// </summary>
 public class TransferDriveQueueTests
 {
+    private static int Limit(string key)
+    {
+        var path = Path.Combine(AppContext.BaseDirectory, "Fixtures", "transfer-limits.json");
+        using var fixture = JsonDocument.Parse(File.ReadAllText(path));
+        return fixture.RootElement.GetProperty(key).GetInt32();
+    }
+
     private sealed class Held
     {
         private readonly TaskCompletionSource _release = new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -61,8 +69,9 @@ public class TransferDriveQueueTests
     [Fact]
     public void FourTasksAreTheMostThatRunAtOnce()
     {
-        Assert.Equal(4, TransferManagerViewModel.DefaultMaxConcurrentTransfers);
-        Assert.Equal(4, new TransferManagerViewModel().MaxConcurrentTransfers);
+        Assert.Equal(4, Limit("defaultActive"));
+        Assert.Equal(TransferManagerViewModel.DefaultMaxConcurrentTransfers, Limit("defaultActive"));
+        Assert.Equal(Limit("defaultActive"), new TransferManagerViewModel().MaxConcurrentTransfers);
     }
 
     [Theory]
@@ -306,7 +315,8 @@ public class TransferDriveQueueTests
     [Fact]
     public Task PausedTasksCountAgainstTheLimitOfTheFileService() => FakeUiThread.Run(async () =>
     {
-        Assert.Equal(8, TransferManagerViewModel.ServiceTaskLimit);
+        Assert.Equal(8, Limit("serviceSlots"));
+        Assert.Equal(TransferManagerViewModel.ServiceTaskLimit, Limit("serviceSlots"));
         var manager = QueueByLetters();
         var held = Enumerable.Range(0, 10).Select(_ => new Held()).ToArray();
         // Ten copies, each within an SSD of its own: only the limits hold them back.
@@ -343,20 +353,69 @@ public class TransferDriveQueueTests
         await Task.WhenAll(copies.Select(copy => copy.CompletionTask));
     });
 
-    /// <summary>The app's number is the service's: its limit on transfers at once.</summary>
     [Fact]
-    public void TheLimitOfTheFileServiceIsTheOneItsSchedulerHas()
+    public Task TheFirstCurrentBlockerExplainsTheWaitAndIndependentJobsPassIt() => FakeUiThread.Run(async () =>
     {
-        var directory = new DirectoryInfo(AppContext.BaseDirectory);
-        while (directory is not null && !File.Exists(Path.Combine(directory.FullName, "Cargo.toml")))
-        {
-            directory = directory.Parent;
-        }
+        var manager = QueueByLetters();
+        manager.MaxConcurrentTransfers = 1;
+        var held = new Held();
+        var first = Copy(manager, held, @"H:\in", @"H:\out");
+        var lookup = new TaskCompletionSource<TransferDrive[]>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var resolver = manager.DriveResolver;
+        manager.DriveResolver = (_, _, _) => lookup.Task;
+        var overlap = Copy(manager, held, @"H:\second", @"H:\out\child");
+        manager.DriveResolver = resolver;
+        Assert.Equal("Checking transfer drives…", overlap.StatusDetailText);
+        manager.SetPaused(overlap, true);
+        Assert.Equal("Paused before starting", overlap.StatusDetailText);
+        lookup.SetResult([Drive(@"H:\", "hdd")]);
+        await WaitUntilAsync(() => overlap.Drives is not null);
+        Assert.False(overlap.IsWaitingForDestination);
+        Assert.Equal("Paused before starting", overlap.StatusDetailText);
+        manager.SetPaused(overlap, false);
+        Assert.True(overlap.IsWaitingForDestination);
+        Assert.Equal("Waiting for another transfer to finish", overlap.StatusDetailText);
 
-        Assert.NotNull(directory);
-        var scheduler = File.ReadAllText(Path.Combine(directory!.FullName, "crates", "simplefile-service", "src", "scheduler.rs"));
-        Assert.Contains($"const DEFAULT_TRANSFER_PERMITS: usize = {TransferManagerViewModel.ServiceTaskLimit};", scheduler);
-    }
+        var busy = Copy(manager, held, @"H:\third", @"H:\elsewhere");
+        var independent = Copy(manager, held, @"S:\next", @"T:\independent");
+        var later = Copy(manager, held, @"U:\last", @"V:\later");
+        Assert.Equal(@"Queued behind another transfer on H:\", busy.StatusDetailText);
+        Assert.Equal("Waiting to start", independent.StatusDetailText);
+        manager.MaxConcurrentTransfers = 2;
+        Assert.Equal(TransferOperationStatus.Running, independent.Status);
+        Assert.Equal(TransferOperationStatus.Queued, later.Status);
+        manager.SetPaused(first, true);
+        Assert.True(overlap.IsWaitingForDestination);
+        Assert.Equal(TransferOperationStatus.Running, busy.Status);
+        Assert.Equal(TransferOperationStatus.Queued, later.Status);
+        held.Release();
+        await Task.WhenAll(manager.Operations.Select(op => op.CompletionTask)).WaitAsync(TimeSpan.FromSeconds(5));
+    });
+
+    [Fact]
+    public Task SynchronousCompletionsDrainInOrderEvenWhenAStatusObserverEnqueuesMore() => FakeUiThread.Run(async () =>
+    {
+        var manager = QueueByLetters();
+        manager.MaxConcurrentTransfers = 1;
+        var held = new Held();
+        Copy(manager, held, @"H:\in", @"H:\out");
+        var started = new List<int>();
+        TransferOperationViewModel Add(int id) => manager.Enqueue([$@"S:\{id}"], $@"T:\{id}", false, (_, _) =>
+        {
+            started.Add(id);
+            return Task.FromResult(TransferOperationStatus.Completed);
+        });
+        var first = Add(0);
+        first.PropertyChanged += (_, args) =>
+        {
+            if (args.PropertyName == nameof(first.Status) && first.Status == TransferOperationStatus.Running) Add(32);
+        };
+        for (var i = 1; i < 32; i++) Add(i);
+        held.Release();
+        await WaitUntilAsync(() => manager.ActiveCount == 0 && manager.QueuedCount == 0);
+        Assert.Equal(Enumerable.Range(0, 33), started);
+        Assert.All(manager.Operations, job => Assert.Equal(TransferOperationStatus.Completed, job.Status));
+    });
 
     [Fact]
     public Task DriveLookupDeadlineCancelsTheRequestEvenWhenTheProviderNeverAnswers() => FakeUiThread.Run(async () =>

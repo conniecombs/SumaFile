@@ -356,7 +356,11 @@
     "get_app_version": { "params": null, "result": "string" },
     "get_app_about_info": { "params": null, "result": "AppAboutInfo" },
     "check_for_update": { "params": null, "result": "UpdateInfo?" },
-    "install_update": { "params": null, "result": "null" },
+    "install_checked_update": {
+      "params": { "version": "string", "channel": "string?", "url": "string", "sha256": "string", "size": "number", "installationSha256": "string?", "profileSha256": "string?", "transfersSha256": "string?" },
+      "result": "null",
+      "notes": "Match the installer and installationSha256 offered by check_for_update and the saved profileSha256 and transfersSha256 before download and again at launch. A missing digest requires a new handoff. Never fall back to the parameterless legacy command."
+    },
     "show_main_window": {
       "params": null,
       "result": "null",
@@ -377,5 +381,113 @@
     "get_tags_for_path": { "params": { "path": "string" }, "result": "Tag[]" },
     "get_all_file_tags": { "params": null, "result": "TagMap" },
     "get_files_with_tag": { "params": { "tagId": "number" }, "result": "string[]" }
+  },
+  "pilotMethods": {
+    "submit_local_copy": {
+      "params": { "operationId": "string", "source": "string", "destination": "string" },
+      "result": "LocalCopyReceipt",
+      "notes": "Isolated service pilot for one staged create-only file copy. operationId is the queue GUID as 32 lowercase hex digits. destination names the exact new file. Repeating the same accepted intent returns its saved outcome. Reusing an ID for a changed intent is refused."
+    },
+    "submit_local_folder": {
+      "params": { "epoch": "string", "operationId": "string", "source": "string", "destination": "string", "sourceRevision": "string" },
+      "result": "LocalCopyReceipt",
+      "notes": "Create one matching empty folder in a shared unmanaged NTFS pilot. A version 11 ticket binds the reviewed source directory and both parents. Refuse existing entries and missing parents. Successful creation has no file Undo. Look up the original operation after a lost reply."
+    },
+    "submit_local_move": {
+      "params": { "epoch": "string", "operationId": "string", "source": "string", "destination": "string", "sourceRevision": "string" },
+      "result": "LocalCopyReceipt",
+      "notes": "An explicit move in a shared NTFS pilot session. Bind the selected revision and both original folders to one vacant same-name destination. Version 7 renames on one volume. Version 10 verifies a staged copy on the chosen drive and retains the original for Undo. Managed version 10 requires a version 4 selection. Never replace, resubmit as a copy or delete by path. Only an exact replay of an accepted move can return its original outcome."
+    },
+    "submit_local_replace": {
+      "params": { "epoch": "string", "operationId": "string", "source": "string", "destination": "string", "sourceRevision": "string", "existingRevision": "string" },
+      "result": "LocalCopyReceipt",
+      "notes": "Reviewed same-name replacement in a shared NTFS pilot, unmanaged or enrolled with a version 3 selection. Bind both revisions and parent identities to the v9 ticket. Retain the prior destination before publishing the staged copy. A lost reply never authorizes another replacement."
+    },
+    "get_local_copy_receipt": {
+      "params": { "operationId": "string" },
+      "result": "LocalCopyReceipt",
+      "notes": "Look up an accepted pilot copy after a lost response or restart. This call never starts a copy."
+    },
+    "get_local_copy_snapshot": {
+      "params": { "operationId": "string" },
+      "result": "LocalCopySnapshot",
+      "notes": "Read the isolated job state, receipt and acknowledgement together without submitting, recovering or acknowledging work."
+    },
+    "get_local_copy_page": {
+      "params": { "epoch": "string", "afterSequence": "number", "throughSequence": "number", "limit": "number" },
+      "result": "LocalCopyPage",
+      "notes": "Shared-profile pilot only. Read immutable changes in the interval (afterSequence, throughSequence]. Start with an empty epoch and both sequences zero. A zero throughSequence captures the current highWater. Continue with the returned epoch, nextSequence as afterSequence and the same highWater as throughSequence. limit must be an integer from 1 to 64."
+    },
+    "wait_local_copy_change": {
+      "params": { "epoch": "string", "afterSequence": "number" },
+      "result": "number",
+      "notes": "Shared-profile pilot only. Long-poll for the current durable highWater after a profile cursor. An idle timeout returns the unchanged highWater. Reject empty or stale epochs and cursors outside the durable range. Replay changes with get_local_copy_page before advancing the cursor."
+    },
+    "get_local_copy_progress": {
+      "params": { "epoch": "string", "operationId": "string" },
+      "result": "LocalCopyProgress",
+      "notes": "Shared-profile pilot only. Read the latest advisory progress sample for one job. Intermediate samples may be lost. Use get_local_copy_snapshot or get_local_copy_receipt to determine the outcome."
+    },
+    "get_local_copy_pause": {
+      "params": { "epoch": "string", "operationId": "string" },
+      "result": "LocalCopyPause",
+      "notes": "Shared-profile pilot only. Query the current worker and its independent pause version. Only paused=true confirms the worker is parked. The single-connection adapter always reports inactive controls."
+    },
+    "set_local_copy_pause": {
+      "params": { "epoch": "string", "operationId": "string", "commandId": "string", "expectedVersion": "number", "paused": "boolean" },
+      "result": "LocalCopyPause",
+      "notes": "Reconnectable engine pilot only. Request pause or resume using the current pause version and a new command GUID. Up to 32 pairs per active copy. Exact retries return current state without repeating the transition. Never starts or recovers a copy."
+    },
+    "get_local_copy_history": {
+      "params": { "epoch": "string", "operationId": "string" },
+      "result": "LocalCopyHistory",
+      "notes": "Shared-profile pilot only. Read the current history action state and version for a published copy without applying a command or changing the terminal receipt."
+    },
+    "apply_local_copy_history": {
+      "params": { "epoch": "string", "operationId": "string", "commandId": "string", "expectedVersion": "number", "action": "string", "receiptId": "string", "intentDigest": "string" },
+      "result": "LocalCopyHistory",
+      "notes": "Shared-profile pilot only. Request undo or redo with the current history version, a fresh command GUID and the exact receipt ID and intent digest. Each new action requires open admission. Retry the same command after a lost reply. Never use a new GUID to replay an uncertain result."
+    },
+    "cancel_local_copy": {
+      "params": { "epoch": "string", "operationId": "string", "commandId": "string", "expectedVersion": "number" },
+      "result": "boolean",
+      "cancellation": true,
+      "notes": "Shared-profile pilot only. A new cancellation requires an active job at version 1 before publication. True confirms a durable request. Repeat the same command ID and arguments to obtain the same confirmation. Stale or conflicting commands fail. Read the terminal receipt to learn the outcome."
+    },
+    "get_local_copy_conflict": {
+      "params": { "epoch": "string", "operationId": "string" },
+      "result": "LocalCopyConflict",
+      "notes": "Optional shared-profile preflight for a proposed copy whose destination already exists. Returns the exact source and destination revisions and an opaque version for the decision."
+    },
+    "resolve_local_copy_conflict": {
+      "params": { "epoch": "string", "operationId": "string", "commandId": "string", "conflictId": "string", "version": "string", "decision": "string" },
+      "result": "LocalCopyReceipt",
+      "notes": "Shared-profile pilot only. Submit skip with a fresh command GUID and the returned conflictId and version. Reject stale decisions and attempts to reuse a command ID for a different operation or version. An exact retry returns the recorded receipt. A successful skip preserves both files and records a failed receipt with reason destinationExists. Overwrite is unsupported."
+    },
+    "get_local_copy_reviews": {
+      "params": { "epoch": "string" },
+      "result": "string[]",
+      "notes": "Return up to 64 unresolved terminal or history operation IDs in acceptance order. Reads no transfer paths. Refresh after a disposition to see the next unresolved item."
+    },
+    "preserve_local_copy_review": {
+      "params": { "epoch": "string", "operationId": "string", "commandId": "string", "receiptId": "string", "intentDigest": "string", "historyVersion": "number" },
+      "result": "boolean",
+      "notes": "Record explicit review of an acknowledged interrupted operation without touching any files. Use historyVersion 0 for the original receipt, or the current pending Undo or Redo version. Releases only the identified reservation. The immutable outcome remains unchanged. Exact command retries are idempotent."
+    },
+    "get_local_copy_admission": {
+      "params": null,
+      "result": "LocalCopyAdmission",
+      "notes": "Read admission and drain status for the shared-profile pilot."
+    },
+    "set_local_copy_admission": {
+      "params": { "epoch": "string", "commandId": "string", "expectedVersion": "number", "frozen": "boolean" },
+      "result": "LocalCopyAdmission",
+      "notes": "Shared-profile pilot only. Freeze or reopen admission against the current epoch and version. Use a GUID formatted as 32 lowercase hex digits for commandId. Repeating the same command returns the current state."
+    },
+    "acknowledge_local_copy": {
+      "params": { "operationId": "string", "receiptId": "string", "intentDigest": "string", "sequence": "number" },
+      "result": "boolean",
+      "notes": "Isolated pilot only. Acknowledge the exact terminal receipt after committing its local history entry. sequence is the signed 64-bit integer 2. Acknowledgement retains the immutable receipt for replay."
+    }
   }
 }

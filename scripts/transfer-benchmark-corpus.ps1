@@ -1,3 +1,4 @@
+#requires -Version 7
 function New-Tree([string]$Name, [string]$Root, [byte[]]$Block) {
     $tree = Join-Path $Root $Name
     New-Item -ItemType Directory -Path $tree -Force | Out-Null

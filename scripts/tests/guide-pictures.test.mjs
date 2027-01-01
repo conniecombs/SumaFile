@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import test from 'node:test';
@@ -206,15 +206,16 @@ test('what changed in the checkout is read from git: the pictures, those that ar
   assert.deepEqual(changedFiles(''), { pictures: [], others: [] });
 });
 
-// The command itself, run as the workflow runs it, in a repository made for the test and with a stand-in for the
-// GitHub CLI that records what it is asked. The stand-in is a script, which Windows does not start by name.
-const offWindows = { skip: process.platform === 'win32' && 'the stand-in for gh is a script' };
-
+// Exercise the command against a disposable repository and a recording GitHub CLI fixture.
 function sandbox(t) {
   const dir = mkdtempSync(join(tmpdir(), 'sumafile-guide-pictures-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const gitEnv = {
+    HOME: dir, PATH: process.env.PATH, SystemRoot: process.env.SystemRoot, TEMP: dir, TMP: dir, TMPDIR: dir,
+    GIT_ALLOW_PROTOCOL: 'file', GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: join(dir, '.gitconfig'),
+  };
   const git = (...args) => {
-    const result = spawnSync('git', args, { cwd: join(dir, 'work'), encoding: 'utf8' });
+    const result = spawnSync('git', args, { cwd: join(dir, 'work'), encoding: 'utf8', env: gitEnv });
     assert.equal(result.status, 0, `git ${args.join(' ')}: ${result.stderr}`);
     return result.stdout.trim();
   };
@@ -229,10 +230,8 @@ function sandbox(t) {
   git('commit', '--quiet', '-m', 'first');
   const commit = git('rev-parse', 'HEAD');
 
-  const bin = join(dir, 'bin');
-  mkdirSync(bin);
   const log = join(dir, 'gh.log');
-  writeFileSync(join(bin, 'gh'), `#!/usr/bin/env node
+  writeFileSync(join(dir, 'gh.cjs'), `
 const fs = require('node:fs');
 const args = process.argv.slice(2);
 const body = args.includes('--input') ? fs.readFileSync(0, 'utf8') : '';
@@ -250,15 +249,15 @@ if (path.endsWith('/git/refs')) reply({});
 if (path.endsWith('/pulls')) reply({ html_url: 'https://example.test/pull/9' });
 process.stderr.write('unexpected: ' + args.join(' ')); process.exit(1);
 `);
-  chmodSync(join(bin, 'gh'), 0o755);
   const summary = join(dir, 'summary.md');
   const publish = (env = {}) => {
     writeFileSync(log, '');
     writeFileSync(summary, '');
-    const result = spawnSync(process.execPath, [resolve(root, 'scripts/publish-guide-pictures.mjs')], {
+    const preload = new URL('./offline-github.mjs', import.meta.url).href;
+    const result = spawnSync(process.execPath, ['--import', preload, resolve(root, 'scripts/publish-guide-pictures.mjs')], {
       cwd: join(dir, 'work'), encoding: 'utf8', timeout: 30_000,
       env: {
-        PATH: `${bin}:${process.env.PATH}`, HOME: dir, GITHUB_REPOSITORY: 'example/SumaFile', GUIDE_BRANCH: 'WorkingBranch',
+        ...gitEnv, PATH: dir, TEST_GIT_PATH: gitEnv.PATH, GITHUB_REPOSITORY: 'example/SumaFile', GUIDE_BRANCH: 'WorkingBranch',
         GUIDE_HEAD: commit, GITHUB_RUN_ID: '48400000001', GITHUB_STEP_SUMMARY: summary, ...env,
       },
     });
@@ -270,7 +269,7 @@ process.stderr.write('unexpected: ' + args.join(' ')); process.exit(1);
   return { dir, work: join(dir, 'work'), commit, publish };
 }
 
-test('the command publishes what the checkout has that the commit has not, and says where', offWindows, t => {
+test('the command publishes what the checkout has that the commit has not, and says where', t => {
   const { work, commit, publish } = sandbox(t);
   writeFileSync(join(work, PICTURES, 'defaults.png'), png(9, 9));
   writeFileSync(join(work, PICTURES, 'saved-scan.png'), png(3));
@@ -295,7 +294,7 @@ test('the command publishes what the checkout has that the commit has not, and s
   assert.equal(posted.at(-1).body.base, 'WorkingBranch');
 });
 
-test('the command opens nothing when no picture changed, and refuses a checkout with anything else in it', offWindows, t => {
+test('the command opens nothing when no picture changed, and refuses a checkout with anything else in it', t => {
   const { work, publish } = sandbox(t);
   const same = publish();
   assert.equal(same.status, 0, same.stderr);

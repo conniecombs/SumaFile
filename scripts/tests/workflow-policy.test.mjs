@@ -1,8 +1,11 @@
 import assert from 'node:assert/strict';
-import { readFileSync, readdirSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { resolve } from 'node:path';
 import test from 'node:test';
 import { actionPinFindings, parseWorkflow, validateWorkflows } from '../lib/workflow-policy.mjs';
+import { stagePluginLocks } from '../../.github/actions/make-sbom/stage.mjs';
 
 const root = resolve(import.meta.dirname, '../..');
 const readScript = path => readFileSync(resolve(root, path), 'utf8');
@@ -14,6 +17,35 @@ const source = () => ({
 test('all configured workflow contracts pass', () => {
   const { workflows, dependabot } = source();
   assert.deepEqual(validateWorkflows(workflows, dependabot, readScript), []);
+});
+test('Windows jobs and matrix builds declare pwsh and cannot override it with a legacy shell', () => {
+  const { workflows, dependabot } = source();
+  const { winui, build } = workflows['ci.yml'].jobs;
+  delete winui.defaults;
+  build.steps.find(step => step.run).shell = 'powershell';
+  const findings = validateWorkflows(workflows, dependabot, readScript);
+  for (const id of ['winui', 'build']) {
+    assert.ok(findings.some(error => error.startsWith('ci.yml/' + id + '/') && error.endsWith('must use pwsh')));
+  }
+});
+test('the Windows UI gate requires independent plugin checks', () => {
+  const { workflows, dependabot } = source();
+  const job = workflows['ci.yml'].jobs.winui;
+  job.steps = job.steps.filter(step => !step.run?.includes('smoke-desktop.ps1'));
+  assert.match(validateWorkflows(workflows, dependabot, readScript).join('\n'), /standalone and combined plugin smoke/);
+});
+test('Rust integration and release gates use the tested pin and audit its own lock file', () => {
+  for (const [file, gate, audit] of [['ci.yml', 'quality', 'security'], ['release.yml', 'checks', 'checks']]) {
+    const { workflows, dependabot } = source();
+    const jobs = workflows[file].jobs;
+    const build = jobs[gate].steps.find(step => step.run === 'npm run build:plugins -- -Test');
+    assert.ok(build);
+    build.run = 'npm run build:plugins -- -Source ../sumafile-plugins';
+    jobs[audit].steps = jobs[audit].steps.filter(step => step.run !== 'node scripts/cargo-audit-release.mjs --plugins');
+    const errors = validateWorkflows(workflows, dependabot, readScript);
+    assert.ok(errors.some(error => error.includes('build and test pinned plugins')));
+    assert.ok(errors.some(error => error.includes('pinned plugin audit')));
+  }
 });
 test('every option a workflow offers is used by it', () => {
   // release-build.yml offered "Clean previous release output before building" and never passed it on: the option
@@ -28,28 +60,117 @@ test('every option a workflow offers is used by it', () => {
   assert.ok(validateWorkflows(script.workflows, script.dependabot, () => '')
     .some(error => error.includes('maintenance.yml: option recipe is offered and never used')));
 });
-test('a push to WorkingBranch runs CI in full, as the nightly expects of it', () => {
-  // The nightly takes a passing push run of WorkingBranch as its gate (FULLY_TESTED_ON_PUSH), so such a run must run
-  // the installer verification too, as a run started by hand does.
+test('a WorkingBranch update cannot start CI both directly and through its PR', () => {
   const { workflows, dependabot } = source();
-  assert.ok(workflows['ci.yml'].on.push.branches.includes('WorkingBranch'));
-  assert.match(workflows['ci.yml'].jobs.installer.if, /github\.event_name == 'push' && github\.ref_name == 'WorkingBranch'/);
-  const narrow = source();
-  narrow.workflows['ci.yml'].on.push.branches = ['main'];
-  assert.ok(validateWorkflows(narrow.workflows, narrow.dependabot, readScript).some(error => error.includes('CI push: missing WorkingBranch')));
-  const partial = source();
-  partial.workflows['ci.yml'].jobs.installer.if = "github.event_name == 'workflow_dispatch'";
-  assert.ok(validateWorkflows(partial.workflows, partial.dependabot, readScript)
-    .some(error => error.includes('installer verification must run on a push to WorkingBranch')));
-  assert.deepEqual(validateWorkflows(workflows, dependabot, readScript), []);
+  const ci = workflows['ci.yml'];
+  assert.deepEqual(ci.on.push.branches, ['main']);
+  ci.on.push.branches.push('WorkingBranch');
+  assert.ok(validateWorkflows(workflows, dependabot, readScript)
+    .some(error => error.includes('CI push: unexpected branch WorkingBranch')));
 });
-test('release-build passes Clean on to the build only when it is chosen', () => {
-  const { workflows } = source();
-  const build = workflows['release-build.yml'].jobs['windows-release-build'].steps
-    .find(step => step.name === 'Build WinUI release artifacts');
-  assert.equal(build.env?.CLEAN_OUTPUT, '${{ inputs.clean }}');
-  assert.match(build.run, /if \(\$env:CLEAN_OUTPUT -eq 'true'\) \{ \$clean \+= '-Clean' \}/);
-  assert.match(build.run, /build-winui-release\.ps1 -SkipChecks -RequireInstaller @clean$/m);
+// Exercise the workflow's PowerShell and the build's own smoke block. Record the commands without launching installers.
+for (const basic of [false, true]) for (const full of [false, true]) {
+  test(`release-build selects basic smoke=${basic} and installer lifecycle=${full} independently`, t => {
+    const { workflows } = source();
+    const job = workflows['release-build.yml'].jobs['windows-release-build'];
+    const steps = job.steps;
+    const build = steps.find(step => /build-winui-release\.ps1/.test(step.run));
+    assert.equal(build.if, undefined);
+    assert.equal(build.shell ?? job.defaults.run.shell, 'pwsh');
+    assert.equal(build.env.CLEAN_OUTPUT, '${{ inputs.clean }}');
+    assert.equal(build.env.RUN_SMOKE, '${{ inputs.run_smoke }}');
+    const clean = basic === full; // Exercise both clean options with each setting of both switches.
+    const inputs = { run_smoke: basic, full_installer_smoke: full, clean };
+    const smokes = steps.filter(step => step.run?.startsWith('npm run smoke:')).filter(step => {
+      if (step.if === undefined) return true;
+      assert.match(step.if, /^inputs\.\w+$/);
+      return inputs[step.if.slice('inputs.'.length)];
+    }).map(step => step.run).sort();
+    assert.deepEqual(smokes, full ? [
+      'npm run smoke:winui-installer', 'npm run smoke:winui-msi-lifecycle',
+      'npm run smoke:winui-upgrade', 'npm run smoke:winui-upgrade-from-ref',
+    ] : []);
+
+    const group = readScript('scripts/build-winui-release.ps1').match(/^if \(-not \$SkipSmoke\) \{[\s\S]*?^\}/m);
+    assert.ok(group, 'the build groups its smoke commands under -SkipSmoke');
+    // Substitute only the launchers. Leave the actual conditionals and PowerShell splatting intact.
+    const dispatch = build.run.replace(/^pwsh /m, 'Write-BuildInvocation ');
+    assert.notEqual(dispatch, build.run, 'the manual build must use PowerShell 7');
+    const run = spawnSync('pwsh', ['-NoProfile', '-NonInteractive', '-Command', `
+      $ErrorActionPreference = 'Stop'
+      function Write-SmokeInvocation($exe, $arguments) { $arguments[-1] }
+      function Write-BuildInvocation {
+        $SkipSmoke = $args -contains '-SkipSmoke'
+        $builtMsi = $true
+        $scripts = @(
+          ${group[0].replaceAll('Invoke-Native ', 'Write-SmokeInvocation ')}
+        )
+        ConvertTo-Json -InputObject @{ arguments = $args; scripts = $scripts } -Compress
+      }
+      ${dispatch}
+    `], {
+      cwd: tmpdir(), encoding: 'utf8', windowsHide: true,
+      env: { ...process.env, CLEAN_OUTPUT: String(clean), RUN_SMOKE: String(basic) },
+    });
+    if (run.error?.code === 'ENOENT' && process.platform !== 'win32') return t.skip('PowerShell 7 (pwsh) is not installed');
+    assert.ifError(run.error);
+    assert.equal(run.status, 0, run.stderr);
+    const recorded = JSON.parse(run.stdout);
+    assert.deepEqual(recorded.arguments, [
+      '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', 'scripts/build-winui-release.ps1',
+      '-SkipChecks', '-RequireInstaller', ...(clean ? ['-Clean'] : []), ...(basic ? [] : ['-SkipSmoke']),
+    ]);
+    assert.deepEqual(recorded.scripts, basic ? [
+      'scripts\\smoke-winui-startup.ps1', 'scripts\\smoke-winui-file-ops.ps1', 'scripts\\smoke-winui-msi.ps1',
+    ] : []);
+  });
+}
+test('a manual build cannot invert the basic smoke switch or tie installer checks to it', () => {
+  const { workflows, dependabot } = source();
+  const steps = workflows['release-build.yml'].jobs['windows-release-build'].steps;
+  const build = steps.find(step => step.run?.includes('-SkipSmoke'));
+  const renamed = build.run.replaceAll('options', 'flags');
+  build.run = renamed;
+  assert.deepEqual(validateWorkflows(workflows, dependabot, readScript), []);
+  build.run = renamed.replace("RUN_SMOKE -eq 'false'", "RUN_SMOKE -eq 'true'");
+  steps.find(step => step.run === 'npm run smoke:winui-installer').if = 'inputs.run_smoke';
+  const errors = validateWorkflows(workflows, dependabot, readScript);
+  assert.ok(errors.some(error => error.includes('skip basic smoke only when run_smoke is false')));
+  assert.ok(errors.some(error => error.includes('require the NSIS smoke when inputs.full_installer_smoke')));
+  build.run = renamed.replace('@flags', '');
+  assert.ok(validateWorkflows(workflows, dependabot, readScript)
+    .some(error => error.includes('skip basic smoke only when run_smoke is false')));
+});
+test('only the build runs basic smoke in each release workflow', () => {
+  for (const [file, job] of [['release-build.yml', 'windows-release-build'], ['release.yml', 'build']]) {
+    const { workflows, dependabot } = source();
+    workflows[file].jobs[job].steps.push({ run: 'npm run smoke:winui-file-ops' });
+    assert.ok(validateWorkflows(workflows, dependabot, readScript)
+      .some(error => error.includes(`${file}/${job}: only the build script`)));
+  }
+  const { workflows, dependabot } = source();
+  const installer = workflows['installer-smoke.yml'].jobs['windows-installer-smoke'];
+  const build = installer.steps.find(step => step.run?.includes('-SkipSmoke'));
+  build.run = build.run.replace('-SkipSmoke', '');
+  assert.ok(validateWorkflows(workflows, dependabot, readScript)
+    .some(error => error.includes('installer-smoke.yml: skip built-in smoke')));
+});
+test('publishing cannot opt out of basic smoke, signature verification, installer checks or transfer validation', () => {
+  const { workflows, dependabot } = source();
+  const release = workflows['release.yml'].jobs;
+  const build = release.build;
+  build.steps.find(step => step.run?.includes('-RequireUpdaterSignature')).run += ' -SkipSmoke';
+  build.steps.find(step => step.run?.includes('signed_setup_passes_the_installed_updater')).if = 'false';
+  build.steps.find(step => step.run === 'npm run smoke:winui-installer').if = 'inputs.full_installer_smoke';
+  build.steps.find(step => step.run === 'npm run smoke:winui-msi-lifecycle').if = 'false';
+  build.needs = ['validate', 'checks'];
+  release.checks.steps = release.checks.steps.filter(step => step.run !== 'npm run test:maintenance');
+  release['transfer-validation'].with.profile = 'quick';
+  const errors = validateWorkflows(workflows, dependabot, readScript);
+  for (const failure of ['basic smoke enabled', 'verify the signed setup', 'NSIS smoke runs on every run', 'maintenance and workflow tests',
+    'MSI lifecycle smoke runs on every run', 'must depend on transfer-validation', 'release transfer validation profile']) {
+    assert.ok(errors.some(error => error.includes(failure)), failure);
+  }
 });
 test('a coordinated action update does not require changing the checker', () => {
   const { workflows, dependabot } = source();
@@ -113,13 +234,13 @@ test('YAML semantics accept quoting and reject duplicate keys', () => {
 test('CI is triggered only for the branches the repository works on', () => {
   // ci.yml was also triggered for a 'C#' branch that no longer exists.
   const { workflows, dependabot } = source();
-  assert.deepEqual(workflows['ci.yml'].on.push.branches, ['main', 'WorkingBranch']);
+  assert.deepEqual(workflows['ci.yml'].on.push.branches, ['main']);
   assert.deepEqual(workflows['ci.yml'].on.pull_request.branches, ['main']);
   for (const event of ['push', 'pull_request']) {
     const stale = source();
     stale.workflows['ci.yml'].on[event].branches.push('C#');
     assert.ok(validateWorkflows(stale.workflows, stale.dependabot, readScript)
-      .some(error => error.includes(`CI ${event}: C# is not a branch this repository works on`)), event);
+      .some(error => error.includes(`CI ${event}: unexpected branch C#`)), event);
   }
   assert.deepEqual(validateWorkflows(workflows, dependabot, readScript), []);
 });
@@ -169,7 +290,7 @@ test('the release workflows carry nothing of the retired app or of one past vers
     .push({ name: 'Install cargo-audit', uses: 'taiki-e/install-action@6b1983e84476c97f6b18dcdbcd440e2c7b9cb579', with: { tool: 'cargo-audit' } });
   assert.ok(validateWorkflows(audit.workflows, audit.dependabot, readScript)
     .some(error => error.includes('release-build.yml/windows-release-build: installs cargo-audit and runs no audit')));
-  // The baseline upgrade is run by every installer smoke run (nightly, WorkingBranch pushes, Dependabot and
+  // The baseline upgrade is run by every installer smoke run (nightly, WorkingBranch PRs, Dependabot and
   // maintenance pull requests), with no condition.
   const baseline = source();
   baseline.workflows['installer-smoke.yml'].jobs['windows-installer-smoke'].steps
@@ -285,12 +406,35 @@ test('the SBOM lists the packages of the shipped program, and is checked for bot
     './src-winui/SimpleFile.Tests/**', './templates/**', './tools/**', '**/bin/**', '**/obj/**']) {
     assert.ok(config.exclude.includes(pattern), pattern);
   }
-  // A list that misses the Rust crates or the NuGet packages fails the step: a crate and a package that ship.
+  const stage = action.runs.steps.find(step => step.run === 'node .github/actions/make-sbom/stage.mjs');
+  assert.ok(stage && action.runs.steps.indexOf(stage) < action.runs.steps.indexOf(syft));
   const check = action.runs.steps.find(step => step.name === 'Check that the list has both kinds of package');
   assert.equal(check.shell, 'pwsh');
   assert.equal(check.env.SBOM, '${{ inputs.output-file }}');
   assert.match(check.run, /'serde'/);
   assert.match(check.run, /'CommunityToolkit\.Mvvm'/);
+  assert.match(check.run, /'russh'/);
+});
+test('SBOM includes pinned plugin Cargo and product UI locks only, and fails if a UI lock is missing', () => {
+  const root = mkdtempSync(resolve(tmpdir(), 'sumafile-sbom-'));
+  try {
+    const checkout = resolve(root, 'checkout');
+    const staged = resolve(root, 'staged');
+    const project = 'plugins/test/ui/Example';
+    for (const dir of [project, 'templates/starter/ui/Example', '.sdk/SumaFile/src-winui/App']) {
+      mkdirSync(resolve(checkout, dir), { recursive: true });
+      writeFileSync(resolve(checkout, dir, 'Example.csproj'), '<Project />');
+    }
+    writeFileSync(resolve(checkout, 'Cargo.lock'), 'rust');
+    assert.throws(() => stagePluginLocks(checkout, resolve(root, 'missing')), /packages\.lock\.json/);
+    writeFileSync(resolve(checkout, project, 'packages.lock.json'), 'managed');
+    stagePluginLocks(checkout, staged);
+    assert.equal(readFileSync(resolve(staged, 'Cargo.lock'), 'utf8'), 'rust');
+    assert.equal(readFileSync(resolve(staged, project, 'packages.lock.json'), 'utf8'), 'managed');
+    assert.equal(existsSync(resolve(staged, 'templates')), false);
+    assert.equal(existsSync(resolve(staged, '.sdk')), false);
+    assert.throws(() => stagePluginLocks(checkout, staged), /EEXIST/);
+  } finally { rmSync(root, { recursive: true, force: true }); }
 });
 test('the dispatched merge-gate handoff stays narrow and gated', () => {
   const { workflows, dependabot } = source();

@@ -7,8 +7,61 @@ namespace SimpleFile.App;
 
 internal sealed partial class UiSmokeDriver
 {
+    private async Task SmokeSettingsLifetimeAsync(List<object> results)
+    {
+        var host = _files.SettingsHost;
+        var opening = host.ShowSettingsAsync();
+        try
+        {
+            await SmokeWaitAsync(() => host.OpenSettingsWindow is { IsShown: true }, "a Settings window");
+            var first = host.OpenSettingsWindow!;
+            await host.ShowSettingsAsync("Shortcuts").WaitAsync(TimeSpan.FromSeconds(5));
+            SmokeAssert(ReferenceEquals(first, host.OpenSettingsWindow) && !opening.IsCompleted,
+                "Opening Settings twice replaced the first window.");
+            host.CloseSettingsWindow();
+            await opening.WaitAsync(TimeSpan.FromSeconds(5));
+            SmokeAssert(first.IsClosed && host.OpenSettingsWindow is null, "The owner left Settings open.");
+        }
+        finally { host.CloseSettingsWindow(); }
+
+        var menus = host.PluginContextMenus;
+        SettingsWindow? failed = null;
+        try
+        {
+            host.PluginContextMenus = () =>
+            {
+                failed = host.OpenSettingsWindow;
+                throw new InvalidOperationException("Settings fixture failed before launch");
+            };
+            await host.ShowSettingsAsync().WaitAsync(TimeSpan.FromSeconds(5));
+            SmokeAssert(failed is { IsClosed: true, IsShown: false } && host.OpenSettingsWindow is null,
+                "A failed Settings launch left a hidden window behind.");
+            SmokeAssert(_layout.MessageBar.IsOpen && _layout.MessageBar.Message.Contains("Settings fixture failed"),
+                "Settings launch failure was not reported.");
+            _layout.MessageBar.IsOpen = false;
+        }
+        finally
+        {
+            host.PluginContextMenus = menus;
+            host.CloseSettingsWindow();
+        }
+
+        var retry = host.ShowSettingsAsync("Shortcuts");
+        try
+        {
+            await SmokeWaitAsync(() => host.OpenSettingsWindow is { IsShown: true, Content: FrameworkElement { IsLoaded: true } },
+                "reopen after a failed Settings launch");
+            host.OpenSettingsWindow!.Close();
+            await retry.WaitAsync(TimeSpan.FromSeconds(5));
+            SmokeAssert(host.OpenSettingsWindow is null, "A user-closed window remained current.");
+        }
+        finally { host.CloseSettingsWindow(); }
+        results.Add(new { scenario = "settings-lifetime", singleInstance = true, closed = true, failedLaunch = true, reopened = true });
+    }
+
     private async Task SmokeHelpAsync(string root, List<object> results)
     {
+        await SmokeSettingsLifetimeAsync(results);
         await _commands.RunAppCommandAsync(CommandIds.KeyboardHelp);
         try
         {
@@ -62,18 +115,18 @@ internal sealed partial class UiSmokeDriver
             _tools.PartsWindows.Single().RequestClose();
             await SmokeWaitAsync(() => _tools.PartsWindows.Count == 0, "return to task guide");
             SmokeInvoke((Button)page.FindName("EditKeys"));
-            await SmokeWaitAsync(() => _files.FileOperationDialogs.OpenSettingsWindow is { IsShown: true, Content: FrameworkElement panel }
+            await SmokeWaitAsync(() => _files.SettingsHost.OpenSettingsWindow is { IsShown: true, Content: FrameworkElement panel }
                 && panel.FindName("ShortcutsPanel") is FrameworkElement { Visibility: Visibility.Visible }, "open shortcut settings");
-            SmokeAssert(!_files.FileOperationDialogs.OpenSettingsWindow!.HasUnsavedChanges, "Help changed settings.");
-            await SmokeShortcutEditorAsync(_files.FileOperationDialogs.OpenSettingsWindow!, root, results);
+            SmokeAssert(!_files.SettingsHost.OpenSettingsWindow!.HasUnsavedChanges, "Help changed settings.");
+            await SmokeShortcutEditorAsync(_files.SettingsHost.OpenSettingsWindow!, root, results);
             await SmokeReviewSettingsAsync(root, results);
             results.Add(new { scenario = "help", shortcuts = count, topics = total, compact = true, settings = true });
         }
         finally
         {
-            _files.FileOperationDialogs.CloseSettingsWindow();
+            _files.SettingsHost.CloseSettingsWindow();
             _tools.Help?.Close();
-            await SmokeWaitAsync(() => _tools.Help is null && _files.FileOperationDialogs.OpenSettingsWindow is null, "close help");
+            await SmokeWaitAsync(() => _tools.Help is null && _files.SettingsHost.OpenSettingsWindow is null, "close help");
         }
     }
 
@@ -138,11 +191,11 @@ internal sealed partial class UiSmokeDriver
         await SmokeWaitAsync(() => _tools.PartsWindows.Count == 1, "run the newly assigned command");
         _tools.PartsWindows.Single().RequestClose();
         await SmokeWaitAsync(() => _tools.PartsWindows.Count == 0, "close the command window");
-        var reopen = _files.FileOperationDialogs.ShowSettingsAsync("Shortcuts");
-        await SmokeWaitAsync(() => _files.FileOperationDialogs.OpenSettingsWindow is { IsShown: true }, "reopen shortcut settings");
-        var again = (FrameworkElement)_files.FileOperationDialogs.OpenSettingsWindow!.Content;
+        var reopen = _files.SettingsHost.ShowSettingsAsync("Shortcuts");
+        await SmokeWaitAsync(() => _files.SettingsHost.OpenSettingsWindow is { IsShown: true }, "reopen shortcut settings");
+        var again = (FrameworkElement)_files.SettingsHost.OpenSettingsWindow!.Content;
         SmokeInvoke((Button)again.FindName("ShortcutResetAllButton"));
-        await SmokeWaitAsync(() => _files.FileOperationDialogs.OpenSettingsWindow?.HasUnsavedChanges == true, "reset saved binding");
+        await SmokeWaitAsync(() => _files.SettingsHost.OpenSettingsWindow?.HasUnsavedChanges == true, "reset saved binding");
         SmokeInvoke((Button)again.FindName("SaveButton"));
         await reopen;
         SmokeAssert(_commands.ShortcutLabelFor("file-parts") == "", "Default bindings did not come back.");

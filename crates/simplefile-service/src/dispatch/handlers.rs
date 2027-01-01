@@ -21,6 +21,34 @@ use simplefile_ipc::rpc::{JsonRpcRequest, JsonRpcResponse};
 use simplefile_ipc::*;
 use std::sync::atomic::Ordering;
 
+// Independent of the client's guard. Announce exactly these ordinary
+// methods at login so a host with a different policy refuses this session.
+// Facts are scoped to the browser's own launch profile. In particular, an
+// inspection that starts a helper process is outside this role.
+const EXPLORER_BROWSER_METHODS: &[&str] = &[
+    METHOD_GET_APP_VERSION,
+    METHOD_LIST_DIRECTORY,
+    METHOD_LIST_SUBDIRECTORIES,
+    METHOD_GET_ENTRY_INFO,
+    METHOD_GET_LISTING_POSITIONS,
+    METHOD_GET_LISTING_VIEW_RANGE,
+    METHOD_FILE_IDENTITY,
+    METHOD_OPEN_LISTING_VIEW,
+    METHOD_REFRESH_LISTING_VIEW,
+    METHOD_SESSION_CACHE,
+    METHOD_WATCH_DIRECTORY,
+    METHOD_CLOSE_LISTING_VIEW,
+    METHOD_UNWATCH_DIRECTORY,
+    METHOD_CANCEL_ENTRY_FACTS,
+    METHOD_TRANSFER_DRIVES,
+    METHOD_GET_DB_SETTING,
+    METHOD_GET_DB_SETTINGS,
+    METHOD_GET_FILE_ANNOTATIONS,
+    METHOD_GET_TAGS_FOR_PATH,
+    METHOD_GET_ENTRY_FACTS,
+    METHOD_PUT_ENTRY_FACTS,
+];
+
 pub(crate) fn dispatch(state: &mut SessionState, request: &JsonRpcRequest) -> Dispatch {
     if request.jsonrpc != simplefile_ipc::JSONRPC_VERSION {
         return Dispatch::Reply(JsonRpcResponse::error(
@@ -36,6 +64,191 @@ pub(crate) fn dispatch(state: &mut SessionState, request: &JsonRpcRequest) -> Di
             ERR_INVALID_REQUEST,
             "ipc.handshake must be the first method",
         ));
+    }
+
+    if state.explorer_browser
+        && !is_control_method(&request.method)
+        && !EXPLORER_BROWSER_METHODS.contains(&request.method.as_str())
+    {
+        return Dispatch::Reply(method_not_found(request));
+    }
+
+    // This process owns a disposable single-ticket or shared copy profile.
+    // Never give it a second, legacy path to mutate the same destination.
+    #[cfg(all(windows, feature = "durable-transfers"))]
+    if crate::local_copy::active() && !is_control_method(&request.method) {
+        use crate::local_copy::{
+            Acknowledge, Lookup, PageRequest, SetAdmission, Submit, WaitRequest,
+        };
+        return match request.method.as_str() {
+            METHOD_GET_LOCAL_COPY_CONFLICT => {
+                match parse_params::<crate::local_copy::ConflictRequest>(request) {
+                    Ok(params) => reply_blocking(request, BlockingLane::General, move || {
+                        crate::local_copy::inspect_conflict(params)
+                    }),
+                    Err(response) => Dispatch::Reply(response),
+                }
+            }
+            METHOD_RESOLVE_LOCAL_COPY_CONFLICT => {
+                match parse_params::<crate::local_copy::ResolveConflict>(request) {
+                    Ok(params) => reply_blocking(request, BlockingLane::General, move || {
+                        crate::local_copy::resolve_conflict(params)
+                    }),
+                    Err(response) => Dispatch::Reply(response),
+                }
+            }
+            METHOD_GET_LOCAL_COPY_PROGRESS => {
+                match parse_params::<crate::local_copy::ProgressRequest>(request) {
+                    Ok(params) => reply_result(request, crate::local_copy::progress(params)),
+                    Err(response) => Dispatch::Reply(response),
+                }
+            }
+            METHOD_GET_LOCAL_COPY_PAUSE => {
+                match parse_params::<crate::local_copy::ProgressRequest>(request) {
+                    Ok(params) => reply_blocking(request, BlockingLane::General, move || {
+                        crate::local_copy::pause_state(params)
+                    }),
+                    Err(response) => Dispatch::Reply(response),
+                }
+            }
+            METHOD_SET_LOCAL_COPY_PAUSE => {
+                match parse_params::<crate::local_copy::SetPause>(request) {
+                    Ok(params) => reply_blocking(request, BlockingLane::InOrder, move || {
+                        crate::local_copy::set_pause(params)
+                    }),
+                    Err(response) => Dispatch::Reply(response),
+                }
+            }
+            METHOD_GET_LOCAL_COPY_HISTORY => {
+                match parse_params::<crate::local_copy::HistoryRequest>(request) {
+                    Ok(params) => reply_blocking(request, BlockingLane::General, move || {
+                        crate::local_copy::history_status(params)
+                    }),
+                    Err(response) => Dispatch::Reply(response),
+                }
+            }
+            METHOD_APPLY_LOCAL_COPY_HISTORY => {
+                match parse_params::<crate::local_copy::HistoryCommand>(request) {
+                    Ok(params) => reply_blocking(request, BlockingLane::InOrder, move || {
+                        crate::local_copy::apply_history(params)
+                    }),
+                    Err(response) => Dispatch::Reply(response),
+                }
+            }
+            METHOD_GET_LOCAL_COPY_REVIEWS => {
+                match parse_params::<crate::local_copy::ReviewRequest>(request) {
+                    Ok(params) => reply_blocking(request, BlockingLane::General, move || {
+                        crate::local_copy::reviews(params)
+                    }),
+                    Err(response) => Dispatch::Reply(response),
+                }
+            }
+            METHOD_PRESERVE_LOCAL_COPY_REVIEW => {
+                match parse_params::<crate::local_copy::ReviewCommand>(request) {
+                    Ok(params) => reply_blocking(request, BlockingLane::InOrder, move || {
+                        crate::local_copy::preserve(params)
+                    }),
+                    Err(response) => Dispatch::Reply(response),
+                }
+            }
+            METHOD_CANCEL_LOCAL_COPY => {
+                match parse_params::<crate::local_copy::CancelRequest>(request) {
+                    Ok(params) => reply_blocking(request, BlockingLane::InOrder, move || {
+                        crate::local_copy::cancel(params)
+                    }),
+                    Err(response) => Dispatch::Reply(response),
+                }
+            }
+            METHOD_WAIT_LOCAL_COPY_CHANGE => match parse_params::<WaitRequest>(request) {
+                Ok(params) => match crate::local_copy::subscribe(params) {
+                    Ok(waiter) => Dispatch::WaitLocalCopy {
+                        id: request.id.clone(),
+                        waiter,
+                    },
+                    Err(message) => Dispatch::Reply(JsonRpcResponse::application_error(
+                        request.id.clone(),
+                        message,
+                    )),
+                },
+                Err(response) => Dispatch::Reply(response),
+            },
+            METHOD_GET_LOCAL_COPY_PAGE => match parse_params::<PageRequest>(request) {
+                Ok(params) => reply_blocking(request, BlockingLane::General, move || {
+                    crate::local_copy::page(params)
+                }),
+                Err(response) => Dispatch::Reply(response),
+            },
+            METHOD_GET_LOCAL_COPY_ADMISSION => {
+                if !request.params.as_ref().is_none_or(Value::is_null) {
+                    return Dispatch::Reply(JsonRpcResponse::error(
+                        request.id.clone(),
+                        ERR_INVALID_PARAMS,
+                        "Copy admission status takes no arguments",
+                    ));
+                }
+                reply_blocking(
+                    request,
+                    BlockingLane::General,
+                    crate::local_copy::admission_state,
+                )
+            }
+            METHOD_SET_LOCAL_COPY_ADMISSION => match parse_params::<SetAdmission>(request) {
+                Ok(params) => reply_blocking(request, BlockingLane::InOrder, move || {
+                    crate::local_copy::set_admission(params)
+                }),
+                Err(response) => Dispatch::Reply(response),
+            },
+            METHOD_SUBMIT_LOCAL_FOLDER => {
+                match parse_params::<crate::local_copy::SubmitFolder>(request) {
+                    Ok(params) => reply_blocking(request, BlockingLane::Transfer, move || {
+                        crate::local_copy::submit_folder(params)
+                    }),
+                    Err(response) => Dispatch::Reply(response),
+                }
+            }
+            METHOD_SUBMIT_LOCAL_MOVE => {
+                match parse_params::<crate::local_copy::SubmitMove>(request) {
+                    Ok(params) => reply_blocking(request, BlockingLane::Transfer, move || {
+                        crate::local_copy::submit_move(params)
+                    }),
+                    Err(response) => Dispatch::Reply(response),
+                }
+            }
+            METHOD_SUBMIT_LOCAL_REPLACE => {
+                match parse_params::<crate::local_copy::SubmitReplace>(request) {
+                    Ok(params) => reply_blocking(request, BlockingLane::Transfer, move || {
+                        crate::local_copy::submit_replace(params)
+                    }),
+                    Err(response) => Dispatch::Reply(response),
+                }
+            }
+            METHOD_SUBMIT_LOCAL_COPY => match parse_params::<Submit>(request) {
+                Ok(params) => reply_blocking(request, BlockingLane::Transfer, move || {
+                    crate::local_copy::submit(params)
+                }),
+                Err(response) => Dispatch::Reply(response),
+            },
+            METHOD_GET_LOCAL_COPY_RECEIPT => match parse_params::<Lookup>(request) {
+                Ok(params) => reply_blocking(request, BlockingLane::General, move || {
+                    crate::local_copy::lookup(params)
+                }),
+                Err(response) => Dispatch::Reply(response),
+            },
+            METHOD_GET_LOCAL_COPY_SNAPSHOT => match parse_params::<Lookup>(request) {
+                Ok(lookup) => Dispatch::ReadLocalSnapshot {
+                    id: request.id.clone(),
+                    lookup,
+                },
+                Err(response) => Dispatch::Reply(response),
+            },
+            METHOD_ACKNOWLEDGE_LOCAL_COPY => match parse_params::<Acknowledge>(request) {
+                Ok(params) => reply_blocking(request, BlockingLane::General, move || {
+                    crate::local_copy::acknowledge(params)
+                }),
+                Err(response) => Dispatch::Reply(response),
+            },
+            _ => Dispatch::Reply(method_not_found(request)),
+        };
     }
 
     if !is_control_method(&request.method) && !is_domain_method(&request.method) {
@@ -73,7 +286,7 @@ pub(crate) fn dispatch(state: &mut SessionState, request: &JsonRpcRequest) -> Di
             BlockingLane::General,
             simplefile_core::updater::check_for_update,
         ),
-        METHOD_INSTALL_UPDATE => async_ops::install_update(request),
+        METHOD_INSTALL_CHECKED_UPDATE => async_ops::install_update(request),
         METHOD_GET_HOME_DIR => reply_result(request, dirs_home()),
         METHOD_LIST_DRIVES => match parse_nullable_params::<DriveListParams>(request) {
             Ok(p) if p.mode.as_deref() == Some("light") => reply_blocking(
@@ -1022,18 +1235,24 @@ fn handshake(state: &mut SessionState, request: &JsonRpcRequest) -> JsonRpcRespo
     state
         .binary_hot_frames
         .store(params.binary_hot_frames, Ordering::Relaxed);
-    JsonRpcResponse::result(
-        request.id.clone(),
-        json!({
-            "protocolVersion": PROTOCOL_VERSION,
-            "appVersion": APP_VERSION,
-            "identifier": APP_IDENTIFIER,
-            "methodCount": DOMAIN_METHOD_COUNT,
-            "binaryHotFrames": params.binary_hot_frames,
-            "binaryFrameVersion": simplefile_ipc::BINARY_FRAME_VERSION,
-            "transferRequestFrames": true,
-        }),
-    )
+    #[cfg(all(windows, feature = "durable-transfers"))]
+    let pilot = crate::local_copy::active();
+    #[cfg(not(all(windows, feature = "durable-transfers")))]
+    let pilot = false;
+    let mut result = json!({
+        "protocolVersion": PROTOCOL_VERSION,
+        "appVersion": APP_VERSION,
+        "identifier": APP_IDENTIFIER,
+        "methodCount": if pilot { PILOT_DOMAIN_METHOD_COUNT } else { DOMAIN_METHOD_COUNT },
+        "binaryHotFrames": params.binary_hot_frames,
+        "binaryFrameVersion": simplefile_ipc::BINARY_FRAME_VERSION,
+        "transferRequestFrames": !pilot && !state.explorer_browser,
+    });
+    if state.explorer_browser {
+        result["methodCount"] = json!(EXPLORER_BROWSER_METHODS.len());
+        result["explorerBrowserMethods"] = json!(EXPLORER_BROWSER_METHODS);
+    }
+    JsonRpcResponse::result(request.id.clone(), result)
 }
 
 /// The identity of what `path` names, as text: the volume and the file's ID

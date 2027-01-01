@@ -412,9 +412,12 @@ impl Report {
 }
 
 /// Whether `name` is one SumaFile leaves in a destination folder itself: a
-/// partial file, an ownership record, a file moved aside by Replace, or the
+/// recovery sibling, partial file, ownership record, Replace backup or the
 /// file that asks a drive whether its Recycle Bin keeps files.
 pub fn left_by_sumafile(name: &OsStr) -> bool {
+    if crate::paths::is_recovery_name(name) {
+        return true;
+    }
     let name = name.to_string_lossy();
     name.starts_with('.')
         && (name.ends_with(".sumafile-partial")
@@ -851,11 +854,23 @@ mod tests {
             ".sumafile-transfer.0123456789abcdef.3.sumafile-partial.state",
             ".photo.jpg.4242.0.sumafile-replace-backup",
             ".sumafile-recycle-check-77.tmp",
+            ".sumafile-0123456789ABCDEF0123456789abcdef.ready",
+            ".SUMAFILE-0123456789abcdef0123456789abcdef.UNDO",
+            ".sumafile-0123456789abcdef0123456789abcdef.Original",
         ] {
             assert!(left_by_sumafile(OsStr::new(left)), "{left}");
             report.only_there(OsStr::new(left), left, &file(1, at(0)));
         }
-        for own in ["photo.sumafile-partial", ".hidden", "sumafile.txt"] {
+        for own in [
+            "photo.sumafile-partial",
+            ".hidden",
+            "sumafile.txt",
+            "photo.ready",
+            ".sumafile-0123456789abcdef0123456789abcde.undo",
+            ".sumafile-0123456789abcdef0123456789abcdeg.original",
+            ".sumafile-0123456789abcdef0123456789abcdef.ready.old",
+            ".sumafile-0123456789abcdef0123456789abcdeé.undo",
+        ] {
             assert!(!left_by_sumafile(OsStr::new(own)), "{own}");
         }
 

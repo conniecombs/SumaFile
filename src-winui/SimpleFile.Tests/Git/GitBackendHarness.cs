@@ -67,13 +67,6 @@ internal sealed class GitBackendHarness : IAsyncDisposable
         && File.Exists(BackendExecutable)
         && File.Exists(Path.Combine(PluginsRoot, "bundled.json"));
 
-    /// <summary>
-    /// True on GitHub Actions, whose WinUI job stages the plugin before the tests: there a missing plugin fails the
-    /// tests with <see cref="NotStagedMessage"/> instead of skipping them.
-    /// </summary>
-    public static bool StagingRequired =>
-        string.Equals(Environment.GetEnvironmentVariable("GITHUB_ACTIONS"), "true", StringComparison.OrdinalIgnoreCase);
-
     public string Temp { get; }
 
     public string ApprovalStorePath => Path.Combine(Temp, "plugin-approvals.json");
@@ -112,7 +105,7 @@ internal sealed class GitBackendHarness : IAsyncDisposable
     /// (<c>startBackends: false</c>, as the App does before <see cref="PluginManager.StartStartupBackends"/>). The
     /// plugin must come out Enabled through <c>bundled.json</c>.
     /// </summary>
-    public static async Task<GitBackendHarness> StartAsync()
+    public static async Task<GitBackendHarness> StartAsync(bool loopbackFetch = false)
     {
         if (!IsStaged)
         {
@@ -121,6 +114,7 @@ internal sealed class GitBackendHarness : IAsyncDisposable
 
         var harness = new GitBackendHarness(
             Path.Combine(Path.GetTempPath(), "sumafile-tests", "git-" + Guid.NewGuid().ToString("N")));
+        harness._launcher.LoopbackFetch = loopbackFetch;
         try
         {
             await harness.InitializeAsync();
@@ -284,6 +278,7 @@ internal sealed class GitBackendHarness : IAsyncDisposable
     /// </summary>
     private sealed class RecordingLauncher : IPluginProcessLauncher
     {
+        internal bool LoopbackFetch { get; set; }
         private readonly ProcessLauncher _inner = new();
         private readonly object _gate = new();
         private readonly List<(string Executable, Process Process)> _launched = [];
@@ -310,6 +305,16 @@ internal sealed class GitBackendHarness : IAsyncDisposable
             Action<string> onStderrLine,
             string? launchToken)
         {
+            // Offline builds allow only local Git object stores. The cancellation
+            // fixture alone fetches from a loopback listener. Keep the override
+            // local to this backend and direct other HTTP requests to a dead proxy.
+            if (LoopbackFetch)
+                environment = new Dictionary<string, string>(environment, StringComparer.OrdinalIgnoreCase)
+                {
+                    ["GIT_ALLOW_PROTOCOL"] = "http",
+                    ["http_proxy"] = "http://127.0.0.1:1",
+                    ["NO_PROXY"] = "127.0.0.1",
+                };
             var process = _inner.Launch(executable, args, workingDirectory, environment, onStderrLine, launchToken);
             try
             {

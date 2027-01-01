@@ -238,7 +238,7 @@ async fn handshake_echo_and_host_call_round_trip() {
     let reply = handshake(&mut client).await;
     assert_eq!(
         reply["result"],
-        json!({ "pluginId": "com.example.echo", "pluginVersion": "0.3.0", "sdkVersion": "1.1.0" })
+        json!({ "pluginId": "com.example.echo", "pluginVersion": "0.3.0", "sdkVersion": "1.2.0" })
     );
 
     let reply = call(&mut client, 2, "echo", json!({ "a": [1, 2, 3] })).await;

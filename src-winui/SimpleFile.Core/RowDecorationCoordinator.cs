@@ -53,6 +53,10 @@ public sealed partial class RowDecorationCoordinator
     /// <summary>Receives <c>[warn]</c> lines for failed sources. It may be called from any thread.</summary>
     public Action<string>? Log { get; set; }
 
+    // A caller observing outstanding work can wait for both the providers and any late callback.
+    // Never await this in the listing path. A plugin may ignore cancellation indefinitely.
+    internal Action<Task>? ObservePending { get; set; }
+
     /// <summary>True when a source with at least one plugin id is set.</summary>
     public bool HasProviders
     {
@@ -195,6 +199,7 @@ public sealed partial class RowDecorationCoordinator
             // A cancelled call settles as "nothing", which is not an answer: every plugin without a batch is pending, so
             // the caller keeps its shown part until the newer request (the one that cancelled this) decides.
             var unanswered = pluginIds.Where((_, index) => !settled[index] || calls[index].Result is null).ToArray();
+            ObservePending?.Invoke(all);
             return PaneDecorations.Merge(folderPath, pluginIds, answered, unanswered);
         }
 
@@ -205,7 +210,8 @@ public sealed partial class RowDecorationCoordinator
         }
 
         var lateWait = _lateLimit - System.Diagnostics.Stopwatch.GetElapsedTime(started);
-        _ = DeliverLateAsync(folderPath, pluginIds, calls, all, lateWait, onLate, ct);
+        var delivery = DeliverLateAsync(folderPath, pluginIds, calls, all, lateWait, onLate, ct);
+        ObservePending?.Invoke(Task.WhenAll(all, delivery));
         return PaneDecorations.Merge(folderPath, pluginIds, answered, pendingIds);
     }
 

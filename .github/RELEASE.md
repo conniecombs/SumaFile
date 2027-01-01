@@ -155,7 +155,9 @@ publishes the release when every job succeeds.
 
 ### 4. What the Release Workflow Does
 
-`.github/workflows/release.yml` runs four jobs in order.
+[Release](workflows/release.yml) has five jobs. After version validation,
+quality checks and transfer validation run in parallel. The Windows build
+requires both to pass before it can stage a draft.
 
 1. **Validate release version.** `node scripts/release-version.mjs --resolve`
    reads the version from `src-winui/Directory.Build.props` and fails unless
@@ -176,41 +178,50 @@ publishes the release when every job succeeds.
      `v<version>`.
 
    `node scripts/release-version.mjs --require-unpublished` then stops the run
-   when that version is already published.
+   when that version is already published. The job also looks up the
+   previous public release to choose the upgrade test.
 2. **Release quality gates.** `cargo fmt --all -- --check`, Clippy with
    warnings denied, `cargo test --locked --all-features`,
    `npm ci --ignore-scripts`, `npm run check`, `npm run test:maintenance` and
-   the Rust dependency audit (`node scripts/cargo-audit-release.mjs`).
-3. **Build Windows x64.** Runs `scripts/build-winui-release.ps1 -SkipChecks
+   the host and pinned plugin dependency audits (`npm run check:security`).
+3. **Transfer validation.** [The reusable workflow](workflows/transfer-validation.yml)
+   runs the [release profile](../docs/development/TRANSFER_VALIDATION.md).
+   Its host checks include the transfer and IPC subset of the .NET tests
+   and a 10,000-entry WinUI run with plugins and another without them.
+   [CI](../docs/development/CI_MAINTENANCE.md#ci) owns the full
+   `npm run check:winui` suite, including the architecture checks.
+4. **Build Windows x64.** Runs `scripts/build-winui-release.ps1 -SkipChecks
    -RequireInstaller -RequireUpdaterSignature`. The script builds
-   `simplefile-service` and the three bundled plugin backends, publishes the
-   self-contained WinUI host for `win-x64`, stages the payload with the
-   bundled plugins, and produces the portable zip, the NSIS setup and the MSI.
+   the host services and imports all six plugins from the Release ZIP pinned in
+   [plugins.lock.json](../plugins.lock.json). Before tagging, verify a clean runner
+   can fetch the plugin and SDK commits and validate both published ZIPs against
+   the [reviewed archive and metadata hashes](../docs/development/PLUGIN_REPOSITORY_PLAN.md#review-a-plugin-set).
+   Release has no source fallback, even with `-SkipChecks`. The host verifies
+   the three bundled plugins and three optional marketplace packages again
+   after publishing for `win-x64`, then builds the portable ZIP, NSIS and MSI.
    It signs the NSIS setup for the updater, writes `latest-winui.json`, and
    runs the payload startup smoke, the packaged file-operation smoke and the
-   MSI extract-and-launch smoke. The job then runs:
-   - `npm run smoke:winui-file-ops`: packaged file operations;
-   - `npm run smoke:winui-installer`: NSIS install, launch and uninstall;
+   MSI extract-and-launch smoke once each. The job checks the signed
+   setup with the installed updater's verification code before staging
+   and runs the following installer tests.
+   - `npm run smoke:winui-installer` installs, launches and uninstalls the NSIS setup.
    - `npm run smoke:winui-upgrade:required` checks NSIS upgrades from the
      previous public release. If none exists, `npm run smoke:winui-upgrade-from-ref`
      builds the original beta from `v0.8.0` or its pinned source commit
      `67258eb` and checks the upgrade. A failed release lookup or download
      still stops the build.
-   - `npm run smoke:winui-msi-lifecycle`: MSI install, upgrade and uninstall.
+   - `npm run smoke:winui-msi-lifecycle` checks installation, repair, upgrade,
+     downgrade refusal, uninstall and reinstall with a separate test MSI identity.
 
    It then uploads the artifacts to a draft GitHub release named
    `SumaFile <version>`, with `docs/RELEASE_<version>.md` as its body.
    Unsuffixed 0.x releases add **Public Beta** to the title. A version
    with a prerelease suffix is marked as a prerelease.
-4. **Publish release.** Publishes the draft. It runs for every tag push, and
+5. **Publish release.** Publishes the draft. It runs for every tag push, and
    for a manual run only when `draft` is set to `false`.
 
 Every Cargo build, test and Clippy command in the workflow uses `--locked`, so
 the root `Cargo.lock` must be committed and current.
-
-The release workflow does not run the C# tests (`npm run check:winui`) or the
-UI smoke (`npm run smoke:winui-ui`). CI runs both on the pull request and on
-the push to `main`.
 
 A run stops at validation when its version is already published. The
 installer, its signature and `latest-winui.json` of a published release are
@@ -257,7 +268,7 @@ The install-level smokes run separately, against the artifacts in
 | `npm run smoke:winui-upgrade` | Installs the latest published NSIS setup, upgrades to the local one and uninstalls |
 | `npm run smoke:winui-upgrade:required` | The same, but fails instead of skipping when no published installer can be downloaded. The release workflow runs this one |
 | `npm run smoke:winui-upgrade-from-ref -- -PreviousRef <git-ref>` | Builds `<git-ref>` in a temporary worktree and upgrades from its NSIS setup to the local one |
-| `npm run smoke:winui-msi-lifecycle` | Builds two MSIs from the local payload, then installs, upgrades and uninstalls them under a separate smoke identity |
+| `npm run smoke:winui-msi-lifecycle` | Builds two test MSIs and exercises repair before and after upgrade, downgrade refusal, uninstall and reinstall. See [local qualification](../docs/development/MANAGED_UPDATE_PILOT.md#windows-installer-and-portable-release-checks) for feature selection and ZIP relocation |
 
 These smokes refuse to run while SumaFile is running or installed for the
 current user. `smoke:winui-upgrade` downloads the published installer with the
@@ -267,16 +278,28 @@ downloaded, it prints a skip message and exits successfully
 `-PreviousInstaller <path>` or set `SUMAFILE_PREVIOUS_INSTALLER` to upgrade
 from a local installer instead.
 
-To build the same artifacts on GitHub without creating a release, run the
-**Release build** workflow from the Actions tab. It uploads an Actions
-artifact and never creates or publishes a GitHub release. It has no signing
-key, so its NSIS setup is unsigned and its `latest-winui.json` carries no
-signature. Its `run_smoke` input controls the extra packaged file-operation
-smoke; `full_installer_smoke` controls the NSIS upgrade, MSI lifecycle and
-baseline-upgrade smokes; `clean` deletes `dist/winui` before the build (a
-fresh runner has nothing there). It also makes the release's software bill of
-materials, `SumaFile-sbom.spdx.json`, so that the list can be tried before a
-release.
+### Manual release build
+
+Use [Release build](workflows/release-build.yml) in Actions to build unsigned
+packages and a software bill of materials without publishing a release.
+The workflow uploads an Actions artifact. Both test inputs default to true.
+
+| `run_smoke` | `full_installer_smoke` | Checks after packaging |
+| --- | --- | --- |
+| true | true | Basic checks and installer tests |
+| true | false | Basic checks only |
+| false | true | Installer tests only |
+| false | false | Neither group |
+
+The [build script](../scripts/build-winui-release.ps1) owns the basic checks
+for payload startup, packaged file operations and MSI extraction and launch.
+Clearing `run_smoke` passes `-SkipSmoke`. The separate `-SkipChecks` switch
+skips the script's packaging preflight and full .NET suite.
+
+The installer group runs NSIS installation and removal, the optional latest
+public upgrade, the MSI lifecycle and the original beta upgrade. The separate
+`clean` input clears `dist/winui` before building. These switches apply only
+to **Release build**. The publishing workflow always requires its checks.
 
 ## Release Artifacts
 
@@ -291,11 +314,11 @@ release.
 
 ### Software bill of materials and attestation
 
-The release build lists the packages the program is built from with Syft
-(`.github/actions/make-sbom`, configured by `.github/syft.yaml`): the Rust
-crates of `Cargo.lock` and the NuGet packages of the shipped projects' lock
-files, leaving out the build and test tooling, the tests, the plugin template
-and build output. The step fails when the list misses either kind.
+The release build uses Syft with [.github/syft.yaml](syft.yaml) to inventory
+Rust and NuGet dependencies. The [SBOM action](actions/make-sbom) copies
+the pinned plugin Cargo lock and shipping UI locks alongside the host inputs.
+The check requires both ecosystems and a plugin dependency. Test projects,
+the starter template and compiled outputs stay out of the scan.
 
 It then attests every release asset, the list among them, with
 `actions/attest-build-provenance`: a statement, signed through GitHub's
@@ -304,7 +327,7 @@ from the tagged commit. Anyone can check a downloaded file against it with
 the GitHub CLI:
 
 ```bash
-gh attestation verify SumaFile_0.8.5_x64-winui-setup.exe --repo conniecombs/SumaFile
+gh attestation verify SumaFile_0.8.6_x64-winui-setup.exe --repo conniecombs/SumaFile
 ```
 
 An attestation is not a code signature: Windows SmartScreen does not read it,
@@ -335,9 +358,10 @@ executables or installers with a code-signing certificate.
 
 | File | Name | Trigger | Purpose |
 |------|------|---------|---------|
-| `ci.yml` | CI | Push or pull request to `main`, push to `WorkingBranch`, manual dispatch | Rust formatting, Clippy, tests and a packaging dry run of the plugin crates; `npm run check` and `npm run test:maintenance`; Rust dependency audit; service release build; the WinUI host job (plugin build and staging, C# tests, SDK pack dry run, app build, release-hash check, UI smoke with and without plugins, startup budget, packaging check); installer verification for manual runs, pushes to `WorkingBranch`, Dependabot pull requests and maintenance branches; the `CI required` gate |
+| `ci.yml` | CI | Push or pull request to `main`, workflow dispatch | Rust formatting, Clippy, tests and a packaging dry run of the plugin crates; `npm run check` and `npm run test:maintenance`; Rust dependency audit; service release build; the WinUI host job (plugin build and staging, C# tests, SDK pack dry run, app build, release-hash check, UI smoke with and without plugins, startup budget, packaging check); installer verification for dispatches, same-repository `WorkingBranch` PRs, Dependabot pull requests and maintenance branches. The `CI required` gate checks all scheduled jobs |
+| `working-branch.yml` | WorkingBranch CI selection | Push to `WorkingBranch` | Uses PR CI when a PR into `main` is open. Otherwise dispatches full CI for the current branch tip |
 | `installer-smoke.yml` | Installer smoke | Daily at 06:00 UTC, manual dispatch, called by CI | Builds unsigned installers and runs the startup, file-operation, UI, MSI, NSIS, MSI lifecycle and upgrade smokes |
-| `release.yml` | Release | Push of a `v*` tag, manual dispatch | Version validation, quality gates, signed build, smokes, software bill of materials, attestation of the assets, draft upload and publishing |
+| `release.yml` | Release | Push of a `v*` tag, manual dispatch | Version validation, quality and transfer checks, signed build, updater verification, smokes, software bill of materials, attestation of the assets, draft upload and publishing |
 | `release-build.yml` | Release build | Manual dispatch | Builds the release artifacts as an Actions artifact without a GitHub release |
 | `nightly.yml` | Nightly | Daily at 05:17 UTC, manual dispatch | Builds the development branch when it changed and its CI passed, and replaces the files of the `nightly` prerelease; see [Nightly builds](../docs/development/CI_MAINTENANCE.md#nightly-builds) |
 | `maintenance.yml` | Bounded maintenance | A failed CI or Installer smoke run, Mondays at 09:30 UTC, daily at 10:30 UTC, manual dispatch | Diagnoses failures, retries transport failures once and proposes bounded repair pull requests |
@@ -351,7 +375,7 @@ maintenance workflow and the merge gate.
 ## Versioning
 
 Starting at `v0.8.0`, publish Public Beta builds with a plain numeric tag
-such as `v0.8.5`. These are the primary releases for the 0.x series, so
+such as `v0.8.6`. These are the primary releases for the 0.x series, so
 GitHub Latest serves the beta installers and update manifest. A tag with
 a suffix, such as `-rc.1`, stays out of Latest. Legacy 1.x tags and
 downloads belong to the original project. Before leaving 0.x, plan the

@@ -71,19 +71,21 @@ wrong tokens (`MAX_HANDSHAKE_FAILURES`).
   `--parent-pid` and exits when it ends. The job allows silent breakaway, so programs the service
   starts (an opened document, the update installer) are not in the job and keep running.
 - **The service stops.** The client fails every pending request with a transport `IpcException`
-  and raises `Disconnected`. `MainWindow.ReconnectBackendAsync` shows a message, clears transfer,
-  search and watch state, and calls `BackendSession.ReconnectAsync`, which starts a new service on
-  the pipe `SumaFile.{sessionId}.{pid}.{generation}` with a new token. The window then gives
-  `FileOperationService` the new client, registers the plugins' archive engines again, watches the
-  active folder and refreshes the drives and visible panes. A restarted service has no listing
-  views; the workspace opens them again.
+  and raises `Disconnected`. [WorkspaceConnection](../../src-winui/SimpleFile.Core/WorkspaceConnection.cs)
+  calls `MainWindow.OnServiceDisconnected` to report the loss, cancel utility work and reset
+  affected transfers, search and watch state. The session starts the replacement service on
+  `SumaFile.{sessionId}.{pid}.{generation}` with a new token. The connection binds the new client
+  to `FileOperationService`. The window restores the folder watch and starts registering plugin
+  archive engines again while the workspace refreshes drives, listing views and visible panes.
+  A Settings window already on screen can still save through the current workspace.
 - **The window closes.** `MainWindow` saves the layout and settings, stops the plugins, then
   disposes the session: `ipc.shutdown` (1 s), a 1.5 s wait for the process, then a kill.
 
 ## The C# solution
 
-`src-winui/SimpleFile.sln` holds six application projects, plus the UI projects of the bundled
-plugins, the plugin template and a fixture plugin.
+`src-winui/SimpleFile.sln` holds six application projects and the Hello test fixture.
+The [plugin workspace](https://github.com/conniecombs/sumafile-plugins) builds its own
+`SumaFile.Plugins.sln`, including the starter and plugin implementation tests.
 
 | Project | Owns | References |
 | --- | --- | --- |
@@ -92,7 +94,7 @@ plugins, the plugin template and a fixture plugin.
 | `SimpleFile.PluginSdk` | The contracts a plugin's UI assembly implements and receives (`IPlugin`, `IPluginHost`, ...). Versioned by `PluginSdk.Version`, not by the app; packed as `SumaFile.PluginSdk` | none |
 | `SimpleFile.PluginHost` | `PluginManager`; `Discovery`, `Manifest`, `Trust`, `Install`, `Loading`, `Backend`, `Contributions` | `PluginSdk`, `Ipc`, `Core` |
 | `SimpleFile.App` | The window (`MainWindow.*.cs` partial classes and XAML views), dialogs, `SettingsWindow`, the preview presenter, the WinUI side of each plugin service, the Debug-only UI smoke. Builds `SumaFile.exe` | `Core`, `PluginHost`, `PluginSdk` |
-| `SimpleFile.Tests` | xUnit tests | `Ipc`, `Core`, `PluginSdk`, `PluginHost`, the plugins' model projects |
+| `SimpleFile.Tests` | xUnit tests, including real plugin integration | `Ipc`, `Core`, `PluginSdk`, `PluginHost`, staged Git and Remote model DLLs |
 
 Only `SimpleFile.App` references the Windows App SDK. The tests exercise Core directly with
 fake prompts, services and UI contexts. `WinUiSourceShapeTests` still checks wiring such as
@@ -108,18 +110,24 @@ creates the per-window presenters. Keep WinUI types, dispatch and dialog lifetim
 | Refresh | `WorkspaceRefreshScheduler` coalesces notifications. App supplies the dispatcher and a per-window `WorkspaceRefreshTimer`. `PaneRowUpdate` coordinates selection and renames through `WindowPaneRows`. |
 | Reconnect | `WorkspaceConnection` subscribes to the current service client. App restores watch paths, drives, archives and pane contents. A superseded callback cannot take over the current connection. |
 | Search and navigation | `SearchProvider` owns index probing and fallback. `SearchResultStream` batches one attempt. `SearchViewModel` checks the current intent and pane. `WorkspaceNavigationController` publishes only the current listing. |
+| Breadcrumbs | `BreadcrumbPresenter` reuses buttons per pane, fits labels, and owns the single open parent or child picker. MainWindow supplies the current visit, navigation, and drop wiring. A picker loses authority on a different visit, tab, active pane or closed window. |
+| Settings | `SettingsWindowHost` loads, activates and retires one modeless editor per window. A failed launch releases the editor and its utility operation. Save resolves the current workspace after a reconnect. |
+| Sync review | Core's `SyncReviewPager` owns supersession and reader lifetime. A fresh page can replace a cancelled read. `SyncDialog` owns user work, control state and errors. `SyncPlan.DecideReviewedAsync` checks the displayed row and summary before applying a decision. |
 | UI actions | `UiActionRunner` observes asynchronous handlers and reports unexpected failures. Handle expected cancellation and recovery where the action has the required context. |
 | Transfers | Core's `TransferCoordinator` runs each pass. `TransferRunReceipt` records outcomes and eligible undo work across retries. App implements `ITransferPrompts` and `ITransferPresentation` and owns the visible queue. |
 | Commands and shortcuts | `CommandDispatcher` and `ShortcutController` select actions. App binds accelerators, focus and the command palette. |
 | Profiles, inspection, history and layout | App presenters and the layout controller own dialogs, selection lifetimes and gestures. Core validates which reviewed entry can be undone. |
+| File list and Open with | `FileListPresentation` applies the view settings. `OpenWithChooser` owns app selection. The window supplies the current selection and runs the chosen action. |
+| Transfer dialogs | `FolderTransferDialogs` and `TransferComparisonDialog` collect folder choices and present comparisons. `EngineConflictDialog` collects explicit decisions. Core rechecks the selection after review. Only the service accepts a ticket or changes files. |
 | Plugins | `PluginIntegrationController`, `PluginPanelHost` and `PluginSidebarPresenter` manage per-window integration. Pending callbacks must check that their session is still current. |
 | Debug smoke | `UiSmokeDriver` uses scoped probes through `IWindowProbe`. Keep the harness and probe implementations under `UiSmoke` and behind `#if DEBUG`. |
 
 Run `npm run check:window-dependencies` for project boundaries and
 `npm run check:window-architecture` for the Roslyn checks. The latter counts handwritten
 Release lines in every `MainWindow` declaration regardless of filename. It reports smoke code
-separately and rejects smoke declarations that reach Release. The current ceiling is **15,325**
-lines. Lower the limit in `tools/WindowArchitecture/limits.json` after extracting code.
+separately and rejects smoke declarations that reach Release. The current count and ceiling are
+**14,865** lines in 67 declarations. The 20 remaining event exceptions are outside Sync.
+Lower the limit in `tools/WindowArchitecture/limits.json` after extracting code.
 
 The checks also flag methods over 150 lines, reject methods over 250 lines without a reviewed
 exception, and prevent new unguarded `async void` handlers. The guard examines each method's
@@ -178,11 +186,10 @@ start the real service and the staged plugins, which must be built first.
 | `crates/sumafile-plugin` | The helper crate for backends: the pipe server, `plugin.handshake`, request routing, cancel flags, `HostClient` | `simplefile-ipc` |
 | `crates/hello-plugin-backend` | The backend of the Hello fixture plugin the tests use | `sumafile-plugin` |
 
-The root `Cargo.toml` also lists the plugin backends as members: `plugins/sevenzip/backend`,
-`plugins/git/backend`, `plugins/remote/backend` and `templates/sumafile-plugin/backend`, plus
-`plugins/remote/test-server`, a loopback SFTP server for tests. A backend depends on
-`sumafile-plugin`, the remote one also on `sumafile-transfer`, and never on `simplefile-core` or
-`simplefile-service`.
+The separate `sumafile-plugins` Cargo workspace builds the 7-Zip, Git and Remote
+backends, the example backend and the loopback SFTP test server. Its backends
+use `sumafile-plugin` from the pinned SDK checkout. Remote also uses `sumafile-transfer`.
+The host workspace retains the SDK crates and Hello backend.
 
 ## The IPC contract
 
@@ -234,6 +241,13 @@ starting offset. The terminal error carries `stream_counts`. The client rejects 
 overlaps and missing tails before offering Undo or Retry. Large change lists within
 a committed folder also travel in chunks.
 
+The [receipt sequences](../../ipc/schema/v1/goldens/transfer-receipts.sequences.json)
+are shared by the service and the WinUI client. The Rust tests send actual
+framed replies with smaller chunk thresholds and compare each message with
+the fixture. The C# tests replay them through a named pipe with fresh request
+and operation IDs. When changing a receipt, check both the frame order and
+the client's decisions about Retry and Undo.
+
 ### How the service runs a request
 
 The session loop (`session/mod.rs`) reads a frame and calls `dispatch`, which returns a `Dispatch`
@@ -242,8 +256,10 @@ included. All outbound frames pass through one writer task (`session/io.rs`). `B
 (`scheduler.rs`) runs the work on lanes. The general lane has one permit per core, at least two.
 Background work (folder sizes, thumbnails, facts, scans) has one permit fewer and waits, for a
 bounded time, while foreground work such as a listing or a search runs. Transfers and archive jobs
-have their own lane of two permits, so a long copy never holds up a listing. A few short calls
-still answer on the loop: settings reads and writes, and creates and renames outside an archive.
+share a separate lane with eight permits by default. The app normally starts four transfers.
+A paused transfer releases its active slot in the app but retains its service permit.
+Settings reads and writes use the serial `InOrder` lane. Ordinary creates and renames
+use `General`. Both keep blocking work off the session loop.
 
 ### Errors
 
@@ -311,9 +327,10 @@ and count requests.
 5. Implement it: the logic in `simplefile-core`, the parameter struct in `dispatch/params.rs`, and
    a `METHOD_<NAME> =>` arm in `dispatch/handlers.rs`. Use `reply_blocking` for anything that can
    block: a folder walk, a network path, another process.
-6. Update the expected count in `scripts/check-ipc-schema.mjs` and
-   `scripts/check-winui-parity-gate.mjs`, and name the method in
-   [the parity checklist](PARITY_GATE.md), which the second script requires.
+6. Name the method in [the parity checklist](PARITY_GATE.md). Both the schema and parity
+   checks read the expected count from `commands.json`. Keep each type and event's `source`
+   pointed at the current Rust file or files. The schema check reports all declared events
+   separately from the subset it requires even if an event disappears from the schema.
 7. Run `npm run check`, `npm run check:rust` and `npm run check:winui`.
 
 Within protocol version 1 a method keeps its name and a change only adds methods or optional
@@ -647,6 +664,14 @@ turn, and non-square pixels are checked by hand: see
 
 ## Plugins
 
+[plugins.lock.json](../../plugins.lock.json) pins the plugin and SDK revisions,
+six plugin versions and separate Debug and Release archive URLs. Each archive
+and its metadata have SHA-256 pins. The [build](README.md#build-the-plugins) verifies the
+plugin set and assembles `target/plugin-stage/<configuration>/plugins` and
+`marketplace`. SumaFile builds the approval list for 7-Zip, Remote and Git.
+Text Inspector, File Mix and Intelligent Auto-Tagger ship as optional offline packages.
+The starter and SFTP test server stay outside the installable set.
+
 A plugin is a folder with a `plugin.json` and up to two halves. `SimpleFile.PluginHost` runs in the
 app process: `PluginDiscovery` scans `plugins\` beside the executable, `PluginManifestReader`
 validates each manifest, and `PluginManager` holds every plugin's state. Contributions (commands,
@@ -692,6 +717,25 @@ operation id in an `OperationRegistry` and run on the transfer lane. `progress.r
 workers: one coordinator owns ordering, aggregate progress and the active-file list, and a failed
 or conflicting file is recorded while the rest of the selection continues. Progress is reported as
 `operation-progress`, scheduler decisions as `transfer-tuning`.
+
+Core's [admission rule](../../src-winui/SimpleFile.Core/TransferAdmission.cs)
+returns eligibility and the reason to wait. The manager recalculates available slots in
+`PumpQueue`, starts the first eligible job and refreshes the waiting rows after state changes.
+The [shared limits fixture](../../ipc/fixtures/transfer-limits.json) distinguishes the default
+four active transfers from the eight service permits. A paused running job releases active
+and drive capacity while keeping its paths and service permit.
+
+The service separates four decisions from I/O and event delivery.
+
+- [Stopped batches](../../crates/simplefile-service/src/progress/stopped.rs) determine
+  which requested sources remain pending after cancellation or drive loss.
+- [Traversal](../../crates/simplefile-service/src/progress/parallel/traversal.rs) decides
+  whether a directory can merge and whether to use a saved subtree.
+- [Retries](../../crates/simplefile-service/src/progress/parallel/retries.rs) classify
+  failures and decide when to start a deferred round.
+- [Progress snapshots](../../crates/simplefile-service/src/progress/parallel/snapshots.rs)
+  count bytes across retries. The coordinator samples demand before processing worker
+  messages and measures throughput after processing them.
 
 The Windows client requests individual conflict decisions for matching files.
 Matching folders merge recursively. The service records newly published files and
@@ -789,8 +833,8 @@ working state under `SumaFilePaths.DataDirectory`, normally
 `%LOCALAPPDATA%\SumaFile`. The project launcher sets an absolute
 `SIMPLEFILE_APP_DATA_DIR` and `SIMPLEFILE_METADATA_DB` to keep both
 locations inside `.sumafile-local\profile`. The FTP/SFTP plugin's backend reads `metadata.db`
-once, read-only, to import what earlier versions stored there (`legacy.rs` in
-`plugins/remote/backend/src`).
+once, read-only, to import what earlier versions stored there
+([legacy.rs](https://github.com/conniecombs/sumafile-plugins/blob/main/plugins/remote/backend/src/legacy.rs)).
 
 | Item | Location | Notes |
 | --- | --- | --- |
@@ -919,7 +963,7 @@ session loop; the data folder keeps its identifier; the startup limits hold. Thr
 | A command, shortcut or context menu item | `AppCommandCatalog.cs`, `CommandIds.cs`, `KeyboardShortcutMap.cs`, `ContextMenuBuilder.cs`. List new IDs in [the parity checklist](PARITY_GATE.md) | `npm run check`, `npm run check:winui` |
 | A setting | `UiSettings.cs`, `WorkspaceSettingsStore.cs`, `SettingsWindow.*.cs` | `npm run check:winui` |
 | The plugin contract | `SimpleFile.PluginSdk`, `SimpleFile.PluginHost`, `ipc/schema/plugin/v1`, `crates/sumafile-plugin`, [PLUGINS.md](../PLUGINS.md) | `npm run check`, `npm run test:maintenance`, `npm run check:winui` |
-| A bundled plugin | `plugins/<name>` | `npm run build:plugins`, `npm run check:rust`, `npm run check:winui` |
+| A first-party plugin | `plugins/<name>` in `sumafile-plugins`, then update the host pin | `npm run build:plugins -- -Test`, `npm run check:rust`, `npm run check:winui` |
 | The startup path | `MainWindow.ConnectAsync`, `BackendSession`, `WorkspaceSettingsStore` | `npm run smoke:winui-ui`, then `npm run check:winui-startup-budget` |
 | The version | `npm run release:prepare -- X.Y.Z --write` | `npm run check` |
 | Installers and the payload | `packaging/winui`, `scripts/build-winui-release.ps1` | `npm run check:winui-packaging`, the `smoke:winui-*` scripts |

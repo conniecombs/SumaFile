@@ -8,18 +8,15 @@ import { parseWorkflow } from '../lib/workflow-policy.mjs';
 // How fast SumaFile copies on real drives (a hard disk, a USB stick, a NAS) can only be measured on a PC that has
 // them: CI has one virtual SSD. `scripts/measure-transfers.ps1` runs the transfer benchmark between two folders, then
 // robocopy and Windows' own copy on trees of the same shape, and writes a report. A PC without a Rust toolchain gets
-// the benchmark as a program from the "Transfer benchmark kit" workflow. Neither script can run here (no PowerShell,
-// no Windows), so these tests read them.
+// the benchmark as a program from the "Transfer benchmark kit" workflow. These checks run on every platform
+// without depending on a particular machine's storage.
 const root = fileURLToPath(new URL('../..', import.meta.url));
 const read = relative => readFileSync(path.join(root, relative), 'utf8');
 const script = () => read('scripts/measure-transfers.ps1');
 const benchmarks = () => read('docs/development/TRANSFER_BENCHMARKS.md');
 
-test('the script runs on the PowerShell every Windows has', () => {
-  const text = script();
-  assert.match(text, /^#Requires -Version 5\.1$/mu);
-  // PowerShell 7 only: a ternary, null-coalescing, and pipeline chains.
-  assert.doesNotMatch(text, /\?\?|\s\?\s[^\n]*\s:\s|&&|\|\|/u, 'no PowerShell 7 syntax');
+test('the standalone benchmark requires PowerShell 7', () => {
+  assert.match(script(), /^#Requires -Version 7$/mu);
 });
 
 test('it measures SumaFile with the benchmark, given as a program or built with cargo', () => {

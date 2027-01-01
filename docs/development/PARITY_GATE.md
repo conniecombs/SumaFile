@@ -103,6 +103,27 @@ Each command must appear here. Service registry is `crates/simplefile-service/sr
 | `copy_entry_resolved` | Conflict-aware copy / undo | Redo of an undone copy (`UndoStack.PushCopy`) | Core `copy_entry_resolved` tests (`crates/simplefile-core/src/archive/tests.rs`); `UndoStackTests` covers the copy entry, not its redo call | Undo a copy, then redo | `PASS` |
 | `move_entry_resolved` | Conflict-aware move / undo | Undo and redo of a move (`UndoStack.PushMove`) | `FileOperationServiceTests` (`WorkspaceMove_CancelAfterSomeFilesCommit_RegistersEligibleUndoForCommittedItems`), `Sprint2WindowTests` (`PushMove_UndoResumesWithTheRemainingItemsAfterAFailure`) | Undo a move | `PASS` |
 | `get_entry_info` | Properties / type probe | Properties dialog | IPC wrapper + properties source-shape guard | Properties on file | `PASS` |
+| `submit_local_copy` | Submit one create-only file copy | Background transfers through the shared engine | `BackgroundEngineTests` | Verify in the fixed NTFS workspace | `PASS` |
+| `submit_local_move` | Rename or explicitly verify a move to a vacant name | Background transfers through the shared engine | IPC schema, move receipt and recovery tests | Verify in the fixed NTFS workspace | `MANUAL` |
+| `submit_local_folder` | Create one matching empty directory | Background transfers through the shared engine | Folder golden, named pipe, recovery and rollback tests | Verify in the fixed NTFS workspace | `MANUAL` |
+| `submit_local_replace` | Replace one reviewed file while retaining its original | Background transfers through the shared engine | Replacement golden and named pipe test | Verify in the fixed NTFS workspace | `MANUAL` |
+| `get_local_copy_receipt` | Query a durable copy outcome | Background transfers through the shared engine | `BackgroundEngineTests` | Verify in the fixed NTFS workspace | `PASS` |
+| `get_local_copy_snapshot` | Read one job's progress and receipt | Background transfers through the shared engine | `BackgroundEngineTests` | Verify in the fixed NTFS workspace | `PASS` |
+| `get_local_copy_page` | Page through profile changes in order | Background transfers through the shared engine | `BackgroundEngineTests` | Verify in the fixed NTFS workspace | `PASS` |
+| `wait_local_copy_change` | Wait for the profile's high-water mark to advance | Optional long poll. WinUI polls snapshots | Idle and changed pipe replies | — | `WAIVED` |
+| `get_local_copy_progress` | Poll an active copy's byte counters | Background transfers through the shared engine | Active and inactive pipe replies | Verify in the fixed NTFS workspace | `MANUAL` |
+| `get_local_copy_pause` | Observe a pending or effective pause | Background transfers through the shared engine | `BackgroundEngineTests` | Verify in the fixed NTFS workspace | `PASS` |
+| `set_local_copy_pause` | Pause or resume an accepted copy | Background transfers through the shared engine | `BackgroundEngineTests` | Verify in the fixed NTFS workspace | `PASS` |
+| `get_local_copy_history` | Read the current history version and action state | Background transfers through the shared engine | `BackgroundEngineTests` | Verify in the fixed NTFS workspace | `PASS` |
+| `apply_local_copy_history` | Request Undo or Redo for one receipt | Background transfers through the shared engine | `BackgroundEngineTests` | Verify in the fixed NTFS workspace | `PASS` |
+| `cancel_local_copy` | Request cancellation before publication | Background transfers through the shared engine | Cancellation and retry pipe tests | Verify in the fixed NTFS workspace | `MANUAL` |
+| `get_local_copy_conflict` | Inspect both revisions at an existing destination | Background transfers through the shared engine | Conflict golden and pipe tests | Verify in the fixed NTFS workspace | `MANUAL` |
+| `resolve_local_copy_conflict` | Skip a reviewed conflict without changing either file | Background transfers through the shared engine | Skip receipt and stale decision pipe tests | Verify in the fixed NTFS workspace | `MANUAL` |
+| `get_local_copy_admission` | Read admission and drain state | Background transfers through the shared engine | `BackgroundEngineTests` | Verify in the fixed NTFS workspace | `PASS` |
+| `set_local_copy_admission` | Freeze or reopen admission | Background transfers through the shared engine | `BackgroundEngineTests` | Verify in the fixed NTFS workspace | `PASS` |
+| `acknowledge_local_copy` | Acknowledge a saved copy outcome | Background transfers through the shared engine | `BackgroundEngineTests` | Verify in the fixed NTFS workspace | `PASS` |
+| `get_local_copy_reviews` | Find unresolved job and history decisions | Background transfers | `BackgroundEngineTests` | Check the review list after an interruption | `PASS` |
+| `preserve_local_copy_review` | Keep all files and record review | Background transfers | `BackgroundEngineTests` | Confirm a reviewed copy stays interrupted | `PASS` |
 | `copy_with_progress` | Copy + progress | Paste / drop / pane copy | `FileOperationServiceTests` | Copy large folder; cancel | `PASS` |
 | `move_with_progress` | Move + progress | Cut-paste / drop | `FileOperationServiceTests` | Move across folders | `PASS` |
 | `cancel_operation` | Progress cancel | Progress panel | `FileOperationServiceTests` + transfer cancel guard | Cancel mid-copy | `PASS` |
@@ -202,11 +223,15 @@ The eleven Git methods (`get_git_status`, `get_git_repository_status`, `get_git_
 | `get_app_version` | Updates tab | Settings | Settings load | Settings → Updates | `MANUAL` |
 | `get_app_about_info` | About | Settings About + dialog | IPC | About panel | `MANUAL` |
 | `check_for_update` | Check updates | Settings Updates | Rust signed-metadata tests + schema | Check for updates | `PASS` |
-| `install_update` | Install + restart handshake | Settings install; the service verifies the download and starts the installer with `/S`, and no restart event is sent | Rust verify path + FileOperationService progress tests | Signed build smoke | `PASS` |
+| `install_checked_update` | Install + restart handshake | Settings sends the checked offer. The service verifies the download, rechecks the offer and starts the installer with `/S`. No restart event is sent. | Rust verification, named-pipe refusal and FileOperationService progress tests | Signed build smoke | `PASS` |
 
 ### 2.6 FTP/SFTP (plugin `com.sumafile.remote`)
 
-FTP, FTPS and SFTP left the core IPC surface in plugin system phase 3: the 13 `remote_*` methods are gone, and the bundled plugin `com.sumafile.remote` serves its own methods over the plugin pipe. Its method, event and error table is [`plugins/remote/protocol.json`](../../plugins/remote/protocol.json). The rows below track the feature by coverage level.
+Paths under `plugins/` in the Remote and Git sections refer to the
+[pinned plugin workspace](README.md#build-the-plugins). SumaFile runs the
+real-host tests against the staged binaries.
+
+FTP, FTPS and SFTP left the core IPC surface in plugin system phase 3: the 13 `remote_*` methods are gone, and the bundled plugin `com.sumafile.remote` serves its own methods over the plugin pipe. Its method, event and error table is [`plugins/remote/protocol.json`](https://github.com/conniecombs/sumafile-plugins/blob/main/plugins/remote/protocol.json). The rows below track the feature by coverage level.
 
 | ID | Feature | WinUI verification | Automated | Manual | Status |
 | --- | --- | --- | --- | --- | --- |
@@ -219,7 +244,7 @@ FTP, FTPS and SFTP left the core IPC surface in plugin system phase 3: the 13 `r
 
 ### 2.7 Git (plugin `com.sumafile.git`)
 
-Git left the core in plugin system phase 4: `crates/simplefile-core/src/git.rs`, the eleven `git_*` / `get_git_*` service methods, the core palette commands and context-menu group, the `GitPanel` workbench and the `EnableGitIntegration` setting are gone. The bundled plugin `com.sumafile.git` serves its own methods over the plugin pipe (backend `plugins/git/backend`, UI `plugins/git/ui/SumaFile.Git`); its method and error table is [`plugins/git/protocol.json`](../../plugins/git/protocol.json). `FileEntry.git_status` stays in the v1 wire format and binary frame, always absent. The rows below track the feature by coverage level.
+Git left the core in plugin system phase 4: `crates/simplefile-core/src/git.rs`, the eleven `git_*` / `get_git_*` service methods, the core palette commands and context-menu group, the `GitPanel` workbench and the `EnableGitIntegration` setting are gone. The bundled plugin `com.sumafile.git` serves its own methods over the plugin pipe (backend `plugins/git/backend`, UI `plugins/git/ui/SumaFile.Git`); its method and error table is [`plugins/git/protocol.json`](https://github.com/conniecombs/sumafile-plugins/blob/main/plugins/git/protocol.json). `FileEntry.git_status` stays in the v1 wire format and binary frame, always absent. The rows below track the feature by coverage level.
 
 | ID | Feature | WinUI verification | Automated | Manual | Status |
 | --- | --- | --- | --- | --- | --- |
@@ -368,6 +393,7 @@ In the Automated column of this table, "Catalog" and "Catalog test" mean `AppCom
 | `clipboard-history` | Palette | `ClipboardHistory` | Catalog + tests | — | `PASS` |
 | `operation-history` | Palette | `OperationLog` retry | Catalog + workspace | — | `PASS` |
 | `transfers` | Palette opens transfer manager | `TransferProgressWindow` | Catalog + manager tests | Close and reopen while copying | `PASS` |
+| `background-transfers` | Switch to the supervised transfer workspace | `BackgroundActivation`, `BackgroundTransferWindow` | `BackgroundEngineTests` | Confirm the switch, reopen Explorer and drain | `MANUAL` |
 | `clear-recent-history` | Palette clears recents | `ClearRecentHistoryAsync` | Catalog test | — | `PASS` |
 | `undo` `redo` | Palette | Undo stack | Tests | — | `PASS` |
 | `delete` `delete-permanent` `rename` `new-folder` `new-file` `new-shortcut` | Palette | Dialogs | Catalog | — | `PASS` |

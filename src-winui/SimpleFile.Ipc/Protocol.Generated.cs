@@ -8,6 +8,7 @@ namespace SimpleFile.Ipc;
 public static partial class Protocol
 {
     public const int DomainMethodCount = 112;
+    public const int PilotDomainMethodCount = 21;
     public const byte BinaryListDirectoryChunk = 1;
     public const byte BinaryListDirectoryResult = 2;
     public const byte BinarySearchResultsBatch = 3;
@@ -119,7 +120,7 @@ public static partial class Protocol
     public const string GetAppVersionMethod = "get_app_version";
     public const string GetAppAboutInfoMethod = "get_app_about_info";
     public const string CheckForUpdateMethod = "check_for_update";
-    public const string InstallUpdateMethod = "install_update";
+    public const string InstallCheckedUpdateMethod = "install_checked_update";
     public const string ShowMainWindowMethod = "show_main_window";
     public const string GetAllTagsMethod = "get_all_tags";
     public const string CreateTagMethod = "create_tag";
@@ -134,6 +135,27 @@ public static partial class Protocol
     public const string GetTagsForPathMethod = "get_tags_for_path";
     public const string GetAllFileTagsMethod = "get_all_file_tags";
     public const string GetFilesWithTagMethod = "get_files_with_tag";
+    public const string SubmitLocalCopyMethod = "submit_local_copy";
+    public const string SubmitLocalFolderMethod = "submit_local_folder";
+    public const string SubmitLocalMoveMethod = "submit_local_move";
+    public const string SubmitLocalReplaceMethod = "submit_local_replace";
+    public const string GetLocalCopyReceiptMethod = "get_local_copy_receipt";
+    public const string GetLocalCopySnapshotMethod = "get_local_copy_snapshot";
+    public const string GetLocalCopyPageMethod = "get_local_copy_page";
+    public const string WaitLocalCopyChangeMethod = "wait_local_copy_change";
+    public const string GetLocalCopyProgressMethod = "get_local_copy_progress";
+    public const string GetLocalCopyPauseMethod = "get_local_copy_pause";
+    public const string SetLocalCopyPauseMethod = "set_local_copy_pause";
+    public const string GetLocalCopyHistoryMethod = "get_local_copy_history";
+    public const string ApplyLocalCopyHistoryMethod = "apply_local_copy_history";
+    public const string CancelLocalCopyMethod = "cancel_local_copy";
+    public const string GetLocalCopyConflictMethod = "get_local_copy_conflict";
+    public const string ResolveLocalCopyConflictMethod = "resolve_local_copy_conflict";
+    public const string GetLocalCopyReviewsMethod = "get_local_copy_reviews";
+    public const string PreserveLocalCopyReviewMethod = "preserve_local_copy_review";
+    public const string GetLocalCopyAdmissionMethod = "get_local_copy_admission";
+    public const string SetLocalCopyAdmissionMethod = "set_local_copy_admission";
+    public const string AcknowledgeLocalCopyMethod = "acknowledge_local_copy";
 
     public const string TransferChangesEvent = "transfer-changes";
     public const string TransferResultsEvent = "transfer-results";
@@ -246,7 +268,7 @@ public static partial class Protocol
         "get_app_version",
         "get_app_about_info",
         "check_for_update",
-        "install_update",
+        "install_checked_update",
         "show_main_window",
         "get_all_tags",
         "create_tag",
@@ -261,6 +283,31 @@ public static partial class Protocol
         "get_tags_for_path",
         "get_all_file_tags",
         "get_files_with_tag",
+    ];
+
+    public static IReadOnlyList<string> PilotDomainMethods { get; } =
+    [
+        SubmitLocalCopyMethod,
+        SubmitLocalFolderMethod,
+        SubmitLocalMoveMethod,
+        SubmitLocalReplaceMethod,
+        GetLocalCopyReceiptMethod,
+        GetLocalCopySnapshotMethod,
+        GetLocalCopyPageMethod,
+        WaitLocalCopyChangeMethod,
+        GetLocalCopyProgressMethod,
+        GetLocalCopyPauseMethod,
+        SetLocalCopyPauseMethod,
+        GetLocalCopyHistoryMethod,
+        ApplyLocalCopyHistoryMethod,
+        CancelLocalCopyMethod,
+        GetLocalCopyConflictMethod,
+        ResolveLocalCopyConflictMethod,
+        GetLocalCopyReviewsMethod,
+        PreserveLocalCopyReviewMethod,
+        GetLocalCopyAdmissionMethod,
+        SetLocalCopyAdmissionMethod,
+        AcknowledgeLocalCopyMethod,
     ];
 
     public static IReadOnlyList<string> HostOwnedMethods { get; } =

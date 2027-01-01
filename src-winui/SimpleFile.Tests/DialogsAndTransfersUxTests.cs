@@ -62,7 +62,7 @@ public class DialogsAndTransfersUxTests
         Assert.Contains("to the Recycle Bin?", helper);
         Assert.Single(Regex.Matches(dialogs, "Title = \"Move to Recycle Bin\""));
 
-        var permanent = Slice(dialogs, "public async Task DeleteSelectedAsync()", "public void CloseSettingsWindow()");
+        var permanent = Slice(dialogs.ReplaceLineEndings("\n"), "public async Task DeleteSelectedAsync()", "\n    }\n");
         Assert.Contains("DefaultButton = ContentDialogButton.Close", permanent);
     }
 

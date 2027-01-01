@@ -1234,7 +1234,13 @@ fn copy_file_attempt_versioned(
 
     let mut stage = match first_open {
         Ok(file) => {
-            if native.is_none() {
+            #[cfg(all(windows, feature = "durable-transfers"))]
+            let compressed = crate::local_copy::active()
+                && !moving
+                && prepare_engine_compression(&file, &source.initial, dst)?;
+            #[cfg(not(all(windows, feature = "durable-transfers")))]
+            let compressed = false;
+            if native.is_none() && !compressed && !engine_sparse(&source.initial) {
                 attempt.preallocate(&file);
             }
             AttemptStage {
@@ -1991,6 +1997,41 @@ impl CopyAttempt<'_> {
         }
         #[cfg(not(all(test, windows)))]
         let _ = native;
+        #[cfg(all(windows, feature = "durable-transfers"))]
+        if engine_sparse(&source.initial) {
+            // Keep the sequential reader, including its checksum, cancellation,
+            // checkpoint and progress accounting over the full logical file.
+            // Only skip writes beyond EOF. A retained suffix is not a hole.
+            let size = dst_file
+                .metadata()
+                .map_err(|e| Failure::io("Inspect sparse staging file", dst, e))?
+                .len();
+            if size != resume_from || stage.ranges.is_some() || !self.verify_checksum {
+                return Err(Failure::new("Cannot verify sparse staging offset", false));
+            }
+            count(Op::Set, dst);
+            crash_point(Op::Set, dst);
+            if !set_sparse(dst_file, true) {
+                return Err(Failure::new("Cannot mark the copy as sparse", false));
+            }
+            return copy_file_stream_with_hash(
+                src_file,
+                &mut SparseWriter {
+                    file: dst_file,
+                    destination: dst,
+                    pass: ctx.operation_id,
+                },
+                src,
+                dst,
+                ctx,
+                completed_bytes,
+                resume_from,
+                file_len,
+                buffer_size,
+                (resume_from == 0).then_some(stream_hasher),
+                checkpoints,
+            );
+        }
         // "Bypass the Windows cache for large files": a large file that is
         // copied from its first byte. A drive that refuses is copied to the
         // ordinary way, below.
@@ -2185,6 +2226,7 @@ impl CopyAttempt<'_> {
         let Self {
             dst, ctx, file_len, ..
         } = *self;
+        let _verify_time = ctx.progress.task.time_io(IoPhase::Verify);
         #[cfg(test)]
         test_faults::about_to_verify(dst);
         #[cfg(test)]
@@ -2291,6 +2333,67 @@ mod attempt_tests {
     use super::super::kept::{assert_same, bytes_of, written, Copying, MIB};
     use super::test_faults;
     use sumafile_transfer::ops::{Counter, Op};
+
+    #[cfg(all(windows, feature = "durable-transfers"))]
+    #[test]
+    fn isolated_copy_does_not_reopen_or_reschedule_a_failed_writer() {
+        let job = Copying::new("isolated_retry");
+        let name = "isolated-single-attempt.bin";
+        let source = job.source(name, 4097);
+        // A second attempt (at either level) would succeed.
+        test_faults::at_offset(name, 0, 1, test_faults::At::write_fails_for_now());
+        let failed = super::super::copy_staged_file(
+            source.to_string_lossy().into_owned(),
+            job.out().to_string_lossy().into_owned(),
+            super::super::generate_transfer_operation_id(),
+            Default::default(),
+            &|_| {},
+        )
+        .expect_err("single-use engine writer was retried");
+        assert_eq!(failed.outcome.failed.len(), 1);
+        assert!(failed.outcome.failed[0].error.contains("Injected failure"));
+        assert!(!job.there(name).exists());
+        assert_same(source, &bytes_of(4097));
+    }
+
+    #[cfg(all(windows, feature = "durable-transfers"))]
+    #[test]
+    fn isolated_copy_never_publishes_by_name_after_a_handle_refusal() {
+        use crate::transfer_journal::StagingLease;
+        use std::fs::{self, File};
+        use std::io::Write;
+
+        for fault in ["missing", "unguarded", "wrong-file", "no-delete-access"] {
+            let job = Copying::new("isolated_publication");
+            let source = job.source("original", 127);
+            let target = job.there("original");
+            let stage = job.there(".original.001.sumafile-partial");
+            let mut lease =
+                StagingLease::begin(source.to_str().unwrap(), &target, &stage, false).unwrap();
+            let mut file = lease.take_staged_file().unwrap();
+            file.write_all(b"verified").unwrap();
+            let handle = match fault {
+                "missing" => None,
+                "unguarded" => Some(file),
+                "wrong-file" => Some(File::open(&source).unwrap()),
+                _ => {
+                    // This is the correct file. Its name could be moved,
+                    // but the handle does not authorize renaming it.
+                    drop(file);
+                    Some(File::open(&stage).unwrap())
+                }
+            };
+            let result =
+                super::publish_engine_copy(&mut lease, handle, &target, fault != "unguarded");
+            let Err(error) = result else {
+                panic!("published after {fault}");
+            };
+            assert!(error.is_uncertain_destination());
+            assert!(!target.exists());
+            assert_eq!(fs::read(stage).unwrap(), b"verified");
+            assert_same(source, &bytes_of(127));
+        }
+    }
 
     #[test]
     fn a_resumed_cloud_copy_reconciles_a_lost_reply_using_the_whole_source() {
@@ -2437,6 +2540,15 @@ pub(super) fn keep_encrypted(
     .map_err(|error| Failure::io("Inspect destination encryption", dst, error))?;
     if attributes.file_attributes() & FILE_ATTRIBUTE_ENCRYPTED != 0 {
         return Ok(first_open);
+    }
+    #[cfg(feature = "durable-transfers")]
+    if crate::local_copy::active() {
+        // EncryptFileW requires closing the guarded handle and operates by
+        // name. Only an already encrypted stage can receive these bytes.
+        return Err(Failure::new(
+            "An encrypted source requires an encrypted output folder",
+            false,
+        ));
     }
     let refused = match first_open {
         Ok(file) if attributes.len() == 0 => match encrypt_staged(file, dst) {
@@ -2691,10 +2803,35 @@ pub(super) fn metadata_not_copied(
     }
 }
 
-/// Overlapped ring-buffered pipeline (`rclone` `AsyncReader` style): a dedicated
-/// scoped reader thread prefetches and hashes upcoming chunks into a 3-slot ring
-/// of `PooledBuffer`s while the caller simultaneously writes previous chunks to
-/// the destination file.
+/// The writer and checksum see the same immutable source bytes. Only the
+/// write itself is timed for tuning. A failed write cannot advance a
+/// checkpoint, even if hashing finished first.
+fn write_buffer(
+    writer: &mut dyn Write,
+    dst: &Path,
+    ctx: &CopyContext<'_>,
+    bytes: &[u8],
+    hasher: Option<&mut ContentHasher>,
+) -> Result<(), Failure> {
+    let mut write = || {
+        let started = ctx.progress.write_started(bytes.len());
+        count(Op::Write, dst);
+        crash_point(Op::Write, dst);
+        ctx.progress
+            .task
+            .measure_io(IoPhase::Write, || measured!(Write, writer.write_all(bytes)))
+            .map_err(|e| Failure::io("Write temporary destination", dst, e).restart_file())?;
+        ctx.progress.write_finished(started, bytes.len());
+        Ok(())
+    };
+    match hasher {
+        Some(hasher) => hasher.update_while(bytes, write),
+        None => write(),
+    }
+}
+
+/// The scoped reader fills a three-slot ring while the caller writes and
+/// hashes the previous piece. The reader never waits on a checksum.
 #[allow(clippy::too_many_arguments)]
 fn copy_file_overlapped_with_hash(
     src_file: &mut fs::File,
@@ -2749,9 +2886,6 @@ fn copy_file_overlapped_with_hash(
                         break;
                     }
                     Ok(read) => {
-                        if let Some(hasher) = hasher.as_deref_mut() {
-                            hasher.update(&buf[..read]);
-                        }
                         remaining = remaining.saturating_sub(read as u64);
                         if full_tx.send(Ok((buf, read))).is_err() {
                             break;
@@ -2787,21 +2921,16 @@ fn copy_file_overlapped_with_hash(
                             break;
                         }
                     }
-                    let write_started = ctx.progress.write_started(read);
-                    count(Op::Write, dst);
-                    crash_point(Op::Write, dst);
-                    if let Err(error) = task.measure_io(IoPhase::Write, || {
-                        measured!(Write, dst_file.write_all(&buf[..read]))
-                    }) {
-                        write_result =
-                            Err(Failure::io("Write temporary destination", dst, error)
-                                .restart_file());
+                    let bytes = &buf[..read];
+                    if let Err(failure) =
+                        write_buffer(dst_file, dst, ctx, bytes, hasher.as_deref_mut())
+                    {
+                        write_result = Err(failure);
                         break;
                     }
-                    ctx.progress.write_finished(write_started, read);
                     copied = copied.saturating_add(read as u64);
                     let noted = checkpoints.as_deref_mut().map_or(Ok(()), |checkpoints| {
-                        checkpoints.wrote(&buf[..read], copied)
+                        checkpoints.wrote(bytes, copied, hasher.as_deref())
                     });
                     let _ = free_tx.send(buf);
                     if let Err(failure) = noted {
@@ -2909,7 +3038,7 @@ fn copy_file_on_its_server(
         );
     };
     count(Op::Query, src);
-    let key = match server.key(src_file) {
+    let key = match task.measure_io(IoPhase::ServerKey, || server.key(src_file)) {
         Ok(key) => key,
         Err(error) => {
             refused(&error);
@@ -2936,7 +3065,11 @@ fn copy_file_on_its_server(
         count(Op::Write, dst);
         crash_point(Op::Write, dst);
         let sent = Instant::now();
-        match server.copy(dst_file, &key, &ranges) {
+        let reply = server.copy(dst_file, &key, &ranges);
+        if !matches!(reply, Ok(written) if written == asked) {
+            task.record_io(IoPhase::ServerUnconfirmed, sent.elapsed());
+        }
+        match reply {
             Ok(written) if written == asked => {
                 task.record_io(IoPhase::ServerCopy, sent.elapsed());
                 ctx.progress.wrote(asked);
@@ -3292,7 +3425,8 @@ fn copy_file_past_the_cache(
                     ctx.progress.write_finished(write_started, read);
                     copied = copied.saturating_add(read as u64);
                     let noted = checkpoints.as_deref_mut().map_or(Ok(()), |checkpoints| {
-                        checkpoints.wrote(&buf.as_slice()[..read], copied)
+                        // The direct reader's hash may be ahead of this write.
+                        checkpoints.wrote(&buf.as_slice()[..read], copied, None)
                     });
                     let _ = free_tx.send(buf);
                     if let Err(failure) = noted {
@@ -3805,6 +3939,122 @@ fn discard_stripes(dst_file: &fs::File, dst: &Path, failure: Failure) -> Failure
     }
 }
 
+// A new NTFS stage inherits its parent's compression. Match the selected
+// source before allocating or writing bytes, including clearing inheritance
+// before the sparse writer runs. Never alter a directory or the source.
+#[cfg(all(windows, feature = "durable-transfers"))]
+fn prepare_engine_compression(
+    file: &fs::File,
+    source: &fs::Metadata,
+    dst: &Path,
+) -> Result<bool, Failure> {
+    use std::os::windows::fs::MetadataExt;
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Storage::FileSystem::{
+        COMPRESSION_FORMAT_DEFAULT, COMPRESSION_FORMAT_NONE, FILE_ATTRIBUTE_COMPRESSED,
+        FILE_ATTRIBUTE_ENCRYPTED, FILE_ATTRIBUTE_SPARSE_FILE,
+    };
+    use windows_sys::Win32::System::Ioctl::FSCTL_SET_COMPRESSION;
+    use windows_sys::Win32::System::IO::DeviceIoControl;
+
+    let staged = file
+        .metadata()
+        .map_err(|e| Failure::io("Inspect staged compression", dst, e))?;
+    let requested = source.file_attributes() & FILE_ATTRIBUTE_COMPRESSED != 0;
+    if requested
+        && (source.file_attributes() | staged.file_attributes())
+            & (FILE_ATTRIBUTE_ENCRYPTED | FILE_ATTRIBUTE_SPARSE_FILE)
+            != 0
+    {
+        return Err(Failure::new("Incompatible NTFS compression flags", false));
+    }
+    if requested == (staged.file_attributes() & FILE_ATTRIBUTE_COMPRESSED != 0) {
+        return Ok(requested);
+    }
+    if staged.len() != 0 {
+        return Err(Failure::new("Expected an empty staging file", false));
+    }
+    let format = if requested {
+        COMPRESSION_FORMAT_DEFAULT
+    } else {
+        COMPRESSION_FORMAT_NONE
+    };
+    let mut returned = 0;
+    count(Op::Set, dst);
+    crash_point(Op::Set, dst);
+    // SAFETY: the leased handle and both buffers remain live for this
+    // synchronous call. FSCTL_SET_COMPRESSION takes one USHORT.
+    let ok = unsafe {
+        DeviceIoControl(
+            file.as_raw_handle(),
+            FSCTL_SET_COMPRESSION,
+            (&format as *const u16).cast(),
+            std::mem::size_of_val(&format) as u32,
+            std::ptr::null_mut(),
+            0,
+            &mut returned,
+            std::ptr::null_mut(),
+        )
+    };
+    if ok == 0 {
+        return Err(Failure::io(
+            "Set staged NTFS compression",
+            dst,
+            std::io::Error::last_os_error(),
+        ));
+    }
+    Ok(requested)
+}
+
+fn engine_sparse(_source: &fs::Metadata) -> bool {
+    #[cfg(all(windows, feature = "durable-transfers"))]
+    {
+        use std::os::windows::fs::MetadataExt;
+        use windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_SPARSE_FILE;
+        crate::local_copy::active() && _source.file_attributes() & FILE_ATTRIBUTE_SPARSE_FILE != 0
+    }
+    #[cfg(not(all(windows, feature = "durable-transfers")))]
+    false
+}
+
+// NTFS releases sparse regions at 64 KiB granularity. The last run can
+// be shorter. Grow EOF even for an all-zero tail, before any checkpoint
+// may claim those bytes. Never skip reading or hashing the source.
+#[cfg(all(windows, feature = "durable-transfers"))]
+struct SparseWriter<'a> {
+    file: &'a mut fs::File,
+    destination: &'a Path,
+    pass: &'a str,
+}
+
+#[cfg(all(windows, feature = "durable-transfers"))]
+impl Write for SparseWriter<'_> {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        const BLOCK: usize = 64 * 1024;
+        let zeros: usize = bytes
+            .chunks(BLOCK)
+            .take_while(|part| part.iter().all(|&b| b == 0))
+            .map(<[u8]>::len)
+            .sum();
+        if zeros == 0 {
+            crash_point(Op::Write, self.destination);
+            let written = self.file.write(&bytes[..bytes.len().min(BLOCK)])?;
+            crate::local_copy::sparse_boundary(self.pass, "sparse-data-written");
+            return Ok(written);
+        }
+        let end = self.file.seek(SeekFrom::Current(zeros as i64))?;
+        count(Op::Set, self.destination);
+        crash_point(Op::Set, self.destination);
+        self.file.set_len(end)?;
+        crate::local_copy::sparse_boundary(self.pass, "sparse-range-extended");
+        Ok(zeros)
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.file.flush()
+    }
+}
+
 /// Mark or unmark the file sparse. Best effort: a filesystem without sparse
 /// support simply pays the zero-fill cost. Returns whether the flag was set.
 #[cfg(windows)]
@@ -3926,20 +4176,11 @@ fn copy_file_stream_with_hash(
                 false,
             ));
         }
-        if let Some(hasher) = hasher.as_deref_mut() {
-            hasher.update(&buffer[..read]);
-        }
-        let write_started = ctx.progress.write_started(read);
-        count(Op::Write, dst);
-        crash_point(Op::Write, dst);
-        ctx.progress
-            .task
-            .measure_io(IoPhase::Write, || writer.write_all(&buffer[..read]))
-            .map_err(|e| Failure::io("Write temporary destination", dst, e).restart_file())?;
-        ctx.progress.write_finished(write_started, read);
+        let bytes = &buffer[..read];
+        write_buffer(writer, dst, ctx, bytes, hasher.as_deref_mut())?;
         copied += read as u64;
         if let Some(checkpoints) = checkpoints.as_deref_mut() {
-            checkpoints.wrote(&buffer[..read], copied)?;
+            checkpoints.wrote(bytes, copied, hasher.as_deref())?;
         }
         if copied >= next_emit_at || emitted_at.elapsed() >= PROGRESS_TIME_STEP {
             ctx.progress.emit(
@@ -4334,13 +4575,18 @@ fn copy_file_once(
     let deny_writers = {
         use std::os::windows::fs::MetadataExt;
         use windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_ENCRYPTED;
-        moving
-            && !replace_existing
-            && !ctx.policy.direct_io
-            && !ctx.policy.multistream_candidate(ctx.network, file_len)
-            && opened_source
-                .as_ref()
-                .is_some_and(|(_, meta)| meta.file_attributes() & FILE_ATTRIBUTE_ENCRYPTED == 0)
+        #[cfg(feature = "durable-transfers")]
+        let isolated_copy = crate::local_copy::active();
+        #[cfg(not(feature = "durable-transfers"))]
+        let isolated_copy = false;
+        isolated_copy
+            || (moving
+                && !replace_existing
+                && !ctx.policy.direct_io
+                && !ctx.policy.multistream_candidate(ctx.network, file_len)
+                && opened_source.as_ref().is_some_and(|(_, meta)| {
+                    meta.file_attributes() & FILE_ATTRIBUTE_ENCRYPTED == 0
+                }))
     };
     #[cfg(not(windows))]
     let deny_writers = false;
@@ -4355,7 +4601,7 @@ fn copy_file_once(
         first_source,
         resumable,
     };
-    let mut stage = copy.begin_stage(ctx, staged_path, use_inplace, deny_writers)?;
+    let mut stage = copy.begin_stage(ctx, staged_path, promotion.as_ref(), deny_writers)?;
     match copy.write_with_retries(
         ctx,
         &mut stage,
@@ -4468,6 +4714,10 @@ fn plan_copy_destination(
         return Err(Failure::conflict(conflict_for_existing_destination(dst)));
     }
     let fresh_copy = !replace_existing && !exists && ctx.progress.operation_type == "copy";
+    #[cfg(all(windows, feature = "durable-transfers"))]
+    if crate::local_copy::active() && (!fresh_copy || use_inplace || mounted || cloud_destination) {
+        return Err(Failure::new("Expected a new, staged local copy", false));
+    }
     Ok(Some(CopyDestination {
         path,
         mounted,
@@ -4510,6 +4760,27 @@ struct CopyStage {
 enum PromotionReceipt {
     Owned(Option<fs::File>),
     Reconciled,
+}
+
+// The general service can retry by name when a filesystem refuses a handle
+// rename. An isolated NTFS operation needs continuous ownership of the very
+// handle that passed verification, including while publication was paused.
+#[cfg(all(windows, feature = "durable-transfers"))]
+fn publish_engine_copy(
+    owner: &mut crate::transfer_journal::StagingLease,
+    handle: Option<fs::File>,
+    destination: &Path,
+    guarded: bool,
+) -> Result<PromotionReceipt, Failure> {
+    let Some(file) = handle.filter(|file| {
+        guarded
+            && crate::transfer_staging::file_id_from_handle(file) == Some(owner.staged_identity())
+    }) else {
+        return Err(owner.uncertain_destination("The verified staging handle is unavailable"));
+    };
+    crate::transfer_staging::rename_handle_exclusive(&file, destination)
+        .map_err(|error| owner.uncertain_destination(error))?;
+    Ok(PromotionReceipt::Owned(Some(file)))
 }
 
 /// Only a checkpoint retry consumes the takeover indication. A restage resets
@@ -4633,7 +4904,7 @@ impl FileCopy<'_> {
         &self,
         ctx: &CopyContext,
         mut staged_path: PathBuf,
-        use_inplace: bool,
+        promotion: Option<&Promotion>,
         deny_writers: bool,
     ) -> Result<CopyStage, Failure> {
         let Self {
@@ -4651,7 +4922,7 @@ impl FileCopy<'_> {
         // record. One written straight to its final name keeps a record of its
         // own, which carries the mark that says the file was completed.
         let opening = ctx.progress.task.time_io(IoPhase::Create);
-        let lease = Some(if use_inplace {
+        let lease = Some(if promotion.is_none() {
             // A file with a record of its own: its folder goes into the pass's
             // list here, as `FolderRecords::begin` does for the others.
             if let Some(folder) = staged_path.parent() {
@@ -4704,8 +4975,22 @@ impl FileCopy<'_> {
                 )?,
             }
             .in_list(ctx.records.list())
+        } else if promotion.is_some_and(|plan| plan.fresh_cloud_copy) {
+            let owner = ctx
+                .records
+                .begin_cloud_copy(&src.to_string_lossy(), dst, &ctx.policy)?;
+            staged_path = owner.staged().to_path_buf();
+            owner
         } else {
             let begin = || {
+                #[cfg(all(windows, feature = "durable-transfers"))]
+                if crate::local_copy::active() && !moving {
+                    return ctx.records.begin_compression_capable_copy(
+                        &src.to_string_lossy(),
+                        dst,
+                        &staged_path,
+                    );
+                }
                 ctx.records.begin_with_sharing(
                     &src.to_string_lossy(),
                     dst,
@@ -4956,6 +5241,19 @@ impl FileCopy<'_> {
             fresh_copy,
             fresh_cloud_copy,
         } = promotion;
+        #[cfg(all(windows, feature = "durable-transfers"))]
+        if crate::local_copy::active() {
+            if let Some(error) = refused {
+                return Err(error);
+            }
+            ctx.progress.check_cancelled()?;
+            return publish_engine_copy(
+                lease.as_mut().ok_or("Missing engine staging lease")?,
+                written_file.take(),
+                dst,
+                stage.guarded_writer && fresh_copy && !fresh_cloud_copy,
+            );
+        }
         let promoted = measured!(
             Publish,
             match refused {
@@ -5014,14 +5312,7 @@ impl FileCopy<'_> {
                 if error.is_uncertain_destination()
                     && fresh_copy
                     && !fresh_cloud_copy
-                    && super::cloud::settled(
-                        src,
-                        staged_path,
-                        dst,
-                        version,
-                        ctx.progress.cancel,
-                    )
-                    && super::drives::check_media(ctx.progress.task, src, dst).is_ok() =>
+                    && super::cloud::confirm_new_copy(src, staged_path, dst, version, ctx) =>
             {
                 Ok(PromotionReceipt::Reconciled)
             }
@@ -5107,7 +5398,17 @@ impl FileCopy<'_> {
         let mut reconciled = false;
         let use_inplace = promotion.is_none();
         if let Some(promotion) = promotion {
+            #[cfg(all(windows, feature = "durable-transfers"))]
+            crate::local_copy::before_promotion(
+                ctx.operation_id,
+                &stage.staged_path,
+                written_file.as_ref(),
+            )?;
             let receipt = self.publish(ctx, &mut stage, promotion, &mut written_file, &version)?;
+            #[cfg(all(windows, feature = "durable-transfers"))]
+            if let PromotionReceipt::Owned(handle) = &receipt {
+                crate::local_copy::after_promotion(ctx.operation_id, handle.as_ref());
+            }
             let renamed = match receipt {
                 PromotionReceipt::Owned(file) => file,
                 PromotionReceipt::Reconciled => {
@@ -5326,6 +5627,11 @@ fn resume_header(
     file_len: u64,
     source: RetrySource,
 ) -> Option<sumafile_transfer::resume::Header> {
+    // A new pilot ticket must never claim an unrelated legacy checkpoint.
+    #[cfg(all(windows, feature = "durable-transfers"))]
+    if crate::local_copy::active() {
+        return None;
+    }
     (file_len >= resumable_from(dst)).then_some(())?;
     Some(sumafile_transfer::resume::Header {
         pass: ctx.operation_id.to_string(),
@@ -6054,14 +6360,15 @@ fn swap_source_into_place(
             }),
         };
     }
-    if !record.verified_replacement() {
-        left_for_recovery();
-        return Err(record.hold_for_review(Failure::from(
-            "Could not verify the moved file and its replacement backup",
-        )));
-    }
+    let verified = match record.verified_replacement() {
+        Ok(verified) => verified,
+        Err(error) => {
+            left_for_recovery();
+            return Err(record.hold_for_review(Failure::from(error)));
+        }
+    };
     // Promotion already committed: never replay it just because backup cleanup failed.
-    match crate::transfer_staging::remove_file_or_link(&backup, "destination backup") {
+    match verified.remove() {
         Ok(()) => {
             record.finish();
             Ok(Swapped::Yes)
@@ -6294,6 +6601,25 @@ mod uncertain_move_tests {
             .unwrap()
             .is_uncertain_destination());
         fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn a_missing_swap_participant_cannot_trigger_an_unjournaled_rename() {
+        let root = super::super::bench::unique_root("missing-swap-file");
+        let source = root.join("original");
+        let target = root.join("target");
+        for (present, missing) in [(&source, &target), (&target, &source)] {
+            fs::create_dir_all(&root).unwrap();
+            fs::write(present, b"keep me").unwrap();
+            let records = FolderRecords::new("missing-swap-file");
+            let failure = swap_source_into_place(&source, &target, &records, None)
+                .err()
+                .unwrap();
+            assert!(failure.is_uncertain_destination(), "{failure}");
+            assert_eq!(fs::read(present).unwrap(), b"keep me");
+            assert!(!missing.exists());
+            fs::remove_dir_all(&root).unwrap();
+        }
     }
 
     #[test]

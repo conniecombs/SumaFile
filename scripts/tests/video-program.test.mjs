@@ -3,6 +3,7 @@ import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
+import { missing, pwsh } from './powershell-fixture.mjs';
 
 // The video program (sumafile-video) needs Media Foundation, which some Windows editions ship without. A program
 // that needs it does not start there. The picture program (sumafile-media) must therefore never come to need it:
@@ -95,8 +96,48 @@ test('every CI job that makes video thumbnails installs Media Foundation first',
 test('the Media Foundation step installs the Windows Server feature and proves the library is there', () => {
   const action = readFileSync(path.join(root, '.github/actions/setup-media-foundation/action.yml'), 'utf8');
   assert.match(action, /using: composite/u);
-  assert.match(action, /shell: powershell/u, 'Install-WindowsFeature belongs to Windows PowerShell');
-  assert.match(action, /Install-WindowsFeature -Name Server-Media-Foundation/u);
-  assert.match(action, /System32\\mfplat\.dll/u, 'a feature that needs a restart must fail here, not in the tests');
-  assert.match(action, /ProductType -eq 1/u, 'a desktop Windows has Media Foundation and no Install-WindowsFeature');
+  assert.match(action, /shell: pwsh/u);
+  assert.match(action, /\/Enable-Feature .*\/All \/NoRestart/u);
+  assert.match(action, /mfplat\.dll/u);
+  assert.match(action, /mfreadwrite\.dll/u);
+});
+
+test('the Media Foundation action uses the runner feature ID and rejects incomplete installs', { skip: missing }, async () => {
+  const { parseWorkflow } = await import('../lib/workflow-policy.mjs');
+  const action = parseWorkflow(readFileSync(path.join(root, '.github/actions/setup-media-foundation/action.yml'), 'utf8'));
+  // Stub the OS boundary. Never run a servicing command in a policy test.
+  const script = action.runs.steps[0].run.replaceAll('& $dism ', 'Invoke-TestDism ');
+  assert.doesNotMatch(script, /&\s*\$dism/u);
+  const check = (mode, feature = 'ServerMediaFoundation') => pwsh(['-Command', `
+    $env:SystemRoot = $PWD.Path
+    $global:installed = $env:TEST_MODE -eq 'present'
+    function Test-Path { return $global:installed }
+    function Get-CimInstance { @{ProductType = 3} }
+    function Invoke-TestDism {
+      if ($env:TEST_MODE -eq 'present') { throw 'Already installed' }
+      $global:LASTEXITCODE = 0
+      if ($args -contains '/Get-Features') {
+        'OtherFeature | Enabled'
+        "  $env:TEST_FEATURE   | Disabled"
+        return
+      }
+      if ($args -notcontains "/FeatureName:$env:TEST_FEATURE" -or $args -notcontains '/NoRestart') {
+        throw 'Wrong install command'
+      }
+      if ($env:TEST_MODE -eq 'reboot') { $global:LASTEXITCODE = 3010 }
+      $global:installed = $env:TEST_MODE -ne 'missing'
+      Write-Host 'Enabled the expected feature'
+    }
+    ${script}`], { env: { ...process.env, TEST_MODE: mode, TEST_FEATURE: feature } });
+  const present = check('present');
+  assert.equal(present.status, 0, present.stderr);
+  assert.match(present.stdout, /already installed/u);
+  for (const name of ['ServerMediaFoundation', 'Server-Media-Foundation']) {
+    const installed = check('install', name);
+    assert.equal(installed.status, 0, installed.stderr);
+    assert.match(installed.stdout, /Enabled the expected feature/u);
+  }
+  assert.match(check('install', 'UnrelatedMediaFoundation').stderr, /Could not identify/u);
+  assert.match(check('reboot').stderr, /restart/u);
+  assert.match(check('missing').stderr, /still missing/u);
 });

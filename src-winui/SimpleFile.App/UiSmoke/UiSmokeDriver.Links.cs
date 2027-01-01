@@ -50,6 +50,19 @@ internal sealed partial class UiSmokeDriver
             SmokeAssert(listedJunction.LinkKind == "junction" && listedJunction.LinkState == "ok",
                 $"The junction is listed as {listedJunction.LinkKind}/{listedJunction.LinkState}");
             SmokeAssert(listedFile.LinkKind is null, "A hard link is listed as a link");
+            // Change one displayed property at a time. An unrelated change must not mask a missed refresh.
+            var original = FileRow.From(listedJunction);
+            SmokeAssert(_panes.SameFileRow(original, FileRow.From(listedJunction)), "An unchanged junction was redrawn.");
+            void CheckRefresh(string field, Action<FileRow> change)
+            {
+                var changed = FileRow.From(listedJunction);
+                change(changed);
+                SmokeAssert(!_panes.SameFileRow(original, changed), $"A change to {field} would leave a stale link row.");
+            }
+            CheckRefresh(nameof(FileRow.LinkKind), row => row.LinkKind = "symbolic-directory");
+            CheckRefresh(nameof(FileRow.LinkState), row => row.LinkState = "broken");
+            CheckRefresh(nameof(FileRow.LinkText), row => row.LinkText = "Changed target");
+            CheckRefresh(nameof(FileRow.LinkBadge), row => row.LinkBadge = "!");
             SmokeAssert(LinkPresentation.ColumnText(listedJunction).StartsWith("Junction to ", StringComparison.Ordinal),
                 "The Link column says " + LinkPresentation.ColumnText(listedJunction));
             await SmokeCaptureAsync(_layout.RootGrid, Path.Combine(root, "links-polish.png"));

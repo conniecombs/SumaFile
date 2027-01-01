@@ -18,6 +18,7 @@ public sealed partial class MainWindow
             index => _workspace?.SwitchToTabAtAsync(index) ?? Task.CompletedTask);
         var assignments = KeyboardShortcutMap.EffectiveShortcuts(_workspace?.Settings.ShortcutOverrides);
         _accelerators.Apply(assignments, _workflows, _activeWorkflowShortcuts);
+        RefreshClassicKeys(assignments);
         ApplyShortcutHints();
     }
 
@@ -34,6 +35,9 @@ public sealed partial class MainWindow
     private Task RunKeyboardShortcutAsync(string commandId, ShortcutContext? context = null)
     {
         if (_workspace is null) return Task.CompletedTask;
+        if (_engineRoute is not null)
+            return RunEngineCommandAsync(commandId == "file.open" ? "open-folder" :
+                CommandShortcutMap.CommandIdFor(commandId) ?? "");
         _shortcutController ??= new ShortcutController(AppCommands, new Dictionary<string, Func<Task>>(StringComparer.Ordinal)
         {
             ["selection.all"] = () => RunSyncCommand(SelectAllActiveFileList),

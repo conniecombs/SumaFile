@@ -523,34 +523,54 @@ internal sealed class WorkspaceFileOpsController
         ArgumentNullException.ThrowIfNull(workspace);
         ArgumentNullException.ThrowIfNull(folders);
         ArgumentNullException.ThrowIfNull(askAboutCollisions);
-        var nothing = new UnpackOutcome(0, [], 0, 0, 0, false);
-        if (workspace.FileOps is not { } ops || folders.Count == 0 || PathRules.GetParentPath(folders[0]) is not { } parent)
+        // The caller can change its selection while the question is open. Use the same paths for
+        // validation, planning, cleanup and refresh, even if the caller reuses its list.
+        var selection = folders.ToArray();
+        if (workspace.FileOps is not { } ops || selection.Length == 0 || PathRules.GetParentPath(selection[0]) is not { } parent)
         {
-            return nothing;
+            return new UnpackOutcome(0, [], 0, 0, 0, false);
         }
 
         // Folders from a search can lie in different places; their items would have no one place to go.
-        if (folders.Any(folder => PathRules.GetParentPath(folder) is not { } other || !PathRules.PathsEqual(other, parent)))
+        if (!PathRules.AllLieDirectlyIn(selection, parent))
         {
             throw new InvalidOperationException(UnpackText.NotInOnePlace);
         }
 
-        if (ArchivePaths.IsInsideArchivePath(folders[0]))
+        if (ArchivePaths.IsInsideArchivePath(selection[0]))
         {
             // Nothing inside an archive is on disk, and the move of exact pairs works on disk only.
-            if (folders.Count > 1)
+            if (selection.Length > 1)
             {
                 throw new InvalidOperationException("Several folders inside an archive cannot be unpacked at once.");
             }
 
-            await UnpackFolderInsideArchiveAsync(workspace, ops, folders[0], cancellationToken).ConfigureAwait(false);
+            await UnpackFolderInsideArchiveAsync(workspace, ops, selection[0], cancellationToken).ConfigureAwait(false);
             return new UnpackOutcome(1, [], 0, 0, 0, false);
         }
 
+        var plan = await PlanUnpackAsync(workspace.Backend, parent, selection, askAboutCollisions, cancellationToken).ConfigureAwait(false);
+        if (plan is null)
+        {
+            return new UnpackOutcome(selection.Length, selection, 0, 0, 0, true);
+        }
+
+        cancellationToken.ThrowIfCancellationRequested();
+        return await ExecuteUnpackAsync(workspace, ops, parent, selection, plan, cancellationToken).ConfigureAwait(false);
+    }
+
+    // Only read directory listings and ask about names. A declined plan must leave even empty folders alone.
+    private static async Task<UnpackPlan?> PlanUnpackAsync(
+        IExplorerBackend backend,
+        string parent,
+        IReadOnlyList<string> folders,
+        Func<UnpackCollisions, Task<UnpackCollisionAnswer?>> askAboutCollisions,
+        CancellationToken cancellationToken)
+    {
         var listings = new List<UnpackFolderListing>(folders.Count);
         foreach (var folder in folders)
         {
-            var inside = await workspace.Backend.ListDirectoryAsync(folder, cancellationToken: cancellationToken).ConfigureAwait(false);
+            var inside = await backend.ListDirectoryAsync(folder, cancellationToken: cancellationToken).ConfigureAwait(false);
             listings.Add(new UnpackFolderListing(
                 folder,
                 [.. inside.Entries.Select(entry => PathRules.Basename(entry.Path))],
@@ -558,7 +578,7 @@ internal sealed class WorkspaceFileOpsController
                     .ToHashSet(StringComparer.OrdinalIgnoreCase)));
         }
 
-        var beside = await workspace.Backend.ListDirectoryAsync(parent, cancellationToken: cancellationToken).ConfigureAwait(false);
+        var beside = await backend.ListDirectoryAsync(parent, cancellationToken: cancellationToken).ConfigureAwait(false);
         var namesBeside = beside.Entries.Select(entry => PathRules.Basename(entry.Path)).ToArray();
         cancellationToken.ThrowIfCancellationRequested();
 
@@ -568,14 +588,24 @@ internal sealed class WorkspaceFileOpsController
         {
             if (await askAboutCollisions(collisions).ConfigureAwait(false) is not { } chosen)
             {
-                return new UnpackOutcome(folders.Count, [.. folders], 0, 0, 0, true);
+                return null;
             }
 
             answer = chosen;
             cancellationToken.ThrowIfCancellationRequested();
         }
 
-        var plan = UnpackPlanner.Plan(parent, listings, namesBeside, answer);
+        return UnpackPlanner.Plan(parent, listings, namesBeside, answer);
+    }
+
+    private static async Task<UnpackOutcome> ExecuteUnpackAsync(
+        ExplorerWorkspace workspace,
+        FileOperationService ops,
+        string parent,
+        IReadOnlyList<string> folders,
+        UnpackPlan plan,
+        CancellationToken cancellationToken)
+    {
         var planned = plan.Moves.Select(move => new UnpackedItem(move.Source, move.Destination)).ToArray();
         var existence = workspace.Undo.Existence;
         var first = await MoveExactlyAsync(ops, planned, out_: true, parent, existence, cancellationToken).ConfigureAwait(false);
@@ -608,6 +638,9 @@ internal sealed class WorkspaceFileOpsController
         var recorded = planned.Where(item => item.Out).ToArray();
         if (recorded.Length > 0 || removed.Count > 0)
         {
+            // Redo may clean up only folders created by the last successful Undo. A folder that
+            // stayed behind or was recreated by the user never belongs to that cleanup.
+            IReadOnlyList<string> restored = [];
             UndoEntry? entry = null;
             entry = new UndoEntry
             {
@@ -648,6 +681,7 @@ internal sealed class WorkspaceFileOpsController
                         back.ThrowIfIncomplete();
                     }
 
+                    restored = created;
                     entry!.Notice = gone switch
                     {
                         0 => null,
@@ -666,7 +700,7 @@ internal sealed class WorkspaceFileOpsController
                         again.ThrowIfIncomplete();
                     }
 
-                    foreach (var folder in folders)
+                    foreach (var folder in restored)
                     {
                         if (!removed.Contains(folder)
                             && await RemoveFolderIfEmptyAsync(workspace, ops, folder, ct).ConfigureAwait(false))

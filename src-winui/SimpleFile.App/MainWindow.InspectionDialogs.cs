@@ -22,7 +22,7 @@ public sealed partial class MainWindow
                 Activate();
                 if (HomeOpen) return;
                 _ = RunUiActionAsync("SumaFile Help", () => action == "customize-shortcuts"
-                    ? _fileOperationDialogs.ShowSettingsAsync("Shortcuts") : RunAppCommandAsync(action));
+                    ? _settingsHost.ShowSettingsAsync("Shortcuts") : RunAppCommandAsync(action));
             });
             _help.Closed += (_, _) => _help = null;
         }

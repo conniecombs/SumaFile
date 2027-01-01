@@ -4,7 +4,7 @@ using Xunit;
 
 namespace SimpleFile.Tests;
 
-public sealed class WorkspaceConnectionTests
+public sealed partial class WorkspaceConnectionTests
 {
     private sealed class Service(ConfigurableIpc initial) : IWorkspaceService
     {
@@ -37,6 +37,73 @@ public sealed class WorkspaceConnectionTests
         public Task RestorePanesAsync() { Events.Add("panes"); return Panes; }
         public void Reconnected() => Events.Add("ready");
         public void RecoveryFailed(Exception error) => Events.Add(error.Message);
+    }
+
+    [Fact]
+    public async Task RestrictedExplorerRelistsBothPanesWithoutDriveDiscoveryOrWatchers()
+    {
+        var first = new ConfigurableIpc();
+        var next = new ConfigurableIpc();
+        var service = new Service(first);
+        var backend = FakeExplorerBackend.Typical();
+        var workspace = new ExplorerWorkspace(backend);
+        workspace.SetDualPaneEnabledCore(true);
+        workspace.Primary.Path = backend.Home;
+        workspace.Secondary.Path = backend.Home + @"\Desktop";
+        workspace.Primary.ListingViewUnavailable = workspace.Secondary.ListingViewUnavailable = true;
+        var done = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var host = new ExplorerBrowserRecovery(workspace, action => action(), message =>
+        {
+            if (!message.StartsWith("Reconnecting", StringComparison.Ordinal)) done.TrySetResult(message);
+        });
+        using var connection = new WorkspaceConnection(service, host);
+        connection.Attach(new FileOperationService(first), first);
+        service.Recover = _ =>
+        {
+            Assert.False(host.Ready);
+            service.Replace(next);
+            return Task.CompletedTask;
+        };
+        service.LoseClient();
+        Assert.StartsWith("Both folders reconnected", await done.Task.WaitAsync(TimeSpan.FromSeconds(5)));
+        Assert.True(host.Ready);
+        Assert.Equal(1, host.Revision);
+        Assert.Same(next, connection.Client);
+        Assert.Equal(0, first.SubscriptionCount(Protocol.FileChangeEvent));
+        Assert.Equal(0, next.SubscriptionCount(Protocol.FileChangeEvent));
+        Assert.Equal(0, backend.GetHomeDirCalls + backend.ListDrivesCalls + backend.ListDrivesLightCalls + backend.ListDriveCalls);
+        Assert.Equal(2, backend.ListDirectoryCalls);
+        Assert.Contains(workspace.Primary.Entries, e => e.Name == "notes.txt");
+        Assert.Equal("shot.png", Assert.Single(workspace.Secondary.Entries).Name);
+    }
+
+    [Fact]
+    public void RestrictedExplorerBlocksNewWorkWhenTheListingServiceFails()
+    {
+        var first = new ConfigurableIpc();
+        var service = new Service(first) { Recover = _ => Task.FromException(new IOException("no listing service")) };
+        var messages = new List<string>();
+        var host = new ExplorerBrowserRecovery(new ExplorerWorkspace(FakeExplorerBackend.Typical()), a => a(), messages.Add);
+        using var connection = new WorkspaceConnection(service, host);
+        connection.Attach(new FileOperationService(first), first);
+        service.LoseClient();
+        Assert.Null(connection.Client);
+        Assert.False(host.Ready);
+        Assert.Equal(0, host.Revision);
+        Assert.StartsWith("Close and reopen Explorer", messages.Last());
+    }
+
+    [Fact]
+    public void BrowserRestartBudgetAgesAttemptsIndependently()
+    {
+        var budget = new ProcessRestartBudget("Service restart limit.");
+        var window = PilotEndpoint.CrashWindowSeconds * 1000L;
+        budget.Reserve(0);
+        budget.Reserve(200);
+        Assert.Throws<IOException>(() => budget.Reserve(window - 1));
+        budget.Reserve(window);
+        Assert.Throws<IOException>(() => budget.Reserve(window + 199));
+        budget.Reserve(window + 200);
     }
 
     [Fact]

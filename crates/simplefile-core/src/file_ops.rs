@@ -5,9 +5,8 @@
 
 use crate::models::{FileEntry, PathOutcome};
 use crate::path_conflict::{path_collision_key, path_exists_no_follow, rename_exclusive};
-use crate::utils::{
-    get_file_entry, validate_existing_path_no_resolve, validate_name, validate_path_no_follow,
-};
+use crate::utils::{get_file_entry, validate_existing_path_no_resolve, validate_path_no_follow};
+use recovery::validate_name;
 use serde::Deserialize;
 use std::collections::HashSet;
 use std::fs;
@@ -17,6 +16,7 @@ use std::path::{Path, PathBuf};
 mod folder_metadata;
 mod folder_metrics;
 mod metadata_preserve;
+pub(crate) mod recovery;
 mod shortcut;
 mod tree;
 
@@ -40,7 +40,24 @@ pub use metadata_preserve::{
     copy_alternate_streams_checked, guard_folder_metadata, pin_destination_folder,
     preserve_directory_streams, DirectoryMetadata,
 };
+pub use recovery::check_tree as check_ordinary_tree;
 pub use shortcut::{create_shortcut, ShortcutRequest};
+
+/// Inspect the already opened file without resolving a potentially replaced name.
+#[cfg(windows)]
+pub fn has_alternate_streams(file: &fs::File) -> io::Result<bool> {
+    alternate_stream_names(file).map(|streams| !streams.is_empty())
+}
+
+/// Compare the complete user EA sets on the two held files. Even a source
+/// without any EAs requires an empty destination set before publication.
+#[cfg(windows)]
+pub fn user_extended_attributes_match(source: &fs::File, staged: &fs::File) -> io::Result<bool> {
+    Ok(same_extended_attributes(
+        &extended_attributes(source)?,
+        &extended_attributes(staged)?,
+    ))
+}
 pub use tree::{list_subdirectories, list_subdirectories_with_hints, TreeHints};
 
 // ============================================================================
@@ -115,8 +132,7 @@ pub fn delete_entry(path: &str) -> Result<(), String> {
         return crate::recycle_bin::delete_recycle_item(path);
     }
 
-    let path_buf = validate_path_no_follow(path)?;
-    let lstat = fs::symlink_metadata(&path_buf).map_err(|e| format!("Failed to stat path: {e}"))?;
+    let (path_buf, lstat) = recovery::checked_source(path)?;
     if lstat.file_type().is_symlink() {
         if crate::utils::link_is_dir(&lstat.file_type()) {
             fs::remove_dir(&path_buf)
@@ -393,16 +409,12 @@ struct TrashFailure {
 
 /// Moves one local path to the Recycle Bin and returns the checked path it had.
 fn trash_local(path: &str) -> Result<String, TrashFailure> {
-    let validated = validate_path_no_follow(path).map_err(|message| TrashFailure {
+    let (validated, metadata) = recovery::checked_source(path).map_err(|message| TrashFailure {
         message,
         trash_unavailable: false,
     })?;
-    trash::delete(&validated).map_err(|error| {
-        // Not following a link: recycling a link to a folder leaves the
-        // folder's files alone.
-        let is_dir = fs::symlink_metadata(&validated).is_ok_and(|metadata| metadata.is_dir());
-        trash_failure(&validated, is_dir, &error)
-    })?;
+    trash::delete(&validated)
+        .map_err(|error| trash_failure(&validated, metadata.is_dir(), &error))?;
     Ok(validated.to_string_lossy().to_string())
 }
 
@@ -526,7 +538,7 @@ pub fn rename_entry(path: &str, new_name: &str) -> Result<String, String> {
     }
 
     validate_name(new_name)?;
-    let path_buf = validate_path_no_follow(path)?;
+    let (path_buf, _) = recovery::checked_source(path)?;
     let parent = path_buf
         .parent()
         .ok_or_else(|| "Cannot get parent directory".to_string())?;
@@ -603,10 +615,15 @@ pub fn batch_rename(entries: Vec<RenameRequest>) -> Result<Vec<String>, String> 
     let mut plans: Vec<RenamePlan> = Vec::with_capacity(entries.len());
     let mut source_keys = HashSet::new();
     let mut final_keys = HashSet::new();
+    let mut folders = HashSet::new();
 
     for req in &entries {
         validate_name(&req.new_name)?;
-        let source_path = validate_path_no_follow(&req.path)?;
+        let source_path = PathBuf::from(&req.path);
+        let metadata = recovery::source_metadata(&source_path)?;
+        if metadata.is_dir() && !metadata.file_type().is_symlink() {
+            folders.insert(source_path.clone());
+        }
         require_reviewed_rename(&source_path, req, false)?;
         let parent = source_path
             .parent()
@@ -644,6 +661,8 @@ pub fn batch_rename(entries: Vec<RenameRequest>) -> Result<Vec<String>, String> 
             ));
         }
     }
+
+    recovery::check_folders(&folders, || Ok(()))?;
 
     // Deepest entries first, one depth at a time: a folder is renamed only
     // when everything inside it has its new name. In the order given, a
@@ -1396,6 +1415,34 @@ mod tests {
         path
     }
 
+    #[test]
+    fn staged_attributes_must_match_in_both_directions_and_be_readable() {
+        use super::{give_an_extended_attribute, user_extended_attributes_match};
+        use std::os::windows::fs::OpenOptionsExt;
+        use windows_sys::Win32::Storage::FileSystem::FILE_READ_ATTRIBUTES;
+
+        let root = temp_dir("stage-attributes");
+        let a = root.join("input");
+        let b = root.join("stage");
+        let source = fs::File::create_new(&a).unwrap();
+        let staged = fs::File::create_new(&b).unwrap();
+        assert!(user_extended_attributes_match(&source, &staged).unwrap());
+        give_an_extended_attribute(&source, &a);
+        assert!(!user_extended_attributes_match(&source, &staged).unwrap());
+        assert!(!user_extended_attributes_match(&staged, &source).unwrap());
+        give_an_extended_attribute(&staged, &b);
+        assert!(user_extended_attributes_match(&source, &staged).unwrap());
+
+        // FILE_READ_ATTRIBUTES alone cannot prove anything about user EAs.
+        let limited = fs::File::options()
+            .access_mode(FILE_READ_ATTRIBUTES)
+            .open(&b)
+            .unwrap();
+        assert!(user_extended_attributes_match(&source, &limited).is_err());
+        drop((source, staged, limited));
+        fs::remove_dir_all(root).unwrap();
+    }
+
     /// Undo of a made junction sends it to the Recycle Bin: the link goes, the
     /// folder it points to and the files in it stay.
     #[test]
@@ -1420,6 +1467,21 @@ mod tests {
             Some(&b"kept"[..]),
             "its folder and files stay"
         );
+    }
+
+    #[test]
+    fn recovery_refusals_never_offer_permanent_delete() {
+        let dir = temp_dir("recovery-recycle");
+        let parked = dir.join(".sumafile-0123456789abcdef0123456789abcdef.undo");
+        fs::write(&parked, b"parked").unwrap();
+        for path in [&parked, &dir] {
+            let failure = super::trash_local(path.to_str().unwrap()).unwrap_err();
+            let message = super::trash_error(vec![failure]);
+            assert!(message.contains("transfer recovery"));
+            assert!(!message.starts_with("TRASH_UNAVAILABLE:"));
+        }
+        assert_eq!(fs::read(parked).unwrap(), b"parked");
+        fs::remove_dir_all(dir).unwrap();
     }
 
     /// Deleting a folder junction removes the link and leaves its folder. Taken

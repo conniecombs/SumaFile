@@ -91,6 +91,7 @@ public sealed partial class MainWindow
 
     private void RefreshStatusCenter()
     {
+        if (_engineRoute is not null) return;
         if (_nameMonitor is { } monitor) monitor.Transferring = HasRunningTransfer();
         var snapshot = StatusCenterFormatter.Format(
             _transfer?.ActiveCount ?? 0,

@@ -64,6 +64,18 @@ public sealed class FileNameCatalogTests : IDisposable
     }
 
     [Fact]
+    public void RecoverySiblingsStayOutOfTheCatalogAlongsideSimilarUserFiles()
+    {
+        var prefix = $".sumafile-{Guid.NewGuid():N}";
+        foreach (var suffix in new[] { ".ready", ".original", ".UNDO", ".undo.txt" })
+            File.WriteAllText(Path.Combine(Tree, prefix + suffix), "data");
+        var catalog = new FileNameCatalog(Database);
+        Assert.Equal(1, catalog.Refresh(Tree).Entries);
+        var match = Assert.Single(catalog.Find(prefix, filters: new(IncludeHidden: true)).Items);
+        Assert.Equal(Path.Combine(Tree, prefix + ".undo.txt"), match.Path);
+    }
+
+    [Fact]
     public void FiltersBeforeTheLimitAndExcludesMatchingTreesWithoutHidingSiblings()
     {
         var catalog = new FileNameCatalog(Database);
@@ -122,6 +134,31 @@ public sealed class FileNameCatalogTests : IDisposable
         Assert.Null(catalog.UpdateLive(Tree, news, null, default));
         Assert.Empty(catalog.Locations());
         Assert.Empty(catalog.Find("batch-").Items);
+    }
+
+    [Fact]
+    public void LiveDirectoryVisibilityChangesReindexDescendantsAndRespectExclusions()
+    {
+        var catalog = new FileNameCatalog(Database);
+        var folder = Directory.CreateDirectory(Path.Combine(Tree, "reports"));
+        var item = Path.Combine(folder.FullName, "summary.txt");
+        File.WriteAllText(item, "keep");
+        File.WriteAllText(Path.Combine(folder.FullName, "summary.tmp"), "skip");
+        var initial = catalog.Refresh(Tree, live: true, exclusions: "*.tmp");
+        Assert.Equal(item, Assert.Single(catalog.Find("summary").Items).Path);
+
+        // A metadata-only notification can still change every child's visibility.
+        folder.Attributes |= FileAttributes.Hidden;
+        var changes = new Dictionary<string, bool> { [folder.FullName] = false };
+        var hidden = catalog.UpdateLive(Tree, changes, null, default)!;
+        Assert.Equal(initial.Generation + 1, hidden.Generation);
+        Assert.Equal(2, hidden.Entries);
+        Assert.Empty(catalog.Find("summary").Items);
+        Assert.Equal(item, Assert.Single(catalog.Find("summary", filters: new(IncludeHidden: true)).Items).Path);
+
+        folder.Attributes &= ~FileAttributes.Hidden;
+        Assert.Equal(2, catalog.UpdateLive(Tree, changes, null, default)!.Entries);
+        Assert.Equal(item, Assert.Single(catalog.Find("summary").Items).Path);
     }
 
     [Fact]

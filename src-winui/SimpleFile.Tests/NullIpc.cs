@@ -300,7 +300,7 @@ internal abstract class NullIpc : ISimpleFileIpc
 
     public virtual Task<UpdateInfo?> CheckForUpdateAsync(CancellationToken ct = default) => throw NotConfigured();
 
-    public virtual Task InstallUpdateAsync(CancellationToken ct = default) => throw NotConfigured();
+    public virtual Task InstallUpdateAsync(UpdateOffer offer, CancellationToken ct = default) => throw NotConfigured();
 
     public virtual Task OpenTerminalAsync(string path, CancellationToken ct = default) => throw NotConfigured();
 

@@ -25,7 +25,7 @@ namespace SimpleFile.PluginSdk;
 public static class PluginSdk
 {
     /// <summary>The full SDK version, <c>major.minor.patch</c>; also the version of the <c>SumaFile.PluginSdk</c> package.</summary>
-    public const string Version = "1.1.0";
+    public const string Version = "1.2.0";
 
     /// <summary>The SDK major version this host supports; a plugin whose <c>sdkVersion</c> has another major does not load.</summary>
     public const int Major = 1;

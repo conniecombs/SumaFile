@@ -83,8 +83,14 @@ const methods = commands.methods ?? {};
 const methodNames = Object.keys(methods);
 const controlMethods = methodNames.filter((name) => name.startsWith('ipc.'));
 const domainMethods = methodNames.filter((name) => !name.startsWith('ipc.'));
+const pilotMethods = Object.keys(commands.pilotMethods);
 const emittedEvents = Object.keys(events.emitted ?? {});
 
+for (const name of pilotMethods) {
+  if (name.startsWith('ipc.') || Object.hasOwn(methods, name)) {
+    fail(`pilot method ${name} overlaps the ordinary service contract.`);
+  }
+}
 if (commands.domainMethodCount !== domainMethods.length) {
   fail(`commands.json domainMethodCount=${commands.domainMethodCount}, but found ${domainMethods.length} domain methods.`);
 }
@@ -256,6 +262,27 @@ const wrappers = [
   { method: 'calculate_folder_size', signature: 'public Task<ulong> CalculateFolderSizeAsync(string path, CancellationToken ct = default)', body: 'InvokeAsync<ulong>(Protocol.CalculateFolderSizeMethod, new { path }, ct)' },
   { method: 'count_folder_items', signature: 'public Task<ulong> CountFolderItemsAsync(string path, CancellationToken ct = default)', body: 'InvokeAsync<ulong>(Protocol.CountFolderItemsMethod, new { path }, ct)' },
   { method: 'compare_with_progress', signature: 'public Task<TransferComparison> CompareWithProgressAsync(string[] sources, string destination, string? operationId, CancellationToken ct = default)', body: 'InvokeAsync<TransferComparison>(Protocol.CompareWithProgressMethod, new { sources, destination, operationId }, ct)' },
+  { method: 'submit_local_copy', signature: 'public Task<LocalCopyReceipt> SubmitLocalCopyAsync(string operationId, string source, string destination, CancellationToken ct = default)', body: 'InvokeAsync<LocalCopyReceipt>(Protocol.SubmitLocalCopyMethod, new { operationId, source, destination }, ct)' },
+  { method: 'submit_local_folder', signature: 'public Task<LocalCopyReceipt> SubmitLocalFolderAsync(string epoch, string operationId, string source, string destination, string sourceRevision, CancellationToken ct = default)', body: 'InvokeAsync<LocalCopyReceipt>(Protocol.SubmitLocalFolderMethod, new { epoch, operationId, source, destination, sourceRevision }, ct)' },
+  { method: 'submit_local_move', signature: 'public Task<LocalCopyReceipt> SubmitLocalMoveAsync(string epoch, string operationId, string source, string destination, string sourceRevision, CancellationToken ct = default)', body: 'InvokeAsync<LocalCopyReceipt>(Protocol.SubmitLocalMoveMethod, new { epoch, operationId, source, destination, sourceRevision }, ct)' },
+  { method: 'submit_local_replace', signature: 'public Task<LocalCopyReceipt> SubmitLocalReplaceAsync(string epoch, string operationId, string source, string destination, string sourceRevision, string existingRevision, CancellationToken ct = default)', body: 'InvokeAsync<LocalCopyReceipt>(Protocol.SubmitLocalReplaceMethod, new { epoch, operationId, source, destination, sourceRevision, existingRevision }, ct)' },
+  { method: 'get_local_copy_receipt', signature: 'public Task<LocalCopyReceipt> GetLocalCopyReceiptAsync(string operationId, CancellationToken ct = default)', body: 'InvokeAsync<LocalCopyReceipt>(Protocol.GetLocalCopyReceiptMethod, new { operationId }, ct)' },
+  { method: 'get_local_copy_snapshot', signature: 'public Task<LocalCopySnapshot> GetLocalCopySnapshotAsync(string operationId, CancellationToken ct = default)', body: 'InvokeAsync<LocalCopySnapshot>(Protocol.GetLocalCopySnapshotMethod, new { operationId }, ct)' },
+  { method: 'get_local_copy_page', signature: 'public Task<LocalCopyPage> GetLocalCopyPageAsync(string epoch, long afterSequence, long throughSequence, int limit, CancellationToken ct = default)', body: 'InvokeAsync<LocalCopyPage>(Protocol.GetLocalCopyPageMethod, new { epoch, afterSequence, throughSequence, limit }, ct)' },
+  { method: 'wait_local_copy_change', signature: 'public Task<long> WaitLocalCopyChangeAsync(string epoch, long afterSequence, CancellationToken ct = default)', body: 'InvokeAsync<long>(Protocol.WaitLocalCopyChangeMethod, new { epoch, afterSequence }, ct)' },
+  { method: 'get_local_copy_progress', signature: 'public Task<LocalCopyProgress> GetLocalCopyProgressAsync(string epoch, string operationId, CancellationToken ct = default)', body: 'InvokeAsync<LocalCopyProgress>(Protocol.GetLocalCopyProgressMethod, new { epoch, operationId }, ct)' },
+  { method: 'get_local_copy_pause', signature: 'public Task<LocalCopyPause> GetLocalCopyPauseAsync(string epoch, string operationId, CancellationToken ct = default)', body: 'InvokeAsync<LocalCopyPause>(Protocol.GetLocalCopyPauseMethod, new { epoch, operationId }, ct)' },
+  { method: 'set_local_copy_pause', signature: 'public Task<LocalCopyPause> SetLocalCopyPauseAsync(string epoch, string operationId, string commandId, long expectedVersion, bool paused, CancellationToken ct = default)', body: 'InvokeAsync<LocalCopyPause>(Protocol.SetLocalCopyPauseMethod, new { epoch, operationId, commandId, expectedVersion, paused }, ct)' },
+  { method: 'get_local_copy_history', signature: 'public Task<LocalCopyHistory> GetLocalCopyHistoryAsync(string epoch, string operationId, CancellationToken ct = default)', body: 'InvokeAsync<LocalCopyHistory>(Protocol.GetLocalCopyHistoryMethod, new { epoch, operationId }, ct)' },
+  { method: 'apply_local_copy_history', signature: 'public Task<LocalCopyHistory> ApplyLocalCopyHistoryAsync(string epoch, string operationId, string commandId, long expectedVersion, string action, string receiptId, string intentDigest, CancellationToken ct = default)', body: 'InvokeAsync<LocalCopyHistory>(Protocol.ApplyLocalCopyHistoryMethod, new { epoch, operationId, commandId, expectedVersion, action, receiptId, intentDigest }, ct)' },
+  { method: 'cancel_local_copy', signature: 'public Task<bool> CancelLocalCopyAsync(string epoch, string operationId, string commandId, long expectedVersion, CancellationToken ct = default)', body: 'InvokeAsync<bool>(Protocol.CancelLocalCopyMethod, new { epoch, operationId, commandId, expectedVersion }, ct)' },
+  { method: 'get_local_copy_conflict', signature: 'public Task<LocalCopyConflict> GetLocalCopyConflictAsync(string epoch, string operationId, CancellationToken ct = default)', body: 'InvokeAsync<LocalCopyConflict>(Protocol.GetLocalCopyConflictMethod, new { epoch, operationId }, ct)' },
+  { method: 'resolve_local_copy_conflict', signature: 'public Task<LocalCopyReceipt> ResolveLocalCopyConflictAsync(string epoch, string operationId, string commandId, string conflictId, string version, string decision, CancellationToken ct = default)', body: 'InvokeAsync<LocalCopyReceipt>(Protocol.ResolveLocalCopyConflictMethod, new { epoch, operationId, commandId, conflictId, version, decision }, ct)' },
+  { method: 'get_local_copy_reviews', signature: 'public Task<string[]> GetLocalCopyReviewsAsync(string epoch, CancellationToken ct = default)', body: 'InvokeAsync<string[]>(Protocol.GetLocalCopyReviewsMethod, new { epoch }, ct)' },
+  { method: 'preserve_local_copy_review', signature: 'public Task<bool> PreserveLocalCopyReviewAsync(string epoch, string operationId, string commandId, string receiptId, string intentDigest, long historyVersion, CancellationToken ct = default)', body: 'InvokeAsync<bool>(Protocol.PreserveLocalCopyReviewMethod, new { epoch, operationId, commandId, receiptId, intentDigest, historyVersion }, ct)' },
+  { method: 'get_local_copy_admission', signature: 'public Task<LocalCopyAdmission> GetLocalCopyAdmissionAsync(CancellationToken ct = default)', body: 'InvokeAsync<LocalCopyAdmission>(Protocol.GetLocalCopyAdmissionMethod, null, ct)' },
+  { method: 'set_local_copy_admission', signature: 'public Task<LocalCopyAdmission> SetLocalCopyAdmissionAsync(string epoch, string commandId, long expectedVersion, bool frozen, CancellationToken ct = default)', body: 'InvokeAsync<LocalCopyAdmission>(Protocol.SetLocalCopyAdmissionMethod, new { epoch, commandId, expectedVersion, frozen }, ct)' },
+  { method: 'acknowledge_local_copy', signature: 'public Task<bool> AcknowledgeLocalCopyAsync(string operationId, string receiptId, string intentDigest, long sequence, CancellationToken ct = default)', body: 'InvokeAsync<bool>(Protocol.AcknowledgeLocalCopyMethod, new { operationId, receiptId, intentDigest, sequence }, ct)' },
   { method: 'copy_with_progress', signature: 'public Task<TransferResult[]> CopyWithProgressAsync(string[] sources, string destination, string? operationId, string conflictAction, CancellationToken ct = default)', body: 'InvokeAsync<TransferResult[]>(Protocol.CopyWithProgressMethod, new { sources, destination, operationId, conflictAction }, ct)' },
   { method: 'move_with_progress', signature: 'public Task<TransferResult[]> MoveWithProgressAsync(string[] sources, string destination, string? operationId, string conflictAction, CancellationToken ct = default)', body: 'InvokeAsync<TransferResult[]>(Protocol.MoveWithProgressMethod, new { sources, destination, operationId, conflictAction }, ct)' },
   { method: 'copy_with_progress', signature: 'public Task<TransferResult[]> CopyWithSavedScanAsync(string[] sources, string destination, string? operationId, string conflictAction, CancellationToken ct = default)', body: 'InvokeAsync<TransferResult[]>(Protocol.CopyWithProgressMethod, new { sources, destination, operationId, conflictAction, savedScan = "use" }, ct)' },
@@ -301,18 +328,18 @@ const wrappers = [
   { method: 'delete_smart_folder', signature: 'public Task<SmartFolder[]> DeleteSmartFolderAsync(string id, CancellationToken ct = default)', body: 'InvokeAsync<SmartFolder[]>(Protocol.DeleteSmartFolderMethod, new { id }, ct)' },
   { method: 'get_app_about_info', signature: 'public Task<AppAboutInfo> GetAppAboutInfoAsync(CancellationToken ct = default)', body: 'InvokeAsync<AppAboutInfo>(Protocol.GetAppAboutInfoMethod, new { }, ct)' },
   { method: 'check_for_update', signature: 'public Task<UpdateInfo?> CheckForUpdateAsync(CancellationToken ct = default)', body: 'InvokeAsync<UpdateInfo?>(Protocol.CheckForUpdateMethod, new { }, ct)' },
-  { method: 'install_update', signature: 'public Task InstallUpdateAsync(CancellationToken ct = default)', body: 'InvokeAsync<object?>(Protocol.InstallUpdateMethod, new { }, ct)' },
+  { method: 'install_checked_update', signature: 'public Task InstallUpdateAsync(UpdateOffer offer, CancellationToken ct = default)', body: 'InvokeAsync<object?>(Protocol.InstallCheckedUpdateMethod, offer, ct)' },
   { method: 'open_terminal', signature: 'public Task OpenTerminalAsync(string path, CancellationToken ct = default)', body: 'InvokeAsync<object?>(Protocol.OpenTerminalMethod, new { path }, ct)' },
   { method: 'open_powershell_admin', signature: 'public Task OpenPowershellAdminAsync(string path, CancellationToken ct = default)', body: 'InvokeAsync<object?>(Protocol.OpenPowershellAdminMethod, new { path }, ct)' },
 ];
 
 const generatedWrapperMethods = new Set(wrappers.map((wrapper) => wrapper.method));
 for (const wrapper of wrappers) {
-  if (!methods[wrapper.method]) {
+  if (!methods[wrapper.method] && !pilotMethods.includes(wrapper.method)) {
     fail(`wrapper references unknown schema method ${wrapper.method}.`);
   }
 }
-for (const method of methodNames) {
+for (const method of [...methodNames, ...pilotMethods]) {
   if (
     !manualClientMethods.has(method)
     && !intentionallyUnexposedClientMethods.has(method)
@@ -334,6 +361,7 @@ function renderCsharpProtocol() {
     'public static partial class Protocol',
     '{',
     `    public const int DomainMethodCount = ${domainMethods.length};`,
+    `    public const int PilotDomainMethodCount = ${pilotMethods.length};`,
   ];
 
   for (const tag of binaryTags) {
@@ -344,7 +372,7 @@ function renderCsharpProtocol() {
   for (const method of controlMethods) {
     lines.push(`    public const string ${methodConstName(method)} = ${quote(method)};`);
   }
-  for (const method of domainMethods) {
+  for (const method of [...domainMethods, ...pilotMethods]) {
     lines.push(`    public const string ${methodConstName(method)} = ${quote(method)};`);
   }
 
@@ -360,6 +388,15 @@ function renderCsharpProtocol() {
   );
   for (const method of domainMethods) {
     lines.push(`        ${quote(method)},`);
+  }
+  lines.push(
+    '    ];',
+    '',
+    '    public static IReadOnlyList<string> PilotDomainMethods { get; } =',
+    '    [',
+  );
+  for (const method of pilotMethods) {
+    lines.push(`        ${methodConstName(method)},`);
   }
   lines.push(
     '    ];',
@@ -439,6 +476,7 @@ function renderRustProtocol() {
     '//! Generated by scripts/generate-ipc-bindings.mjs from ipc/schema/v1.',
     '',
     `pub const DOMAIN_METHOD_COUNT: usize = ${domainMethods.length};`,
+    `pub const PILOT_DOMAIN_METHOD_COUNT: usize = ${pilotMethods.length};`,
     '',
   ];
 
@@ -453,7 +491,7 @@ function renderRustProtocol() {
   for (const eventName of emittedEvents) {
     lines.push(`pub const ${rustEventConstName(eventName)}: &str = ${quote(eventName)};`);
   }
-  for (const method of domainMethods) {
+  for (const method of [...domainMethods, ...pilotMethods]) {
     lines.push(`pub const ${rustMethodConstName(method)}: &str = ${quote(method)};`);
   }
 
@@ -462,6 +500,14 @@ function renderRustProtocol() {
     'pub const DOMAIN_METHODS: &[&str] = &[',
   );
   for (const method of domainMethods) {
+    lines.push(`    ${rustMethodConstName(method)},`);
+  }
+  lines.push(
+    '];',
+    '',
+    'pub const PILOT_DOMAIN_METHODS: &[&str] = &[',
+  );
+  for (const method of pilotMethods) {
     lines.push(`    ${rustMethodConstName(method)},`);
   }
   const hostOwnedMethods = domainMethods.filter((name) => methods[name]?.hostOwned);
@@ -506,6 +552,10 @@ function renderRustProtocol() {
     'pub fn is_domain_method(method: &str) -> bool {',
     '    DOMAIN_METHODS.contains(&method)',
     '}',
+    '',
+    'pub fn is_pilot_method(method: &str) -> bool {',
+    '    PILOT_DOMAIN_METHODS.contains(&method)',
+    '}',
   );
   return lines.join('\n');
 }
@@ -515,5 +565,5 @@ writeOrCheck('src-winui/SimpleFile.Ipc/NamedPipeJsonClient.Generated.cs', render
 writeOrCheck('crates/simplefile-ipc/src/protocol_generated.rs', renderRustProtocol());
 
 if (!process.exitCode && checkOnly) {
-  console.log(`IPC bindings are current (${domainMethods.length} domain methods, ${emittedEvents.length} emitted events).`);
+  console.log(`IPC bindings are current (${domainMethods.length} domain methods, ${pilotMethods.length} pilot methods, ${emittedEvents.length} emitted events).`);
 }

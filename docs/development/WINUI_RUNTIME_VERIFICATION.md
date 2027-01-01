@@ -4,6 +4,12 @@ This guide describes how to exercise the Windows app. See the
 [validation record](../VALIDATION.md) for historical observations and
 the checks still needed for the Public Beta.
 
+Run the ordinary UI and desktop checks separately from engine pilot tests.
+Writer mode applies to the entire Windows account, including apps using
+different profiles. If a Debug smoke exits with code 3 before creating a
+report, let any engine session finish and retry. The smoke reports the
+refusal immediately without waiting for a dialog.
+
 ## Desktop scenarios
 
 Run `npm run smoke:desktop` from a Windows desktop. Each scenario uses
@@ -114,6 +120,9 @@ free space and time to create and remove four million entries.
   package lifecycle and a loopback transfer in a real connection pane.
   The index check resizes a narrow window and toggles live updates
   while keeping the unsaved exclusions and the same selected root.
+  `Marketplace` exercises each plugin as the only active provider.
+  With all six plugins installed, it then disables each in turn,
+  checks its five peers, runs a report and re-enables the plugin.
   Use `-ProjectPlugins` to exercise installation into the same kind of
   separate package directory used by the local launcher.
 
@@ -141,6 +150,12 @@ every chart the same vertical scale. Expand each chart's return times or
 resource samples for the individual readings. The first visit in a new
 process is separate. The chart does not assume a cold filesystem cache.
 The system theme label means no theme was forced.
+
+If WinUI exits during a switch before it writes a report, keep the failed
+run's `work/desktop/state/startup.log` and `work/desktop/progress.json`.
+The last checkpoint precedes a group of up to 20 switches. A Debug
+`Folder stress` log entry gives the zero-based switch, phase, most recent
+navigation step and last resource sample for an unhandled XAML exception.
 
 Check the foreground return count in both the console and HTML reports.
 When available, the idle sample shows the rendering rate and window
@@ -224,13 +239,13 @@ What the plugin modes need:
 - **The fixture plugin.** `scripts/build-fixture-plugin.ps1` builds the Hello
   plugin into `target\fixture-plugins\com.sumafile.hello`. The `plugins`
   scenario requires it, so `-PluginsDir` must include it.
-- **The bundled 7-Zip.** `third_party\7zip\win-x64\7za.exe`, which is in the
-  repository. The script packs the `sample.7z` fixture with it.
+- **The bundled 7-Zip.** The script packs the `sample.7z` fixture with
+  `plugins\com.sumafile.sevenzip\7za.exe` from the built Debug app.
 - **Git for Windows** on the `PATH`. The script creates the repositories of
   the `git` scenario with it.
-- **The SFTP test server**, `target\debug\sumafile-remote-test-server.exe`.
-  The script's own build and `scripts/build-fixture-plugin.ps1` both build it;
-  the script starts it on the loopback interface and stops it afterwards.
+- **The SFTP test server** in `target\plugin-stage\Debug\test-tools\sumafile-remote-test-server.exe`.
+  `npm run build:plugins` stages it. The smoke starts the server on the
+  loopback interface and stops it afterwards.
 - **The bundled plugins**, staged in the Debug build's `plugins` folder. The
   script's own build stages them. Plugins-on mode fails when they are missing,
   and every mode fails when the staged files no longer match the build outputs
@@ -273,6 +288,20 @@ After the application exits, the script also checks that the run changed
 neither the legacy plugin locations under `%LOCALAPPDATA%\SumaFile` nor
 the plugin data, approvals and plugin log in the Debug build folder. The
 script stops only the application and the SFTP server it started.
+
+Before publishing a pass, the script calls
+[`check-ui-smoke-report.mjs`](../../scripts/check-ui-smoke-report.mjs).
+It checks report freshness, the requested plugin mode, folder counts and
+the scenarios required by the selected switches. Baseline runs check the
+folder workloads and requested plugin checks. Full runs also require the
+main interaction scenarios. Only extended runs with
+`SUMAFILE_VALIDATE_OPTIONS=1` require the transfer policy controls.
+
+The folder check verifies the current primary breadcrumb accepts drops
+for the displayed folder. With `-PointerInput`, the smoke also drags a
+file to a breadcrumb and verifies its contents at the destination and
+the active tab. The links scenario varies each link property independently
+to check when an existing row needs to be refreshed.
 
 A failed run keeps its `<run>` folder as evidence. A passing run copies its
 `report.json` to `test-results/ui-smoke/last-passed-report.json` and its polish
@@ -333,6 +362,9 @@ run folder by hand.
 - A row whose task failed and kept a large file to be continued says so
   ("1 file can be continued (3 GB kept)"), and its Retry button is on, found
   by the name a screen reader reads (the `transfer-kept-files` scenario).
+  The capture waits for the row to appear and records the idle meter in
+  `driveCounts`. Check that the row is legible and the meter agrees with
+  the header before using the image in the guide.
   Clear completed leaves the row in the list, and its Remove button, whose
   name says that the kept files are deleted, takes it out.
 - Pane-local filters remain visible across pane/omnibar changes; Clear filter
@@ -422,13 +454,14 @@ run folder by hand.
   - a button with a plain text on one line must have room for it: its width
     less its padding and border, against the width of the text.
 
-  A finding counts after two looks in a row at one dialog made it, since a
-  section that slides open passes through places it does not stay in. The
-  run fails at its end with every finding in the message, each as the
-  dialog's title and what is cut off by how many units, and it fails too
-  when fewer than 5 dialogs or 20 controls were looked at. The rules are
-  SimpleFile.Core's `DialogVisibility`, with tests of their own; the report
-  has the dialogs' titles, and the script prints them.
+  A finding must appear in at least two looks in a row at the same
+  dialog and persist for 100 ms. This keeps a timer tick and the opening
+  check from counting one animation frame twice. A clean observation
+  resets that finding immediately. Coverage also requires looks at least
+  100 ms apart. The failure report names the dialog, the clipped control
+  and the amount cut off. The standard UI smoke also fails if it covers
+  fewer than five dialogs or 20 controls. SimpleFile.Core's `DialogVisibility`
+  implements these rules and has its own tests.
   Running text is not held to anything, and nothing is looked for inside a
   field, a list box, a switch or a slider.
 - The duplicate checker works with the real file service (the

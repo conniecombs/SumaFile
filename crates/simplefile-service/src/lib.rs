@@ -3,8 +3,12 @@
 mod binary;
 mod directory_readers;
 pub mod dispatch;
+#[cfg(all(windows, feature = "engine"))]
+pub mod engine;
 pub mod interrupted_transfers;
 pub mod listing_views;
+#[cfg(all(windows, feature = "durable-transfers"))]
+pub mod local_copy;
 pub mod logging;
 pub mod media_provider;
 pub mod media_status;
@@ -14,10 +18,14 @@ pub mod progress;
 pub mod recycler;
 mod scheduler;
 pub mod search;
+#[cfg(windows)]
+pub mod secure_pipe;
 pub mod session;
 pub mod session_cache;
 pub mod shell;
 pub mod watcher;
+#[cfg(windows)]
+pub mod writer_mode;
 
 // The local-file transfer primitives live in the leaf crate `sumafile-transfer`
 // so plugin backends can share them; these aliases keep `crate::transfer_*` paths.

@@ -50,6 +50,7 @@ mod scan;
 mod scans;
 #[cfg(test)]
 mod sides;
+mod stopped;
 mod tuning;
 #[cfg(test)]
 mod validation;
@@ -103,6 +104,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex as StdMutex};
 use std::time::Instant;
+use stopped::{StopReason, StoppedBatch};
 
 #[derive(Debug, Serialize, Clone)]
 pub struct TransferResult {
@@ -385,9 +387,99 @@ pub(crate) fn transfer_items_with_tuning_blocking(
     )
 }
 
+#[cfg(all(windows, feature = "durable-transfers"))]
+fn engine_copy_policy() -> tuning::Policy {
+    // Both limits include the initial attempt. Never reopen an existing
+    // partial by name or schedule another pass for an accepted ticket.
+    tuning::Policy {
+        flush_on_close: true,
+        verify_contents: Some(true),
+        server_side_copy: false,
+        low_level_retries: 1,
+        high_level_retries: 1,
+        ..Default::default()
+    }
+}
+
+#[cfg(all(windows, feature = "durable-transfers"))]
+pub(crate) fn copy_staged_file(
+    source: String,
+    folder: String,
+    pass: String,
+    cancel: Arc<AtomicBool>,
+    report: &dyn Fn(u64),
+) -> Result<Vec<TransferResult>, TransferBatchError> {
+    run_staged_copy(
+        Request::Selection {
+            sources: vec![source],
+            conflict_action: "create-only".into(),
+        },
+        folder,
+        pass,
+        cancel,
+        report,
+    )
+}
+
+// Keep both already has a reviewed, reserved name. Do not ask the normal
+// conflict planner to choose a fresh suffix if that name becomes occupied.
+#[cfg(all(windows, feature = "durable-transfers"))]
+pub(crate) fn copy_staged_alternate(
+    source: String,
+    destination: String,
+    folder: String,
+    pass: String,
+    cancel: Arc<AtomicBool>,
+    report: &dyn Fn(u64),
+) -> Result<Vec<TransferResult>, TransferBatchError> {
+    run_staged_copy(
+        Request::Items(vec![TransferItem {
+            source,
+            destination,
+            action: "create-only".into(),
+            allow_stream_loss: false,
+        }]),
+        folder,
+        pass,
+        cancel,
+        report,
+    )
+}
+
+#[cfg(all(windows, feature = "durable-transfers"))]
+fn run_staged_copy(
+    request: Request,
+    folder: String,
+    pass: String,
+    cancel: Arc<AtomicBool>,
+    report: &dyn Fn(u64),
+) -> Result<Vec<TransferResult>, TransferBatchError> {
+    transfer_with_policy_blocking(
+        "copy",
+        request,
+        folder,
+        pass,
+        cancel,
+        &|update| report(update.transferred),
+        &|_| {},
+        &engine_copy_policy,
+    )
+}
+
 /// Older clients still ask for a review token. No destination is locked.
 pub(crate) fn review_transfer_hold(_destination: &str, _expected: &str) -> Result<String, String> {
     Ok(String::new())
+}
+
+// An admitted operation owns its own staging files and publication. A scan
+// here could also roll back an unrelated move or remove another job's
+// partials. The isolated engine never inherits those directory-wide rights.
+fn recover_transfer_folder(folder: &std::path::Path) -> Result<(), String> {
+    #[cfg(all(windows, feature = "durable-transfers"))]
+    if crate::local_copy::active() {
+        return Ok(());
+    }
+    crate::transfer_journal::recover_directory(folder)
 }
 
 /// The list of the folders a pass writes into, for as long as the pass runs.
@@ -402,7 +494,12 @@ struct ListedPass {
 }
 
 impl ListedPass {
-    fn begin(operation_type: &str, request: &Request, destination: &str, task: &str) -> Self {
+    fn begin(
+        operation_type: &str,
+        request: &Request,
+        destination: &str,
+        task: &str,
+    ) -> Result<Option<Self>, String> {
         use sumafile_transfer::open_list::{self, Origin, TaskKind};
         let kind = if operation_type == "move" {
             TaskKind::Move
@@ -429,16 +526,16 @@ impl ListedPass {
             execute::test_faults::lists_for(Path::new(destination)).or_else(open_list::directory);
         #[cfg(not(test))]
         let lists = open_list::directory();
-        open_list::start_in(
+        let list = open_list::try_start_in(
             lists.as_deref(),
             task,
             kind,
             Path::new(destination),
             &origin,
-        );
-        Self {
+        )?;
+        Ok(list.map(|_| Self {
             task: task.to_string(),
-        }
+        }))
     }
 }
 
@@ -532,9 +629,11 @@ enum ItemPlan {
 /// cannot be used fails the whole retry.
 fn plans_for_items(
     items: &[TransferItem],
+    pass: &str,
     destination: &str,
     volumes: &mut VolumeKindCache,
     cancel: &Arc<AtomicBool>,
+    task: &sumafile_transfer::task::Task,
 ) -> Result<ItemPlans, String> {
     check_cancelled(cancel)?;
     let dest_root = simplefile_core::utils::validate_existing_path_no_resolve(destination)?;
@@ -543,7 +642,7 @@ fn plans_for_items(
         return Err(format!("Destination is not a directory: {destination}"));
     }
     check_cancelled(cancel)?;
-    crate::transfer_journal::recover_directory(&dest_root)?;
+    recover_transfer_folder(&dest_root)?;
     check_cancelled(cancel)?;
     let mut planned = ItemPlans::default();
     let mut scanned_dirs = HashSet::new();
@@ -552,14 +651,20 @@ fn plans_for_items(
         let dest_network = Path::new(item.destination.trim())
             .parent()
             .is_some_and(|parent| volumes.is_network(parent));
-        match plan_item(
-            item,
-            dest_network,
-            volumes,
-            &mut scanned_dirs,
-            &reserved,
-            cancel,
-        ) {
+        let planned_item = plan::require_exact_target(item, pass)
+            .map_err(Failure::from)
+            .and_then(|()| {
+                plan_item(
+                    item,
+                    dest_network,
+                    volumes,
+                    &mut scanned_dirs,
+                    &reserved,
+                    cancel,
+                    task,
+                )
+            });
+        match planned_item {
             Err(failure) if failure.is_cancelled() => return Err(CANCELLED_MESSAGE.into()),
             Ok(ItemPlan::Transfer(plan)) => {
                 reserved.insert(simplefile_core::path_conflict::path_collision_key(
@@ -587,6 +692,7 @@ fn plan_item(
     scanned_dirs: &mut HashSet<PathBuf>,
     reserved: &HashSet<String>,
     cancel: &Arc<AtomicBool>,
+    task: &sumafile_transfer::task::Task,
 ) -> Result<ItemPlan, Failure> {
     use simplefile_core::path_conflict::{
         path_collision_key, path_exists_no_follow, paths_refer_to_same_entry,
@@ -614,7 +720,8 @@ fn plan_item(
     if let Some(parent) = final_dest.parent() {
         if !scanned_dirs.contains(parent) && parent.is_dir() {
             check_cancelled(cancel)?;
-            crate::transfer_journal::recover_directory(parent)?;
+            drives::check_media(task, &source_path, parent)?;
+            recover_transfer_folder(parent)?;
             // Only once it worked: the next item for this folder tries again.
             scanned_dirs.insert(parent.to_path_buf());
         }
@@ -674,6 +781,8 @@ fn plan_item(
         check_cancelled(cancel)?;
         if !parent.is_dir() {
             check_cancelled(cancel)?;
+            drives::check_media(task, &source_path, parent)?;
+            sumafile_transfer::ops::crash_point(sumafile_transfer::ops::Op::CreateDir, parent);
             std::fs::create_dir_all(parent)
                 .map_err(|error| format!("Failed to create {}: {error}", parent.display()))?;
             scanned_dirs.insert(parent.to_path_buf());
@@ -695,8 +804,9 @@ fn plan_item(
 
 enum RenameOutcome {
     Done(PathBuf),
-    Uncertain(PathBuf, Failure),
-    Conflict(String),
+    /// The source is protected, the destination cannot be chosen, or the
+    /// server may already have moved it. Never retry per child in these cases.
+    Failed(PathBuf, Failure),
     Fallback,
     /// The rename was refused because the folder is on another volume than
     /// its path shows (a drive mounted in a folder): it is copied.
@@ -716,19 +826,28 @@ fn after_folder_rename_error(error: &std::io::Error) -> RenameOutcome {
 }
 
 /// A whole selected directory moves by one rename when its destination is free.
-fn rename_directory_move(plan: &TransferPlan, reserved: &mut HashSet<String>) -> RenameOutcome {
+fn rename_directory_move(
+    plan: &TransferPlan,
+    reserved: &mut HashSet<String>,
+    cancel: &Arc<AtomicBool>,
+) -> RenameOutcome {
     if !plan::same_volume(&plan.source_path, &plan.final_dest)
         || simplefile_core::path_conflict::path_exists_no_follow(&plan.final_dest)
     {
         return RenameOutcome::Fallback;
     }
     let mut target = plan.final_dest.clone();
+    if let Err(message) = simplefile_core::file_ops::check_ordinary_tree(&plan.source_path, || {
+        check_cancelled(cancel)
+    }) {
+        return RenameOutcome::Failed(target, Failure::from(message));
+    }
     for _ in 0..100 {
         match rename_exclusive(&plan.source_path, &target) {
             Ok(()) => return RenameOutcome::Done(target),
             Err(error) => {
                 if let Some(failure) = execute::uncertain_move(&plan.source_path, &target, &error) {
-                    return RenameOutcome::Uncertain(target, failure);
+                    return RenameOutcome::Failed(target, failure);
                 }
                 if !is_already_exists_error(&error) {
                     return after_folder_rename_error(&error);
@@ -748,7 +867,7 @@ fn rename_directory_move(plan: &TransferPlan, reserved: &mut HashSet<String>) ->
                         reserved.insert(simplefile_core::path_conflict::path_collision_key(&next));
                         target = next;
                     }
-                    Err(error) => return RenameOutcome::Conflict(error),
+                    Err(error) => return RenameOutcome::Failed(target, Failure::conflict(error)),
                 }
             }
         }
@@ -865,6 +984,18 @@ fn transfer_with_policy_blocking(
             requested_sources.clone(),
         )
     };
+    let failed_before_start = |failure: &Failure, pending| {
+        let message = boundary_message(failure);
+        progress.emit_with_total(0, 0, String::new(), "error", Some(message.clone()));
+        TransferBatchError::failed(
+            operation_id.clone(),
+            message,
+            Vec::new(),
+            Vec::new(),
+            Vec::new(),
+            pending,
+        )
+    };
     if cancel.load(Ordering::Relaxed) {
         return Err(cancelled_before_start());
     }
@@ -880,7 +1011,9 @@ fn transfer_with_policy_blocking(
         }
         Request::Selection { .. } => Vec::new(),
     };
-    let topology = adaptive::detect_route(&requested_sources, &destination, &others);
+    let topology = task.measure_io(sumafile_transfer::task::IoPhase::RouteProbe, || {
+        adaptive::detect_route(&requested_sources, &destination, &others)
+    });
     let reservation = if let Some(route) = &topology {
         match route.reserve(&cancel, || {
             // Admission announces a wait once. The progress throttle can
@@ -895,25 +1028,15 @@ fn transfer_with_policy_blocking(
         }) {
             Ok(reservation) => reservation,
             Err(error) if error.is_cancelled() => return Err(cancelled_before_start()),
-            Err(error) => {
-                let message = boundary_message(&error);
-                progress.emit_with_total(0, 0, String::new(), "error", Some(message.clone()));
-                return Err(TransferBatchError::failed(
-                    operation_id,
-                    message,
-                    vec![],
-                    vec![],
-                    vec![],
-                    requested_sources,
-                ));
-            }
+            Err(error) => return Err(failed_before_start(&error, requested_sources)),
         }
     } else {
         None
     };
     // From here to the end of the pass, whichever way it ends, the pass
     // keeps a list of the folders it writes into; see `ListedPass`.
-    let _listed = ListedPass::begin(operation_type, &request, &destination, &operation_id);
+    let _listed = ListedPass::begin(operation_type, &request, &destination, &operation_id)
+        .map_err(|error| failed_before_start(&Failure::from(error), requested_sources.clone()))?;
     if cancel.load(Ordering::Relaxed) {
         return Err(cancelled_before_start());
     }
@@ -952,6 +1075,12 @@ fn transfer_with_policy_blocking(
     let mut skipped: Vec<TransferResult> = Vec::new();
     let mut planned_skipped_bytes = 0u64;
     let mut planned_skipped_files = 0u64;
+    // Both planners recover the destination directory before any worker
+    // starts. Recovery itself can remove partials or restore a backup.
+    let root = Path::new(&destination);
+    if let Err(error) = drives::check_media(&task, root, root) {
+        return Err(failed_before_start(&error, requested_sources));
+    }
     let planned = match &request {
         Request::Selection {
             sources,
@@ -989,25 +1118,31 @@ fn transfer_with_policy_blocking(
             }
             plans
         }),
-        Request::Items(items) => {
-            plans_for_items(items, &destination, &mut volumes, &cancel).map(|planned| {
-                for (source, final_dest, failure) in &planned.failed {
-                    failed.push(TransferFailure::new(source, final_dest, failure));
-                }
-                for skip in planned.skipped {
-                    planned_skipped_bytes = planned_skipped_bytes.saturating_add(skip.byte_size);
-                    planned_skipped_files = planned_skipped_files.saturating_add(skip.file_count);
-                    skipped.push(TransferResult {
-                        revision: None,
-                        streams_omitted: false,
-                        source: skip.source.to_string_lossy().into(),
-                        destination: skip.destination.to_string_lossy().into(),
-                        changes: None,
-                    });
-                }
-                planned.plans
-            })
-        }
+        Request::Items(items) => plans_for_items(
+            items,
+            &operation_id,
+            &destination,
+            &mut volumes,
+            &cancel,
+            &task,
+        )
+        .map(|planned| {
+            for (source, final_dest, failure) in &planned.failed {
+                failed.push(TransferFailure::new(source, final_dest, failure));
+            }
+            for skip in planned.skipped {
+                planned_skipped_bytes = planned_skipped_bytes.saturating_add(skip.byte_size);
+                planned_skipped_files = planned_skipped_files.saturating_add(skip.file_count);
+                skipped.push(TransferResult {
+                    revision: None,
+                    streams_omitted: false,
+                    source: skip.source.to_string_lossy().into(),
+                    destination: skip.destination.to_string_lossy().into(),
+                    changes: None,
+                });
+            }
+            planned.plans
+        }),
     };
     if cancel.load(Ordering::Relaxed) {
         return Err(cancelled_before_start());
@@ -1018,22 +1153,10 @@ fn transfer_with_policy_blocking(
     let mut plans = match planned {
         Ok(plans) => plans,
         Err(error) => {
-            let failure = Failure::from(error);
-            progress.emit_with_total(
-                0,
-                0,
-                String::new(),
-                "error",
-                Some(boundary_message(&failure)),
-            );
-            return Err(TransferBatchError::failed(
-                operation_id,
-                boundary_message(&failure),
-                Vec::new(),
-                Vec::new(),
-                Vec::new(),
+            return Err(failed_before_start(
+                &Failure::from(error),
                 requested_sources,
-            ));
+            ))
         }
     };
     let mut session = adaptive::Session::on_route_with_targets(
@@ -1116,7 +1239,7 @@ fn transfer_with_policy_blocking(
                 {
                     RenameOutcome::OtherVolume
                 } else {
-                    rename_directory_move(plan, &mut reserved)
+                    rename_directory_move(plan, &mut reserved, &cancel)
                 };
                 match rename {
                     RenameOutcome::Done(target) => {
@@ -1142,17 +1265,10 @@ fn transfer_with_policy_blocking(
                         });
                         continue;
                     }
-                    RenameOutcome::Conflict(message) => {
-                        failed.push(TransferFailure::new(
-                            &plan.source_path,
-                            &plan.final_dest,
-                            &Failure::conflict(message),
-                        ));
-                        continue;
-                    }
-                    RenameOutcome::Uncertain(target, failure) => {
-                        // Do not fall back to moving the children of a directory
-                        // that the server may already have renamed.
+                    RenameOutcome::Failed(target, failure) => {
+                        if cancel.load(Ordering::Relaxed) {
+                            break;
+                        }
                         failed.push(TransferFailure::new(&plan.source_path, &target, &failure));
                         continue;
                     }
@@ -1478,6 +1594,9 @@ fn transfer_with_policy_blocking(
     }
 
     let final_total = total_bytes.load(Ordering::Relaxed);
+    // Workers have joined. Keep delay evidence even on cancellation or an
+    // unconfirmed publication, when there is no successful tuning sample.
+    reporting::report_slow_io(&progress, session.mounted_cloud());
     #[cfg(test)]
     execute::test_faults::memory_held(&operation_id, session.memory.peak());
     session.display(Vec::new(), true);
@@ -1488,86 +1607,51 @@ fn transfer_with_policy_blocking(
         session.finish_successfully(&task);
     }
 
-    if cancelled {
-        // Files interrupted by the cancellation are pending, not failed.
-        failed.retain(|item| item.kind != "cancelled");
-        progress.emit_with_total(
-            completed_bytes,
-            final_total,
-            String::new(),
-            "cancelled",
-            Some(CANCELLED_MESSAGE.to_string()),
-        );
-        let settled: HashSet<&str> = transferred
-            .iter()
-            .chain(skipped.iter())
-            .map(|item| item.source.as_str())
-            .chain(failed.iter().map(|item| item.source.as_str()))
-            .collect();
-        let pending = requested_sources
-            .iter()
-            .filter(|source| {
-                !settled.contains(source.as_str()) || partial_roots.contains(source.as_str())
-            })
-            .cloned()
-            .collect();
-        cut_short_when_stopped(&task, &operation_id);
-        return Err(TransferBatchError::cancelled(
-            operation_id,
-            transferred,
-            skipped,
+    let stop = if cancelled {
+        Some(StopReason::Cancelled)
+    } else {
+        stopped.map(StopReason::Drive)
+    };
+    if let Some(reason) = stop {
+        let StoppedBatch { failed, pending } = reason.classify(
+            requested_sources,
+            &transferred,
+            &skipped,
             failed,
-            pending,
-        )
-        .keeping(kept_files));
-    }
-
-    if let Some(message) = stopped {
-        // An item refused while planning (a folder into itself, a source
-        // that is gone) did not meet the stop, and Retry would only be
-        // refused again: it is settled, and listed after the failures of
-        // the pass, the first of which says why the pass stopped.
-        let refused: Vec<TransferFailure> = failed.drain(..refused_while_planning).collect();
-        // Files the stop interrupted are pending, not failed.
-        failed.retain(|item| item.kind != "cancelled");
-        progress.emit_with_total(
-            completed_bytes.saturating_add(failed_bytes),
-            final_total,
-            String::new(),
-            "error",
-            Some(message.clone()),
+            refused_while_planning,
+            &partial_roots,
         );
-        // Conflicts and unverified writes need an explicit decision. Never
-        // offer those files as unstarted work after a separate drive stop.
-        let settled: HashSet<&str> = transferred
-            .iter()
-            .chain(skipped.iter())
-            .map(|item| item.source.as_str())
-            .chain(
-                failed
-                    .iter()
-                    .filter(|item| item.is_conflict() || item.kind == "uncertain")
-                    .map(|item| item.source.as_str()),
-            )
-            .chain(refused.iter().map(|item| item.source.as_str()))
-            .collect();
-        let pending = requested_sources
-            .iter()
-            .filter(|source| {
-                !settled.contains(source.as_str()) || partial_roots.contains(source.as_str())
-            })
-            .cloned()
-            .collect();
-        failed.extend(refused);
-        return Err(TransferBatchError::failed(
-            operation_id,
-            message,
-            transferred,
-            skipped,
-            failed,
-            pending,
-        )
-        .keeping(kept_files));
+        let error = match reason {
+            StopReason::Cancelled => {
+                progress.emit_with_total(
+                    completed_bytes,
+                    final_total,
+                    String::new(),
+                    "cancelled",
+                    Some(CANCELLED_MESSAGE.to_string()),
+                );
+                cut_short_when_stopped(&task, &operation_id);
+                TransferBatchError::cancelled(operation_id, transferred, skipped, failed, pending)
+            }
+            StopReason::Drive(message) => {
+                progress.emit_with_total(
+                    completed_bytes.saturating_add(failed_bytes),
+                    final_total,
+                    String::new(),
+                    "error",
+                    Some(message.clone()),
+                );
+                TransferBatchError::failed(
+                    operation_id,
+                    message,
+                    transferred,
+                    skipped,
+                    failed,
+                    pending,
+                )
+            }
+        };
+        return Err(error.keeping(kept_files));
     }
 
     if !failed.is_empty() {

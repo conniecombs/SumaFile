@@ -93,6 +93,7 @@ internal sealed partial class UiSmokeDriver
             // 5. And in the Tiles view, where the box is under the icon, over the name.
             await SmokeRenameInPlaceAsync(folder, "tiles", "renamed.txt", "renamed", "tile.txt");
             await SmokeRenameInPlaceAsync(folder, "content", "tile.txt", "tile", "content.txt");
+            await SmokeCancelRenameAsync(folder);
 
             // 6. A Details column moves one place from its header's menu, and never in front of Name.
             workspace.SetFileListView(PaneId.Primary, "details");
@@ -136,7 +137,7 @@ internal sealed partial class UiSmokeDriver
                 }
             }
 
-            results.Add(new { scenario = "typing-and-columns", passed = true });
+            results.Add(new { scenario = "typing-and-columns", renameCancellation = true, passed = true });
         }
         finally
         {
@@ -150,6 +151,34 @@ internal sealed partial class UiSmokeDriver
     /// <summary>The ids of the Details header's columns, left to right.</summary>
     private string SmokeColumnOrder() =>
         string.Join(",", _panes.PrimaryColumnHeader.Children.OfType<Grid>().Select(cell => cell.Tag as string).Where(id => id is not null));
+
+    private async Task SmokeCancelRenameAsync(string folder)
+    {
+        var list = _panes.PrimaryFileList;
+        var row = _panes.PrimaryFiles.Single(item => item.Name == "content.txt");
+        list.ScrollIntoView(row);
+        await SmokeRemoteWaitAsync(() => list.ContainerFromItem(row) is ListViewItem { ActualHeight: > 0 },
+            () => "the renamed row to be visible");
+        list.SelectedItem = row;
+        list.Focus(FocusState.Programmatic);
+        SmokeAssert(_selection.TryBeginInlineRename(), "Could not queue a rename before changing selection");
+        list.SelectedItem = _panes.PrimaryFiles.Single(item => item.Name == "beta");
+        await SmokeDrainAsync(SmokeRemoteWait);
+        SmokeAssert(!_selection.IsInlineRenameActive && _selection.ActiveSelectedRow?.Name == "beta",
+            "A queued rename followed a changed selection");
+
+        list.SelectedItem = row;
+        SmokeAssert(_selection.TryBeginInlineRename(), "Could not reopen the original row for rename");
+        await SmokeRemoteWaitAsync(() => _selection.InlineRenameView is { IsRenaming: true } view
+            && ReferenceEquals(view.Row, row) && view.FindName("RenameBox") is TextBox box
+            && ReferenceEquals(FocusManager.GetFocusedElement(box.XamlRoot), box), () => "focus in the original editor");
+        var editor = (TextBox)_selection.InlineRenameView!.FindName("RenameBox");
+        editor.Text = "cancelled.txt";
+        await SmokePressKeyAsync(editor, SmokeVkEscape, "the rename box");
+        await SmokeRemoteWaitAsync(() => !_selection.IsInlineRenameActive, () => "Escape to cancel the rename");
+        SmokeAssert(File.ReadAllText(row.Path) == "note" && !File.Exists(Path.Combine(folder, "cancelled.txt")),
+            "Cancelling the rename changed the file");
+    }
 
     /// <summary>
     /// Renames <paramref name="name"/> in place in <paramref name="view"/>, as F2 does: the box opens over the name

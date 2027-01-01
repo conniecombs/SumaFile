@@ -49,7 +49,6 @@ public sealed class ContextMenuEditor
 {
     private readonly Dictionary<string, List<ContextMenuLayoutEntry>> _menus = new(StringComparer.Ordinal);
     private readonly HashSet<string> _changed = new(StringComparer.Ordinal);
-    private readonly HashSet<string> _reset = new(StringComparer.Ordinal);
     private readonly Dictionary<string, List<ContextMenuLayoutEntry>> _savedMenus;
     private readonly List<string> _savedOffers;
     private readonly IReadOnlyList<PluginContextMenuGroup> _plugins;
@@ -79,7 +78,7 @@ public sealed class ContextMenuEditor
     public IReadOnlyList<ContextMenuEditorRow> Rows { get; private set; } = [];
 
     /// <summary>Whether the menu being edited is the default one.</summary>
-    public bool IsDefault => !_changed.Contains(Menu) && (_reset.Contains(Menu) || !_savedMenus.ContainsKey(Menu));
+    public bool IsDefault => !_changed.Contains(Menu) && !_savedMenus.ContainsKey(Menu);
 
     public void SelectMenu(string menu)
     {
@@ -144,7 +143,8 @@ public sealed class ContextMenuEditor
         if (entry.Is(ContextMenuLayoutEntry.PluginGroupKind))
         {
             var group = _plugins.FirstOrDefault(candidate => candidate.PluginId == id);
-            return new(entry, depth, group?.Label ?? id, group is null ? "Plugin not loaded" : "Plugin menu", ContextMenuIconCatalog.Folder);
+            var detail = group is null ? "Plugin not loaded" : PluginMenuDetail(group);
+            return new(entry, depth, group?.Label ?? id, detail, ContextMenuIconCatalog.Folder);
         }
 
         if (entry.Is(ContextMenuLayoutEntry.PluginCommandKind))
@@ -176,6 +176,13 @@ public sealed class ContextMenuEditor
     private static Dictionary<string, ContextMenuEntry> BuiltInLabels(string menu)
     {
         var labels = new Dictionary<string, ContextMenuEntry>(StringComparer.Ordinal);
+        foreach (var entry in ContextMenuLayout.BuiltIns(menu))
+        {
+            if (entry.Id is { } id && ContextMenuTasks.Label(id) is { } label)
+            {
+                labels[id] = new ContextMenuEntry { Id = id, Label = label, IconGlyph = ContextMenuIconCatalog.GlyphFor(id) };
+            }
+        }
         Add(ContextMenuBuilder.BuildAll(ContextMenuLayout.Sample(menu)));
         foreach (var other in ContextMenuLayout.Menus)
         {
@@ -215,7 +222,6 @@ public sealed class ContextMenuEditor
     private int Changed(ContextMenuLayoutEntry? select)
     {
         _changed.Add(Menu);
-        _reset.Remove(Menu);
         Refresh();
         return select is null ? -1 : RowOf(select);
     }
@@ -384,7 +390,8 @@ public sealed class ContextMenuEditor
     private void Reset(string menu)
     {
         _changed.Remove(menu);
-        _reset.Add(menu);
+        _savedMenus.Remove(menu);
+        _savedOffers.RemoveAll(key => key.StartsWith(menu + "|", StringComparison.Ordinal));
         _menus[menu] = ContextMenuLayout.WithNewItems(menu, ContextMenuLayout.DefaultMenu(menu), [], PluginIdsFor(menu));
         if (menu == Menu)
         {
@@ -402,7 +409,7 @@ public sealed class ContextMenuEditor
         var labels = BuiltInLabels(Menu);
         var choices = new List<ContextMenuChoice>();
 
-        choices.AddRange(ContextMenuLayout.Flatten(ContextMenuLayout.DefaultMenu(Menu))
+        choices.AddRange(ContextMenuLayout.BuiltIns(Menu)
             .Where(entry => entry.Is(ContextMenuLayoutEntry.CommandKind)
                 && entry.Id is { } id
                 && !present.Contains(id)
@@ -424,7 +431,8 @@ public sealed class ContextMenuEditor
             {
                 if (!present.Contains(ContextMenuLayout.PluginGroupPrefix + group.PluginId))
                 {
-                    choices.Add(new ContextMenuChoice(ContextMenuLayoutEntry.PluginGroup(group.PluginId), group.Label, "Plugin menu"));
+                    choices.Add(new ContextMenuChoice(
+                        ContextMenuLayoutEntry.PluginGroup(group.PluginId), group.Label, PluginMenuDetail(group)));
                 }
 
                 choices.AddRange(group.Items
@@ -438,6 +446,11 @@ public sealed class ContextMenuEditor
 
         return choices;
     }
+
+    private string PluginMenuDetail(PluginContextMenuGroup group) =>
+        _plugins.Any(other => other.Label == group.Label && other.PluginId != group.PluginId)
+            ? $"Plugin menu · {group.PluginName}"
+            : "Plugin menu";
 
     /// <summary>What the menu is shown for in <see cref="Preview"/>.</summary>
     public string PreviewCaption => Menu switch
@@ -506,12 +519,16 @@ public sealed class ContextMenuEditor
 
                 menus[menu] = usable;
                 offers.AddRange(_savedOffers.Where(key => key.StartsWith(prefix, StringComparison.Ordinal)));
-                offers.AddRange(ContextMenuLayout.Flatten(ContextMenuLayout.DefaultMenu(menu))
+                // Use the arrangement the editor opened with even if every new group was just removed.
+                var defaults = _savedMenus.TryGetValue(menu, out var original)
+                    ? ContextMenuLayout.DefaultsForSavedMenu(menu, original, _savedOffers)
+                    : ContextMenuLayout.DefaultMenu(menu);
+                offers.AddRange(ContextMenuLayout.Flatten(defaults)
                     .Select(entry => entry.Key).OfType<string>()
                     .Concat(PluginIdsFor(menu).Select(id => ContextMenuLayout.PluginGroupPrefix + id))
                     .Select(key => ContextMenuLayout.OfferKey(menu, key)));
             }
-            else if (!_reset.Contains(menu) && _savedMenus.TryGetValue(menu, out var saved))
+            else if (_savedMenus.TryGetValue(menu, out var saved))
             {
                 menus[menu] = ContextMenuLayout.Copy(saved);
                 offers.AddRange(_savedOffers.Where(key => key.StartsWith(prefix, StringComparison.Ordinal)));

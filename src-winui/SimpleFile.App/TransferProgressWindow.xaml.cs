@@ -67,7 +67,7 @@ public sealed partial class TransferProgressWindow : Window
 
     private async void OnSaveTransferReport(object sender, RoutedEventArgs args)
     {
-        if (_savingReport || IsClosed || sender is not Button { Tag: TransferOperationViewModel { CanExportReport: true } row } button) return;
+        if (_engineProgressOnly || _savingReport || IsClosed || sender is not Button { Tag: TransferOperationViewModel { CanExportReport: true } row } button) return;
         _savingReport = true;
         try
         {
@@ -120,6 +120,14 @@ public sealed partial class TransferProgressWindow : Window
     }
 
     private void OnUnfinished(object sender, RoutedEventArgs e) => UnfinishedRequested?.Invoke();
+
+    private bool _engineProgressOnly;
+
+    internal void ShowEngineProgressOnly()
+    {
+        _engineProgressOnly = true;
+        UnfinishedButton.Visibility = DefaultsButton.Visibility = Visibility.Collapsed;
+    }
 
     /// <param name="manager">The transfers the window lists.</param>
     /// <param name="settings">Where the transfer options are read and saved; without it the options do not open.</param>

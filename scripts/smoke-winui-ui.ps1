@@ -1,4 +1,4 @@
-#requires -Version 5.1
+#requires -Version 7
 [CmdletBinding()]
 param(
     [int[]]$Counts = @(10000, 100000),
@@ -162,10 +162,9 @@ function Copy-UiSmokePassedScreenshots {
     }
 }
 
-# Every process: id, parent id, name, executable, command line and creation time (local). System.Management through
-# .NET directly: CimCmdlets, like Get-FileHash, can be missing when Windows PowerShell inherits a pwsh PSModulePath.
+# Read the process tree and local creation times without a dependency on CimCmdlets.
 function Get-UiSmokeProcessTable {
-    [void][System.Reflection.Assembly]::Load('System.Management, Version=4.0.0.0, Culture=neutral, PublicKeyToken=b03f5f7f11d50a3a')
+    Add-Type -AssemblyName System.Management
     $searcher = New-Object System.Management.ManagementObjectSearcher 'SELECT ProcessId, ParentProcessId, Name, ExecutablePath, CommandLine, CreationDate FROM Win32_Process'
     try {
         foreach ($row in $searcher.Get()) {
@@ -342,7 +341,7 @@ if ($PluginsDir) {
 if (-not $SkipBuild) {
     Push-Location -LiteralPath $root
     try {
-        & cargo build --locked -p simplefile-service -p sumafile-sevenzip-backend -p sumafile-remote-backend -p sumafile-git-backend -p sumafile-remote-test-server
+        & cargo build --locked -p simplefile-service
         if ($LASTEXITCODE -ne 0) { throw 'Backend build failed.' }
         # The service's media process, built on its own as the release build does. It lands beside the service,
         # which looks for it next to its own executable.
@@ -355,8 +354,6 @@ if (-not $SkipBuild) {
         # The tool that writes the test videos for that scenario.
         & cargo build --locked -p sumafile-video --example write-test-avi
         if ($LASTEXITCODE -ne 0) { throw 'Test video writer build failed.' }
-        # Restage target\plugins from the fresh target\debug output; the App's Debug build copies it into the exe folder.
-        & (Join-Path $PSScriptRoot 'build-plugins.ps1') -SkipCargo | Out-Host
         & npm run build:winui
         if ($LASTEXITCODE -ne 0) { throw 'WinUI build failed.' }
     } finally { Pop-Location }
@@ -374,7 +371,7 @@ $video = Join-Path $root 'target\release\sumafile-video.exe'
 if (-not (Test-Path -LiteralPath $video)) { throw "sumafile-video.exe is missing: $video. Run without -SkipBuild." }
 $aviWriter = Join-Path $root 'target\debug\examples\write-test-avi.exe'
 if (-not (Test-Path -LiteralPath $aviWriter)) { throw "write-test-avi.exe is missing: $aviWriter. Run without -SkipBuild." }
-# build:winui copies whatever target\plugins holds, so -SkipBuild could otherwise test an old bundled plugin.
+# Reject a stale copy even when reusing a previous app build.
 $bundledPluginsRoot = Join-Path (Split-Path -Parent $exe) 'plugins'
 if (Test-Path -LiteralPath (Join-Path $bundledPluginsRoot 'bundled.json')) {
     Assert-BundledPluginsFresh -Root $bundledPluginsRoot -Configuration Debug
@@ -382,7 +379,7 @@ if (Test-Path -LiteralPath (Join-Path $bundledPluginsRoot 'bundled.json')) {
     # The plugin-mode smoke always checks the bundled plugins; they must never be skipped silently.
     throw "Bundled plugins missing from $bundledPluginsRoot. Run scripts/build-plugins.ps1 and rebuild."
 }
-$sevenZa = Join-Path $root 'third_party\7zip\win-x64\7za.exe'
+$sevenZa = Join-Path $bundledPluginsRoot 'com.sumafile.sevenzip\7za.exe'
 if (($PluginsDir -or $NoPlugins) -and -not (Test-Path -LiteralPath $sevenZa)) { throw "7-Zip is missing: $sevenZa" }
 $uiSmokeRoot = Join-Path $root 'test-results\ui-smoke'
 $passedShotsRoot = Join-Path $uiSmokeRoot 'last-passed'
@@ -414,8 +411,7 @@ New-SmokePhotoFixture -Folder (Join-Path $testRoot 'photos')
 if ($LASTEXITCODE -ne 0) { throw 'The test videos could not be written.' }
 $archivesRoot = $null
 if ($PluginsDir -or $NoPlugins) {
-    # sample.7z for the 7-Zip checks, made with the bundled 7za from <archives>\fixture. The names are built from
-    # code points so the script stays ASCII for Windows PowerShell 5.1.
+    # Make sample.7z for the 7-Zip checks with the bundled 7za from <archives>\fixture.
     $archivesRoot = Join-Path $testRoot 'archives'
     $archiveFixture = Join-Path $archivesRoot 'fixture'
     $unicodeFolder = 'caf' + [char]0x00E9 + ' ' + [char]0x8CC7 + [char]0x6599
@@ -496,8 +492,8 @@ $remoteLocal = $null
 if ($PluginsDir) {
     # The FTP/SFTP plugin's files: <testRoot>\remote-server is served over SFTP, <testRoot>\remote-local is the
     # manager's local side. download\big.bin is the existing file the cancelled download must leave unchanged.
-    $remoteServerExe = Join-Path $root 'target\debug\sumafile-remote-test-server.exe'
-    if (-not (Test-Path -LiteralPath $remoteServerExe)) { throw "SFTP test server missing: $remoteServerExe. Run scripts/build-fixture-plugin.ps1 or run without -SkipBuild." }
+    $remoteServerExe = Join-Path $root 'target\plugin-stage\Debug\test-tools\sumafile-remote-test-server.exe'
+    if (-not (Test-Path -LiteralPath $remoteServerExe)) { throw "SFTP test server missing: $remoteServerExe. Run scripts/build-plugins.ps1 or run without -SkipBuild." }
     $remoteServerRoot = Join-Path $testRoot 'remote-server'
     $remoteUnicodeFolder = Join-Path $remoteServerRoot ('caf' + [char]0x00E9 + ' ' + [char]0x8CC7 + [char]0x6599)
     New-Item -ItemType Directory -Path $remoteUnicodeFolder -Force | Out-Null
@@ -555,7 +551,6 @@ if ($PluginsDir) {
     # Same shape PluginApprovalStore writes (string enums, PascalCase, the plugin's full folder path), at a disposable path, so no consent dialog appears.
     $approvals = [ordered]@{}
     foreach ($folder in $pluginFolders) {
-        # .NET directly: Get-FileHash is missing when Windows PowerShell inherits a pwsh PSModulePath.
         $sha = [System.Security.Cryptography.SHA256]::Create()
         try { $digest = $sha.ComputeHash([System.IO.File]::ReadAllBytes((Join-Path $folder.FullName 'plugin.json'))) } finally { $sha.Dispose() }
         $hash = ([System.BitConverter]::ToString($digest) -replace '-', '').ToLowerInvariant()
@@ -615,6 +610,7 @@ try {
         $start.EnvironmentVariables['SUMAFILE_SMOKE_REMOTE'] = $remoteInfo
         $start.EnvironmentVariables['SUMAFILE_SMOKE_REMOTE_LOCAL'] = $remoteLocal
     }
+    $reportStart = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
     $process = [System.Diagnostics.Process]::Start($start)
     $appProcessId = $process.Id
     if (-not $process.WaitForExit($TimeoutSeconds * 1000)) {
@@ -626,10 +622,20 @@ try {
         throw "UI smoke timed out. Evidence: $testRoot"
     }
     $reportPath = Join-Path $testRoot 'report.json'
+    if ($process.ExitCode -eq 3) {
+        throw "SumaFile could not join ordinary writer mode. Finish any engine pilot runs before retrying. Evidence: $testRoot"
+    }
     if (-not (Test-Path -LiteralPath $reportPath)) { throw "App exited ($($process.ExitCode)) without a report. Evidence: $testRoot" }
     $report = Get-Content -LiteralPath $reportPath -Raw | ConvertFrom-Json
     if (-not $report.passed) { throw "UI smoke failed: $($report.failure)`nEvidence: $reportPath" }
     if ($process.ExitCode -ne 0) { throw "App exited with code $($process.ExitCode) after reporting results. Evidence: $reportPath" }
+    # Validate the run's evidence before publishing it as the last passing run.
+    $mode = if ($PluginsDir) { 'with' } elseif ($NoPlugins) { 'none' } else { 'plain' }
+    $checks = @('--report', $reportPath, '--started', $reportStart, '--mode', $mode, '--counts', ($Counts -join ','))
+    if ($Baseline) { $checks += '--baseline' }
+    if ($PointerInput) { $checks += '--pointer' }
+    & node (Join-Path $PSScriptRoot 'check-ui-smoke-report.mjs') @checks
+    if ($LASTEXITCODE -ne 0) { throw "UI smoke report validation failed. Evidence: $reportPath" }
     Write-Host 'UI runtime smoke scenarios passed.'
     $report.results | Where-Object { $_.scenario -eq 'large-folder' } | Format-Table -AutoSize | Out-Host
     $report.results | Where-Object { $_.scenario -eq 'thumbnails' } | Format-Table -AutoSize | Out-Host

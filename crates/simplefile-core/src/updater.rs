@@ -6,9 +6,32 @@ use ed25519_dalek::{Signature, Verifier, VerifyingKey};
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use std::collections::HashMap;
-use std::io::{Read, Write};
+use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+
+#[cfg(windows)]
+mod checkpoint;
+mod files;
+mod generation;
+#[cfg(all(test, windows))]
+mod handoff_tests;
+#[cfg(windows)]
+mod inventory;
+mod offer;
+#[cfg(any(windows, test))]
+mod ownership;
+#[cfg(windows)]
+pub use checkpoint::{verify_setup_checkpoint, verify_setup_trial};
+#[cfg(windows)]
+pub use ownership::{
+    activate_setup, verify_setup_inventory, verify_setup_registration, verify_setup_repair,
+    verify_setup_source, verify_setup_target, Activation,
+};
+mod profile;
+mod transfers;
+mod transport;
+
+pub use offer::UpdateOffer;
 
 const APP_NAME: &str = "SumaFile";
 const UPDATE_MANIFEST_URL: &str =
@@ -21,6 +44,7 @@ const SIGNATURE_BYTES: usize = 64;
 #[derive(Debug, Deserialize)]
 struct LatestManifest {
     version: String,
+    generation: Option<generation::SetupGeneration>,
     // Older releases did not include this field. An explicit false
     // must stop both the offer and a later install after the manifest changes.
     install_ready: Option<bool>,
@@ -57,6 +81,54 @@ struct DownloadedUpdate {
     sha256: String,
 }
 
+// Keep the verified handle open while Windows reads the version resource
+// and creates the process. Only release it before cleaning up a failed launch.
+struct VerifiedInstaller {
+    path: PathBuf,
+    pin: std::fs::File,
+}
+
+struct SelectedSetup<'a> {
+    offer: &'a UpdateOffer,
+    version: &'a str,
+    signature: &'a str,
+    folder: &'a Path,
+}
+
+#[derive(PartialEq, Eq)]
+struct InstalledSetup {
+    folder: PathBuf,
+    proof: String,
+}
+
+impl VerifiedInstaller {
+    fn discard(self) {
+        drop(self.pin);
+        let _ = std::fs::remove_file(self.path);
+    }
+
+    fn handoff(
+        self,
+        selected: SelectedSetup<'_>,
+        refresh: impl FnOnce() -> Result<LatestManifest, String>,
+        owner: impl FnOnce() -> Option<PathBuf>,
+        launch: impl FnOnce(&Path, &Path) -> Result<(), String>,
+    ) -> Result<(), String> {
+        let result = verify_installer_version(&self.path, selected.version).and_then(|()| {
+            // A withdrawal during a long transfer must still prevent launch.
+            selected.offer.recheck(&refresh()?, selected.signature)?;
+            if owner().as_deref() != Some(selected.folder) {
+                return Err("Installation ownership changed. Setup was not started.".to_string());
+            }
+            launch(&self.path, selected.folder)
+        });
+        if result.is_err() {
+            self.discard();
+        }
+        result
+    }
+}
+
 pub fn get_app_about_info() -> AppAboutInfo {
     AppAboutInfo {
         name: APP_NAME.to_string(),
@@ -78,19 +150,18 @@ pub fn check_for_update() -> Result<Option<UpdateInfo>, String> {
     }
 
     let platform = manifest.platforms.get(current_platform_key());
-    let installable = manifest.update_package().is_ok()
-        && configured_public_key().is_some_and(|key| decode_public_key(key).is_ok())
-        // The update is the setup, run where this copy is. Only a copy the
-        // setup itself installed is upgraded by that: an MSI install would
-        // get a second, unregistered copy beside its own, and a portable
-        // copy an installation somewhere else. Those get the download page.
-        && installed_by_setup_in().is_some();
+    // Verify the target before reading the current installation. MSI,
+    // portable and unproven Setup copies keep the manual download path.
+    let source = configured_public_key()
+        .filter(|key| manifest.verify_generation(key).is_ok())
+        .and_then(|_| installed_by_setup_in());
 
     Ok(Some(UpdateInfo {
         version: manifest.version,
         date: manifest.pub_date,
         body: manifest.notes,
-        installable,
+        installable: source.is_some(),
+        installation_sha256: source.map(|s| s.proof),
         channel: manifest.channel,
         url: platform.map(|platform| platform.url.clone()),
         sha256: platform.and_then(|platform| platform.sha256.clone()),
@@ -98,11 +169,7 @@ pub fn check_for_update() -> Result<Option<UpdateInfo>, String> {
     }))
 }
 
-pub fn install_update() -> Result<(), String> {
-    install_update_with_progress(|_, _| {})
-}
-
-pub fn install_update_with_progress<F>(progress: F) -> Result<(), String>
+pub fn install_update_with_progress<F>(offer: &UpdateOffer, progress: F) -> Result<(), String>
 where
     F: FnMut(u64, u64),
 {
@@ -111,7 +178,10 @@ where
         return Err("No newer SumaFile update is available.".to_string());
     }
 
-    let package = manifest.update_package()?;
+    let package = offer.confirm(&manifest)?;
+    let profile = profile::CheckedProfile::confirm(offer.profile_sha256.as_deref())?;
+    let transfers = transfers::CheckedTransfers::from_request(offer.transfers_sha256.as_deref())?;
+    transfers.pin()?.verify_membership()?;
     let public_key = configured_public_key().ok_or_else(|| {
         concat!(
             "Automatic update installation is not configured for this build. ",
@@ -120,36 +190,55 @@ where
         )
         .to_string()
     })?;
-    decode_public_key(public_key)?;
-    let folder = installed_by_setup_in().ok_or_else(|| {
+    manifest.verify_generation(public_key)?;
+    let source = installed_by_setup_in().ok_or_else(|| {
         concat!(
-            "This copy of SumaFile was not installed by the SumaFile setup, so the setup cannot update it. ",
+            "SumaFile could not confirm that Setup owns this copy. ",
             "Download the new version from the release page: the .msi for an MSI install, the zip for a portable copy."
         )
         .to_string()
     })?;
+    offer.confirm_source(&source.proof)?;
     let downloaded = download_verified_update(&package, public_key, progress)?;
-    let result = verify_installer_version(&downloaded.path, &manifest.version)
-        .and_then(|()| launch_installer(&downloaded.path, &folder));
-    if result.is_err() {
-        let _ = std::fs::remove_file(&downloaded.path);
-    }
-    result
+    downloaded.handoff(
+        SelectedSetup {
+            offer,
+            version: &manifest.version,
+            signature: package.signature,
+            folder: &source.folder,
+        },
+        || {
+            let latest = load_manifest()?;
+            latest.verify_generation(public_key)?;
+            Ok(latest)
+        },
+        || {
+            installed_by_setup_in()
+                .filter(|s| *s == source)
+                .map(|s| s.folder)
+        },
+        |path, folder| {
+            let pins = transfers.pin()?;
+            let checkpoint = format!("{}{}{}", profile.0, transfers.expected, source.proof);
+            profile.launch(|| {
+                pins.verify_membership()?;
+                launch_installer(path, folder, &checkpoint)
+            })
+        },
+    )
 }
 
 /// The folder this copy runs from, when the SumaFile setup installed it
 /// there; `None` for an MSI install, a portable copy, or a build.
-fn installed_by_setup_in() -> Option<PathBuf> {
+#[cfg(windows)]
+fn installed_by_setup_in() -> Option<InstalledSetup> {
     let exe = std::env::current_exe().ok()?;
-    let folder = exe.parent()?;
-    is_setup_install(folder).then(|| folder.to_path_buf())
+    ownership::registered_setup(exe.parent()?)
 }
 
-/// Whether `folder` is an installation the SumaFile setup made: the setup
-/// writes its uninstaller there, and neither the MSI nor the portable zip
-/// has one.
-fn is_setup_install(folder: &Path) -> bool {
-    folder.join("uninstall.exe").is_file()
+#[cfg(not(windows))]
+fn installed_by_setup_in() -> Option<InstalledSetup> {
+    None
 }
 
 impl LatestManifest {
@@ -193,6 +282,9 @@ impl ManifestPlatform {
             .size
             .filter(|value| *value > 0)
             .ok_or_else(|| "Update manifest is missing installer size.".to_string())?;
+        if size > transport::MAX_SETUP {
+            return Err("Update installer exceeds the automatic download limit.".to_string());
+        }
 
         Ok(UpdatePackage {
             url: &self.url,
@@ -211,19 +303,21 @@ fn download_verified_update<F>(
     package: &UpdatePackage<'_>,
     public_key: &str,
     progress: F,
-) -> Result<DownloadedUpdate, String>
+) -> Result<VerifiedInstaller, String>
 where
     F: FnMut(u64, u64),
 {
     let path = update_installer_path()?;
-    let downloaded = download_file(package.url, &path, package.size, progress)?;
-    if let Err(error) = verify_download_metadata(&downloaded, package)
+    let downloaded = transport::download_file(package.url, &path, package.size, progress)?;
+    match verify_download_metadata(&downloaded, package)
         .and_then(|()| verify_downloaded_signature(&downloaded, package.signature, public_key))
     {
-        let _ = std::fs::remove_file(&path);
-        return Err(error);
+        Ok(pin) => Ok(VerifiedInstaller { path, pin }),
+        Err(error) => {
+            let _ = std::fs::remove_file(&path);
+            Err(error)
+        }
     }
-    Ok(downloaded)
 }
 
 fn verify_download_metadata(
@@ -322,15 +416,7 @@ fn validate_sha256(value: &str) -> Result<(), String> {
 }
 
 fn load_manifest() -> Result<LatestManifest, String> {
-    let content = if let Ok(json) = std::env::var("SIMPLEFILE_UPDATE_MANIFEST_JSON") {
-        json
-    } else if let Ok(path) = std::env::var("SIMPLEFILE_UPDATE_MANIFEST_PATH") {
-        std::fs::read_to_string(path)
-            .map_err(|error| format!("Failed to read update manifest: {error}"))?
-    } else {
-        download_text(UPDATE_MANIFEST_URL)?
-    };
-
+    let content = transport::manifest_text(UPDATE_MANIFEST_URL)?;
     serde_json::from_str(&content).map_err(|error| format!("Invalid update manifest: {error}"))
 }
 
@@ -390,137 +476,59 @@ fn update_installer_path() -> Result<PathBuf, String> {
     Ok(std::env::temp_dir().join(format!("sumafile-update-{}.exe", hex_encode(nonce))))
 }
 
-/// Timeouts for the updater's HTTP calls. ureq's default configuration has
-/// none, which let a stalled connection freeze the caller indefinitely.
-#[derive(Clone, Copy, Debug)]
-struct HttpTimeouts {
-    connect: Duration,
-    response: Duration,
-    idle_read: Duration,
-    global: Option<Duration>,
-}
-
-const MANIFEST_TIMEOUTS: HttpTimeouts = HttpTimeouts {
-    connect: Duration::from_secs(15),
-    response: Duration::from_secs(30),
-    idle_read: Duration::from_secs(30),
-    global: Some(Duration::from_secs(60)),
-};
-
-const DOWNLOAD_TIMEOUTS: HttpTimeouts = HttpTimeouts {
-    connect: Duration::from_secs(15),
-    response: Duration::from_secs(60),
-    idle_read: Duration::from_secs(60),
-    global: None,
-};
-
-fn http_agent(timeouts: HttpTimeouts) -> ureq::Agent {
-    ureq::Agent::config_builder()
-        .timeout_connect(Some(timeouts.connect))
-        .timeout_send_request(Some(timeouts.connect))
-        .timeout_recv_response(Some(timeouts.response))
-        .timeout_per_read(Some(timeouts.idle_read))
-        .timeout_global(timeouts.global)
-        .build()
-        .into()
-}
-
-fn download_text(url: &str) -> Result<String, String> {
-    download_text_with_agent(&http_agent(MANIFEST_TIMEOUTS), url)
-}
-
-fn download_text_with_agent(agent: &ureq::Agent, url: &str) -> Result<String, String> {
-    let response = agent
-        .get(url)
-        .call()
-        .map_err(|error| format!("Failed to check for updates: {error}"))?;
-    response
-        .into_body()
-        .read_to_string()
-        .map_err(|error| format!("Failed to read update response: {error}"))
-}
-
-fn download_file<F>(
-    url: &str,
-    path: &Path,
-    total: u64,
-    progress: F,
-) -> Result<DownloadedUpdate, String>
-where
-    F: FnMut(u64, u64),
-{
-    let response = http_agent(DOWNLOAD_TIMEOUTS)
-        .get(url)
-        .call()
-        .map_err(|error| format!("Failed to download update: {error}"))?;
-    let mut file = std::fs::File::create_new(path)
-        .map_err(|error| format!("Failed to create update file: {error}"))?;
-    let result = write_download(
-        response.into_body().into_reader(),
-        &mut file,
-        path,
-        total,
-        progress,
-    );
-    drop(file);
-    if result.is_err() {
-        let _ = std::fs::remove_file(path);
-    }
-    result
-}
-
-fn write_download(
-    mut reader: impl Read,
-    file: &mut std::fs::File,
-    path: &Path,
-    total: u64,
-    mut progress: impl FnMut(u64, u64),
-) -> Result<DownloadedUpdate, String> {
-    let mut hasher = Sha256::new();
-    let mut downloaded = 0u64;
-    let mut buffer = [0u8; 64 * 1024];
-
-    loop {
-        let read = reader
-            .read(&mut buffer)
-            .map_err(|error| format!("Failed to read update response: {error}"))?;
-        if read == 0 {
-            break;
-        }
-        // Stop at the manifest's declared size: an oversized response is
-        // rejected before it fills the disk or the hash is wasted on it.
-        if downloaded.saturating_add(read as u64) > total {
-            return Err(format!(
-                "Downloaded update exceeds the declared size of {total} bytes."
-            ));
-        }
-        file.write_all(&buffer[..read])
-            .map_err(|error| format!("Failed to write update file: {error}"))?;
-        hasher.update(&buffer[..read]);
-        downloaded += read as u64;
-        progress(downloaded, total);
-    }
-
-    file.flush()
-        .map_err(|error| format!("Failed to flush update file: {error}"))?;
-
-    Ok(DownloadedUpdate {
-        path: path.to_path_buf(),
-        size: downloaded,
-        sha256: hex_encode(hasher.finalize()),
-    })
-}
-
 /// Verify the installer that will actually be launched: the bytes on disk,
 /// read back after the download, rather than a second in-memory copy.
 fn verify_downloaded_signature(
     downloaded: &DownloadedUpdate,
     signature_b64: &str,
     public_key_b64: &str,
-) -> Result<(), String> {
-    let payload = std::fs::read(&downloaded.path)
-        .map_err(|error| format!("Failed to read downloaded update for verification: {error}"))?;
-    verify_payload_signature(&payload, signature_b64, public_key_b64)
+) -> Result<std::fs::File, String> {
+    let mut options = std::fs::File::options();
+    options.read(true);
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        use windows_sys::Win32::Storage::FileSystem::{
+            FILE_FLAG_OPEN_REPARSE_POINT, FILE_SHARE_READ,
+        };
+        options
+            .share_mode(FILE_SHARE_READ)
+            .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT);
+    }
+    let read_error = |error| format!("Failed to read downloaded update for verification: {error}");
+    let mut file = options.open(&downloaded.path).map_err(read_error)?;
+    let metadata = file.metadata().map_err(read_error)?;
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        use windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT;
+        if metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+            return Err("The downloaded update is a redirected file.".to_string());
+        }
+    }
+    if !metadata.is_file()
+        || metadata.len() != downloaded.size
+        || downloaded.size > transport::MAX_SETUP
+    {
+        return Err("The downloaded update has an unexpected file type or size.".to_string());
+    }
+    // A file can change between closing the writer and opening this handle.
+    // Check the exact signed bytes against our original streaming digest too.
+    let mut payload = Vec::new();
+    payload
+        .try_reserve_exact(downloaded.size as usize + 1)
+        .map_err(|_| "Insufficient memory to verify the update.".to_string())?;
+    (&mut file)
+        .take(downloaded.size + 1)
+        .read_to_end(&mut payload)
+        .map_err(read_error)?;
+    if payload.len() as u64 != downloaded.size
+        || hex_encode(Sha256::digest(&payload)) != downloaded.sha256
+    {
+        return Err("The downloaded update changed before verification.".to_string());
+    }
+    verify_payload_signature(&payload, signature_b64, public_key_b64)?;
+    Ok(file)
 }
 
 /// The manifest is not signed, the installer is. The installer says which
@@ -607,21 +615,12 @@ fn installer_version(_path: &Path) -> Result<[u64; 3], String> {
 }
 
 #[cfg(windows)]
-fn launch_installer(path: &Path, folder: &Path) -> Result<(), String> {
-    use std::os::windows::process::CommandExt;
-    // Into the folder this copy runs from, whatever folder an install
-    // recorded last. `/D=` must be the last argument and must not be quoted,
-    // spaces in the path included: the setup takes the rest of the line.
-    std::process::Command::new(path)
-        .arg("/S")
-        .raw_arg(format!("/D={}", folder.display()))
-        .spawn()
-        .map_err(|error| format!("Failed to launch verified SumaFile installer: {error}"))?;
-    Ok(())
+fn launch_installer(path: &Path, folder: &Path, checkpoint: &str) -> Result<(), String> {
+    crate::writer_child::spawn_installer(path, folder, checkpoint)
 }
 
 #[cfg(not(windows))]
-fn launch_installer(_path: &Path, _folder: &Path) -> Result<(), String> {
+fn launch_installer(_path: &Path, _folder: &Path, _checkpoint: &str) -> Result<(), String> {
     Err("Automatic update installation is only supported on Windows.".to_string())
 }
 
@@ -630,17 +629,13 @@ mod tests {
     #[cfg(windows)]
     use super::installer_version;
     use super::{
-        download_file, download_text_with_agent, http_agent, is_newer_version,
-        require_installer_version, validate_sha256, validate_update_url, verify_download_metadata,
-        verify_downloaded_signature, verify_payload_signature, DownloadedUpdate, HttpTimeouts,
-        LatestManifest, ManifestPlatform, UpdatePackage,
+        is_newer_version, require_installer_version, validate_sha256, validate_update_url,
+        verify_download_metadata, verify_downloaded_signature, verify_payload_signature,
+        DownloadedUpdate, LatestManifest, ManifestPlatform, UpdatePackage,
     };
     use std::path::PathBuf;
-    use std::time::Duration;
 
-    /// The automatic update runs the setup. Only a folder the setup itself
-    /// installed into has its uninstaller; an MSI install and a portable
-    /// copy have the program and nothing else, and must not be offered it.
+    /// A stray uninstaller in a portable or MSI copy must never opt it in.
     #[test]
     fn only_a_folder_the_setup_installed_into_is_updated_by_the_setup() {
         let root = std::env::temp_dir().join(format!(
@@ -657,38 +652,35 @@ mod tests {
         for folder in [&setup, &other, &odd] {
             std::fs::create_dir_all(folder).unwrap();
             std::fs::write(folder.join("SumaFile.exe"), b"program").unwrap();
+            std::fs::write(folder.join("simplefile-service.exe"), b"service").unwrap();
         }
         std::fs::write(setup.join("uninstall.exe"), b"uninstaller").unwrap();
+        std::fs::write(other.join("uninstall.exe"), b"stray").unwrap();
         std::fs::create_dir(odd.join("uninstall.exe")).unwrap();
 
-        assert!(super::is_setup_install(&setup));
-        assert!(!super::is_setup_install(&other));
-        assert!(!super::is_setup_install(&odd));
-        assert!(!super::is_setup_install(&root.join("missing")));
+        use super::ownership::matches_setup;
+        let command =
+            |dir: &std::path::Path| format!("\"{}\"", dir.join("uninstall.exe").display());
+        let uninstall = command(&setup);
+        assert!(matches_setup(&setup, &setup, &uninstall, None));
+        assert!(matches_setup(&setup, &setup, &uninstall, Some(&other)));
+        assert!(!matches_setup(&other, &setup, &uninstall, None));
+        assert!(!matches_setup(&setup, &other, &uninstall, None));
+        assert!(!matches_setup(&setup, &setup, &command(&other), None));
+        assert!(!matches_setup(&setup, &setup, &uninstall, Some(&setup)));
+        assert!(!matches_setup(&odd, &odd, &command(&odd), None));
+        assert!(!matches_setup(
+            &setup,
+            &setup,
+            &(uninstall.clone() + " /S"),
+            None
+        ));
+        let missing = root.join("missing");
+        assert!(!matches_setup(&missing, &missing, &command(&missing), None));
+        std::fs::remove_file(setup.join("simplefile-service.exe")).unwrap();
+        assert!(!matches_setup(&setup, &setup, &uninstall, None));
 
         let _ = std::fs::remove_dir_all(&root);
-    }
-
-    #[test]
-    fn stalled_server_times_out_instead_of_hanging() {
-        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let address = listener.local_addr().unwrap();
-        std::thread::spawn(move || {
-            if let Ok((stream, _)) = listener.accept() {
-                std::thread::sleep(Duration::from_secs(3));
-                drop(stream);
-            }
-        });
-        let agent = http_agent(HttpTimeouts {
-            connect: Duration::from_millis(500),
-            response: Duration::from_millis(200),
-            idle_read: Duration::from_millis(200),
-            global: Some(Duration::from_millis(400)),
-        });
-        let started = std::time::Instant::now();
-        let error = download_text_with_agent(&agent, &format!("http://{address}/latest.json"))
-            .expect_err("a silent server must time out");
-        assert!(started.elapsed() < Duration::from_secs(2), "{error}");
     }
 
     #[test]
@@ -701,7 +693,7 @@ mod tests {
         let downloaded = DownloadedUpdate {
             path: path.clone(),
             size: 0,
-            sha256: String::new(),
+            sha256: "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855".to_string(),
         };
         verify_downloaded_signature(
             &downloaded,
@@ -731,7 +723,7 @@ mod tests {
         assert!(is_newer_version("1.1.1-rc.1", "1.1.0"));
     }
 
-    fn serve_once(response: Vec<u8>) -> String {
+    pub(super) fn serve_once(response: Vec<u8>) -> String {
         use std::io::{Read, Write};
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let address = listener.local_addr().unwrap();
@@ -746,35 +738,37 @@ mod tests {
         format!("http://{address}/update.exe")
     }
 
+    #[cfg(windows)]
     #[test]
-    fn download_stops_once_the_body_exceeds_the_declared_size() {
-        let declared = 1024u64;
-        let body = vec![b'x'; 8 * 1024];
+    fn verified_setup_stays_readable_but_pinned_until_discarded() {
+        use base64::{engine::general_purpose::STANDARD, Engine as _};
+        use ed25519_dalek::{Signer, SigningKey};
+        use sha2::{Digest, Sha256};
+
+        let bytes = b"inert setup fixture";
+        let mut seed = [0; 32];
+        getrandom::fill(&mut seed).unwrap();
+        let key = SigningKey::from_bytes(&seed);
         let mut response = format!(
             "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
-            body.len()
+            bytes.len()
         )
         .into_bytes();
-        response.extend_from_slice(&body);
-        let url = serve_once(response);
-        let path = super::update_installer_path().unwrap();
-
-        let result = download_file(&url, &path, declared, |_, _| {});
-        let error = result.err().expect("oversized body must be rejected");
-        assert!(error.contains("exceeds"), "{error}");
-        assert!(!path.exists(), "partial installer left on disk");
-    }
-
-    #[test]
-    fn download_never_overwrites_or_removes_an_existing_file() {
-        let path = super::update_installer_path().unwrap();
-        std::fs::write(&path, b"other file").unwrap();
-        let url = serve_once(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok".to_vec());
-        let result = download_file(&url, &path, 2, |_, _| {});
-        let contents = std::fs::read(&path).unwrap();
-        std::fs::remove_file(&path).unwrap();
-        assert!(result.is_err());
-        assert_eq!(contents, b"other file");
+        response.extend_from_slice(bytes);
+        let package = UpdatePackage {
+            url: &serve_once(response),
+            signature: &STANDARD.encode(key.sign(bytes).to_bytes()),
+            sha256: &super::hex_encode(Sha256::digest(bytes)),
+            size: bytes.len() as u64,
+        };
+        let public_key = STANDARD.encode(key.verifying_key().to_bytes());
+        let setup = super::download_verified_update(&package, &public_key, |_, _| {}).unwrap();
+        let path = setup.path.clone();
+        assert_eq!(std::fs::read(&path).unwrap(), bytes);
+        assert!(std::fs::write(&path, b"changed").is_err());
+        assert!(std::fs::remove_file(&path).is_err());
+        setup.discard();
+        assert!(!path.exists());
     }
 
     #[cfg(windows)]
@@ -804,12 +798,11 @@ mod tests {
         };
         let mut last = (0, 0);
         let key = super::configured_public_key().expect("set SIMPLEFILE_UPDATER_PUBLIC_KEY");
+        manifest.verify_generation(key).unwrap();
         let downloaded =
             super::download_verified_update(&local, key, |n, total| last = (n, total)).unwrap();
-        let result = super::verify_installer_version(&downloaded.path, &manifest.version);
-        std::fs::remove_file(&downloaded.path).unwrap();
-        result.unwrap();
         assert_eq!(last, (local.size, local.size));
+        super::handoff_tests::expect_success(downloaded, manifest);
     }
 
     /// The manifest is not signed, the installer is. A manifest that names
@@ -910,6 +903,10 @@ mod tests {
         manifest.install_ready = Some(false);
         assert!(manifest.update_package().is_err());
         manifest.install_ready = Some(true);
+        assert!(manifest.update_package().is_ok());
+        manifest.platforms.get_mut(platform).unwrap().size = Some(super::transport::MAX_SETUP + 1);
+        assert!(manifest.update_package().is_err());
+        manifest.platforms.get_mut(platform).unwrap().size = Some(super::transport::MAX_SETUP);
         assert!(manifest.update_package().is_ok());
         manifest.version = "1.2.4".into();
         assert!(manifest.update_package().is_err());

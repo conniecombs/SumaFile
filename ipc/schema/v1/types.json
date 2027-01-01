@@ -347,6 +347,52 @@
       "fields": ["path", "result", "error"],
       "notes": "One path of move_to_trash_each or restore_recycle_bin_each. error is null when the path was done; result is what the path became (its Recycle Bin item, or where it was restored), null when that is not known."
     },
+    "LocalCopyReceipt": {
+      "source": "crates/simplefile-service/src/local_copy/mod.rs",
+      "fields": ["operationId", "attemptId", "receiptId", "intentDigest", "sequence", "status", "reason", "source", "sourceRevision", "destination", "revision", "undoEligible"],
+      "optional": ["revision"],
+      "notes": "Durable terminal outcome for one local copy or move. sequence is 2 for this single-attempt pilot. sourceRevision identifies the accepted source. status is completed, failed or needsReview. reason is published, moved, destinationExists, ownershipUncertain, interrupted, inspectionFailed or cancelledBeforeStart. A completed move preserves file identity and uses moved. cancelledBeforeStart has status failed. Only completed with undoEligible true and a nonempty owned destination revision can be eligible for Undo."
+    },
+    "LocalCopySnapshot": {
+      "source": "crates/simplefile-service/src/local_copy/mod.rs",
+      "fields": ["operationId", "epoch", "highWater", "state", "receiptCount", "receipt", "acknowledged"],
+      "notes": "Single-job view in the isolated pilot. epoch is an opaque service lifetime identifier. highWater is 0 for proposed, 1 for accepted, 2 for a terminal outcome and 3 after projection acknowledgement. state is proposed, accepted, completed, needsReview or failed. receipt is always present and null until terminal. receiptCount is 0 or 1. Acknowledgement preserves the terminal state and LocalCopyReceipt."
+    },
+    "LocalCopyChange": {
+      "source": "crates/simplefile-service/src/local_copy/mod.rs",
+      "fields": ["sequence", "operationId", "state", "receipt"],
+      "notes": "sequence orders immutable changes across the profile. The nested receipt sequence is local to one job. state is accepted, completed, failed, needsReview or acknowledged. receipt is always present. It holds the LocalCopyReceipt for a terminal change and is null for accepted and acknowledged."
+    },
+    "LocalCopyPage": {
+      "source": "crates/simplefile-service/src/local_copy/mod.rs",
+      "fields": ["epoch", "highWater", "nextSequence", "hasMore", "entries", "activeOperations"],
+      "notes": "Contiguous LocalCopyChange entries in profile sequence order. The service epoch and captured highWater stay fixed across pages. nextSequence is the last delivered sequence or the requested afterSequence on an empty page. hasMore means nextSequence is below highWater. When afterSequence and throughSequence are both zero, activeOperations lists at most 64 accepted operation IDs without a terminal event at that highWater, newest first. Absent on continuations and older peers. A control still requires a fresh versioned job snapshot."
+    },
+    "LocalCopyProgress": {
+      "source": "crates/simplefile-service/src/local_copy/live.rs",
+      "fields": ["epoch", "operationId", "active", "sample", "bytesTransferred", "totalBytes"],
+      "notes": "Advisory counters available by polling an active shared-profile copy. When active is false, sample, bytesTransferred and totalBytes are zero. A sample never advances the durable replay cursor."
+    },
+    "LocalCopyPause": {
+      "source": "crates/simplefile-service/src/local_copy/live.rs",
+      "fields": ["epoch", "operationId", "version", "active", "requested", "paused"],
+      "notes": "The pause version starts at zero and increments for each durable control transition, independently of the job sequence. Active identifies a controllable engine worker. Version 64 exhausts pause and resume, but cancellation remains independent. Requested reflects a pending or held pause. Paused means the worker reached a safe point. All flags are false when no controllable worker exists."
+    },
+    "LocalCopyHistory": {
+      "source": "crates/simplefile-service/src/local_copy/history.rs",
+      "fields": ["epoch", "operationId", "version", "state", "commandId", "revision"],
+      "notes": "Version tracks history actions independently of the original immutable receipt. State is copied, moved, undone, restored or needsReview. Both nullable fields are always present. commandId is null only for the original copied or moved state at version zero. revision is null only for needsReview."
+    },
+    "LocalCopyConflict": {
+      "source": "crates/simplefile-service/src/local_copy/conflict.rs",
+      "fields": ["epoch", "operationId", "conflictId", "version", "sourceRevision", "destinationRevision"],
+      "notes": "conflictId is operationId followed by -destination. version is an opaque 64-character lowercase hexadecimal digest binding the operation and both file revisions. Pass it back unchanged."
+    },
+    "LocalCopyAdmission": {
+      "source": "crates/simplefile-service/src/local_copy/mod.rs",
+      "fields": ["epoch", "version", "frozen", "drained", "capacityBlock"],
+      "notes": "Shared-profile copy admission starts open at version 0. Each freeze or reopen transition increments version. drained requires frozen admission, zero live copy reservations and no unresolved destination claims, including acknowledged reviews. Optional capacityBlock reports catalogFull or pendingFull for new copy submissions only. Omitted when neither limit applies."
+    },
     "TransferResult": {
       "source": "crates/simplefile-service/src/progress.rs",
       "fields": ["source", "destination", "changes", "streams_omitted", "revision"],
@@ -374,7 +420,7 @@
     "TransferFailure": {
       "source": "crates/simplefile-service/src/progress.rs",
       "fields": ["source", "destination", "kind", "error"],
-      "notes": "kind is conflict (the destination exists or has a different type; the user decides), streams_unsupported (copy or move requires per-item consent), cancelled, or error. destination is the exact path the item was headed for, so a client can retry that item alone with TransferItemRequest."
+      "notes": "kind is conflict (the user decides), streams_unsupported (copy or move requires per-item consent), cancelled, uncertain (the destination could not be confirmed), or error. destination is the exact path the item was headed for. Review uncertain writes before retrying. A TransferItemRequest must stay within the original source and destination."
     },
     "TransferItemRequest": {
       "source": "crates/simplefile-service/src/dispatch/params.rs",
@@ -411,14 +457,14 @@
     },
     "UpdateInfo": {
       "source": "crates/simplefile-core/src/models.rs",
-      "fields": ["version", "date", "body", "installable", "channel", "url", "sha256", "size"]
+      "fields": ["version", "date", "body", "installable", "installation_sha256", "channel", "url", "sha256", "size"]
     },
     "AppAboutInfo": {
       "source": "crates/simplefile-core/src/models.rs",
       "fields": ["name", "version", "identifier", "os", "arch", "authors", "repository"]
     },
     "DirectoryListingChunkNotification": {
-      "source": "architecture list_directory.chunk",
+      "source": "crates/simplefile-service/src/session/listing_jobs.rs",
       "fields": ["requestId", "path", "parent", "entries", "chunk_index", "done", "is_network"],
       "notes": "requestId is the JSON-RPC id of the in-flight list_directory call. Remaining fields match DirectoryListingChunk."
     }

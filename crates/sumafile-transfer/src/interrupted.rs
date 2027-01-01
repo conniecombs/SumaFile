@@ -8,7 +8,7 @@
 //! says what it did.
 
 use crate::journal::{KeptFile, FOLDER_RECORD_PREFIX, PARTIAL_SUFFIX, RECORD_SUFFIX};
-use crate::open_list::{TaskKind, LIST_EXTENSION, LIST_VERSION};
+use crate::open_list::{media, TaskKind, LIST_EXTENSION, LIST_VERSION};
 use crate::ops::{crash_point, Op};
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
@@ -95,6 +95,7 @@ impl Report {
 /// A list as it reads back; see [`crate::open_list`] for what writes it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct ParsedList {
+    pub volumes: Option<media::Bindings>,
     pub review_required: bool,
     pub task: String,
     pub kind: TaskKind,
@@ -128,6 +129,9 @@ const TOLD_FAILED: &str = "failed";
 
 #[derive(Deserialize)]
 struct FirstLine {
+    #[serde(default)]
+    version: u32,
+    volumes: Option<media::Bindings>,
     #[serde(default)]
     compact: Option<crate::open_list::CompactNames>,
     #[serde(default)]
@@ -198,6 +202,11 @@ pub(crate) fn parse(text: &str) -> Option<ParsedList> {
         }
     }
     Some(ParsedList {
+        volumes: if first.version >= 3 {
+            Some(first.volumes.unwrap_or_default())
+        } else {
+            first.volumes
+        },
         review_required: first.review_required,
         task: first.task,
         // A kind this version does not know is recovered as a move, the
@@ -220,6 +229,14 @@ fn of_a_later_version(text: &str) -> bool {
         .next()
         .and_then(|first| serde_json::from_str::<Version>(first).ok())
         .is_some_and(|first| first.version > LIST_VERSION)
+}
+
+/// Reusing a task ID must not append to a different medium's list or let
+/// the new pass delete that list on completion.
+pub(crate) fn can_continue(file: &mut fs::File) -> bool {
+    read_list(file, LIST_LIMIT).is_some_and(|text| {
+        !of_a_later_version(&text) && parse(&text).is_some_and(|list| media::matches(&list))
+    })
 }
 
 /// The text of a list, as far as `limit` bytes and the last whole line
@@ -358,6 +375,15 @@ pub(crate) fn recover_with(
             remove(file);
             continue;
         }
+        // A different volume can have all the same names. Check before
+        // probing a folder, cleaning a journal or offering a source again.
+        if !media::matches(&list) {
+            if !list.told.unreachable {
+                report.unreachable.push(list.destination);
+                keep_told(&mut file, &path, &[TOLD_UNREACHABLE]);
+            }
+            continue;
+        }
         let mut waiting = 0;
         // The destination first, whether or not a line names it: the first
         // line is on disk before anything is created, where the lines for
@@ -432,10 +458,22 @@ pub(crate) fn recover_with(
             // Cleaned up, so that what is continued starts on tidy folders.
             kept.retain(|file| is_of(&list, file) && offered.insert(file.staged.clone()));
             let stays = !kept.is_empty() && list.kind_known;
-            // A crashed move may include an ambiguous deletion. Never
-            // replay a parent selection containing it. Independent locked
-            // checkpoints are still eligible for explicit continuation.
-            if list.kind == TaskKind::Move && report.review_required > before {
+            // A local receipt cannot establish what a mount has published
+            // or what volume is behind the path after a restart. Report the
+            // evidence once. Never replay the selection over an uncertain
+            // copy or move. Independent checkpoints remain eligible.
+            let pending_cloud = if list.kind == TaskKind::Copy && !list.told.ended {
+                crate::open_list::cloud::pending(&path)
+            } else {
+                None
+            };
+            if let Some(directory) = &pending_cloud {
+                report.kept.push(directory.clone());
+                report.review_required += 1;
+            }
+            if pending_cloud.is_some()
+                || (list.kind == TaskKind::Move && report.review_required > before)
+            {
                 if stays {
                     report.resumable.push(Resumable {
                         kind: list.kind,
@@ -811,6 +849,9 @@ mod tests {
     use std::io::Write;
 
     mod kept;
+    mod media_changes;
+    #[cfg(windows)]
+    mod remount;
 
     fn root(name: &str) -> PathBuf {
         let root = crate::test_folder().join(format!(
@@ -1839,6 +1880,7 @@ mod tests {
     #[test]
     fn source_of_maps_a_selection_and_a_list_of_pairs() {
         let selection = ParsedList {
+            volumes: None,
             review_required: false,
             task: "task".into(),
             kind: TaskKind::Move,
@@ -1937,6 +1979,34 @@ mod tests {
         assert!(report.resumable.is_empty());
         assert!(recover_interrupted(&lists(&root)).is_empty());
         assert_eq!(fs::read(file).unwrap(), b"from");
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    // A failed two-rename swap still has a source. Offering that Move
+    // again would let it replace an unexpected occupant of the final name.
+    #[test]
+    fn an_unresolved_replacement_blocks_replay_of_the_crashed_move() {
+        let root = root("review_swap");
+        let source = root.join("input.txt");
+        fs::write(&source, b"new").unwrap();
+        let list = cut_short(&root, "swap", TaskKind::Move, &selection(&[&source]));
+        let destination = root.join("out").join("input.txt");
+        fs::write(&destination, b"old").unwrap();
+        let backup = crate::staging::unique_backup_path(&destination).unwrap();
+        let swap = crate::journal::SwapRecord::begin(&source, &destination, &backup).unwrap();
+        fs::rename(&destination, &backup).unwrap();
+        fs::write(&destination, b"bad").unwrap();
+        drop(swap);
+
+        let report = recover_interrupted(&lists(&root));
+
+        assert_eq!(report.review_required, 1);
+        assert!(report.resumable.is_empty());
+        assert!(report.kept.contains(&backup));
+        assert!(!list.exists());
+        assert_eq!(fs::read(source).unwrap(), b"new");
+        assert_eq!(fs::read(destination).unwrap(), b"bad");
+        assert_eq!(fs::read(backup).unwrap(), b"old");
         fs::remove_dir_all(root).unwrap();
     }
 

@@ -40,7 +40,7 @@ test('CI runs the recovery and crash tests on an exFAT disk and on a FAT32 disk'
 });
 
 test('the script makes the disk, points the tests at it, and takes it away again', () => {
-  const script = read('scripts/test-on-filesystem.ps1');
+  const script = read('scripts/lib/filesystem-suite.ps1') + read('scripts/test-on-filesystem.ps1');
   assert.match(script, /\$env:SUMAFILE_CRASH_SWEEPS = "\$sweeps"\s+Write-Outcome "Recovery, crash and metadata suite on \$FileSystem with \$sweeps/u);
   assert.match(script, /create vdisk file=/u);
   assert.match(script, /format fs=\$FileSystem quick/u);
@@ -62,17 +62,18 @@ test('the tests on the disk are the build of the test step before, with the name
   // The same packages and features: cargo builds nothing again. Naming two packages built them a second time,
   // with other features, which cost each run a minute and a half.
   const before = quality().steps.find(step => /^cargo test\b.*--no-fail-fast/u.test(step.run ?? '')).run.trim().split('\n')[0];
-  const script = read('scripts/test-on-filesystem.ps1');
+  const script = read('scripts/lib/filesystem-suite.ps1') + read('scripts/test-on-filesystem.ps1');
   const onDisk = /&\s+(cargo test [^\n]*)/u.exec(script)?.[1].trim();
-  // With the copies to a drive without named streams or extended attributes, which only such a disk can test.
-  assert.equal(onDisk, `${before} -- journal crash interrupted:: open_list:: drive_without_streams_or_eas on_the_test_drive::`);
+  assert.equal(onDisk, `${before} -- @filters`);
+  assert.match(script, /\$filters = @\('journal', 'crash', 'interrupted::', 'open_list::', 'on_the_test_drive::'\)/u);
+  assert.match(script, /if \(\$FileSystem -in 'fat32','exfat'\) \{ \$filters \+= 'drive_without_streams_or_eas' \}/u);
 });
 
 test('CI tests EFS, and a host that cannot encrypt does not pass the tests untested', () => {
   // The EFS tests make a certificate for the user, so a developer's cargo test leaves them alone; CI asks for them.
   const testStep = quality().steps.find(step => /^cargo test\b.*--no-fail-fast/u.test(step.run ?? ''));
   assert.equal(testStep.env?.SUMAFILE_EFS, 'required');
-  const script = read('scripts/test-on-filesystem.ps1');
+  const script = read('scripts/lib/filesystem-suite.ps1') + read('scripts/test-on-filesystem.ps1');
   assert.match(script, /\$env:SUMAFILE_EFS = 'required'/u);
   assert.match(script, /Remove-Item Env:SUMAFILE_EFS/u, 'and takes it away again');
   const fidelity = read('crates/simplefile-service/src/progress/fidelity.rs');

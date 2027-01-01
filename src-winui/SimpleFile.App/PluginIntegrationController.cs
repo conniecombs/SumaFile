@@ -37,7 +37,7 @@ internal interface IPluginWindowActions
 }
 
 /// <summary>Owns one window's plugin manager, contributions, command dispatch and runtime lifetime.</summary>
-internal sealed class PluginIntegrationController(
+internal sealed partial class PluginIntegrationController(
     DispatcherQueue dispatcher,
     UiActionRunner actions,
     PluginPanelHost panelHost,
@@ -142,30 +142,16 @@ internal sealed class PluginIntegrationController(
         }
     }
 
-    /// <summary>
-    /// Builds the plugin manager, discovers plugins and renders their contributions. Runs before the workspace loads its
-    /// settings, because loading the toolbar layout drops ids it does not know, so plugin toolbar actions must be
-    /// registered first.
-    /// </summary>
-    /// <remarks>
-    /// Spec §5.2 budgets the span from <c>backend-started</c> to <c>plugins-discovered</c>, which the startup budget
-    /// check adds up over the <c>plugins-*</c> laps below (laps are written with the mark, so they add no file write to
-    /// the span). It holds the manager, the hand-over of the prepared scan (no read, hash or hop) and one contribution
-    /// render; the backends of startup plugins start after it.
-    /// </remarks>
-    internal async Task InitializePluginsAsync(FileOperationService fileOps, StartupTimer timer, PendingPluginScan pending)
+    private PluginManager CreatePluginManager(FileOperationService fileOps, PendingPluginScan pending,
+        CancellationTokenSource cts)
     {
-        if (_closing) throw new OperationCanceledException(Token);
-        timer.Lap("plugins-begin");
-        var cts = new CancellationTokenSource();
-        _pluginCts = cts;
         ExplorerWorkspace? CurrentWorkspace() => IsCurrent(cts) ? session.Workspace : null;
         _pluginWorkspace = new PluginWorkspaceView(
             dispatcher,
             CurrentWorkspace,
             () => IsCurrent(cts) ? session.SelectedPaths : [],
             line => AppendPluginLog("host", line));
-        var manager = new PluginManager(new PluginManagerOptions
+        return new PluginManager(new PluginManagerOptions
         {
             // The prepared scan's own inputs: DiscoverAsync uses it only when they match.
             Roots = pending.Roots,
@@ -184,7 +170,7 @@ internal sealed class PluginIntegrationController(
                 () => IsCurrent(cts) ? window.Root : null,
                 PluginDisplayName,
                 () => IsCurrent(cts) ? window.PickFolderAsync() : Task.FromResult<string?>(null),
-                (message, isError) => Notify(cts, pluginId, message, isError)),
+                (message, isError) => Notify(cts, pluginId, message, isError), _pluginWorkspace),
             Workspace = _pluginWorkspace,
             Log = AppendPluginLog,
             // The current client, so a reconnected service is used; ReconnectBackendAsync then registers the
@@ -205,6 +191,26 @@ internal sealed class PluginIntegrationController(
                 ? null
                 : $"returned {element.GetType().FullName}, not a Microsoft.UI.Xaml.FrameworkElement",
         });
+    }
+
+    /// <summary>
+    /// Builds the plugin manager, discovers plugins and renders their contributions. Runs before the workspace loads its
+    /// settings, because loading the toolbar layout drops ids it does not know, so plugin toolbar actions must be
+    /// registered first.
+    /// </summary>
+    /// <remarks>
+    /// Spec §5.2 budgets the span from <c>backend-started</c> to <c>plugins-discovered</c>, which the startup budget
+    /// check adds up over the <c>plugins-*</c> laps below (laps are written with the mark, so they add no file write to
+    /// the span). It holds the manager, the hand-over of the prepared scan (no read, hash or hop) and one contribution
+    /// render; the backends of startup plugins start after it.
+    /// </remarks>
+    internal async Task InitializePluginsAsync(FileOperationService fileOps, StartupTimer timer, PendingPluginScan pending)
+    {
+        if (_closing) throw new OperationCanceledException(Token);
+        timer.Lap("plugins-begin");
+        var cts = new CancellationTokenSource();
+        _pluginCts = cts;
+        var manager = CreatePluginManager(fileOps, pending, cts);
         _plugins = manager;
         timer.Lap("plugins-manager-built");
 
@@ -298,13 +304,18 @@ internal sealed class PluginIntegrationController(
         }));
     }
 
+    private void ApplyCommandContributions(IReadOnlyList<PluginRecord> enabled)
+    {
+        AppCommandCatalog.SetPluginCommands(PluginContributionAdapter.Commands(enabled));
+        ToolbarActionCatalog.SetPluginActions(PluginContributionAdapter.ToolbarActions(enabled));
+        Menus = PluginContributionAdapter.ContextMenus(enabled);
+    }
+
     private void ApplyPluginContributions()
     {
         if (Manager is not { } manager) return;
         var enabled = manager.EnabledPlugins;
-        AppCommandCatalog.SetPluginCommands(PluginContributionAdapter.Commands(enabled));
-        ToolbarActionCatalog.SetPluginActions(PluginContributionAdapter.ToolbarActions(enabled));
-        Menus = PluginContributionAdapter.ContextMenus(enabled);
+        ApplyCommandContributions(enabled);
         sidebar.SyncPluginSidebarSections(enabled);
         panelHost.SyncPluginPanels(enabled);
         window.RetireProviderPanes(enabled);
@@ -450,7 +461,7 @@ internal sealed class PluginIntegrationController(
             if (_closing) return;
             var plugins = Manager ?? throw new InvalidOperationException("Plugins are not available.");
             // A panel's command (palette, menus, RunAppCommandAsync) shows its panel; the plugin's ICommandHandler never
-            // receives it. Its toolbar button toggles the panel instead (OnGeneratedToolbarCommandClick).
+            // receives it. Its pinned Plugins menu entry toggles the panel.
             if (panelHost.PanelForCommand(hostCommandId) is { } panel)
             {
                 await panelHost.ShowPluginPanelAsync(panel.PluginId, panel.PanelId);

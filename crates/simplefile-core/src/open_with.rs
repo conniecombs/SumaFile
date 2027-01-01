@@ -2,7 +2,6 @@ use crate::open_with_policy_generated::{DENIED_EXECUTABLE_NAMES, DENIED_TARGET_E
 use crate::utils::resolve_readable_path;
 use std::fs;
 use std::path::{Component, Path, PathBuf};
-use std::process::{Child, Command};
 use std::sync::Mutex;
 use std::time::{Duration, Instant, SystemTime};
 
@@ -196,10 +195,7 @@ pub fn open_file_with(path: String, application: String) -> Result<(), String> {
     let application_path = resolve_allowed_application(&application)?;
     // Archive materializations need the temp work root kept until the launched app exits.
     let (launch_path, cleanup_root) = target_path.into_open_with_handoff();
-    let child = Command::new(&application_path)
-        .arg(&launch_path)
-        .spawn()
-        .map_err(|e| format!("failed to launch {}: {}", application_path.display(), e))?;
+    let child = crate::writer_child::spawn_viewer(&application_path, &launch_path)?;
 
     if let Some(root) = cleanup_root {
         // Best-effort orphan sweep for prior Open With temps left behind when the
@@ -315,16 +311,16 @@ const HANDOFF_WINDOW: Duration = Duration::from_secs(3);
 /// in another process that this one cannot wait for, so the work root is left
 /// in place; the age-based sweep removes it a day later.
 fn schedule_materialized_temp_cleanup(
-    mut child: Child,
+    child: impl Into<crate::writer_child::Writer>,
     cleanup_root: PathBuf,
     handoff_window: Duration,
 ) {
+    let child = child.into();
     let started = std::time::Instant::now();
     let _ = std::thread::Builder::new()
         .name("sf-archive-open-cleanup".into())
         .spawn(move || {
-            let _ = child.wait();
-            if started.elapsed() >= handoff_window {
+            if crate::writer_child::wait(child) && started.elapsed() >= handoff_window {
                 remove_path_with_retry(&cleanup_root);
             }
         });

@@ -21,10 +21,65 @@ in the command palette for instructions and a button that opens each tool.
 
 ## Get started
 
-Press **F6** to open a second pane. Open a test folder in each pane,
+Use the **magic box** to enter a path, search, filter the active folder or
+run a command. Press **Ctrl+L** to edit the path or **Ctrl+F** to search.
+The **Second pane** and **View** buttons sit beside the box. In a narrow
+window, open the **View** menu to find both controls.
+
+Choose **Second pane** or press **F6**. Open a test folder in each pane,
 select a file and press **Ctrl+Alt+C** to copy it across. Check the
 destination and open **Transfers** to review the result. Use **Ctrl+Alt+H**
 to return to Home and reopen recent folders or saved workspaces.
+
+In a narrow window, open **Menu** to reach the same eight headings.
+Use **Transfer** to copy to the other pane. For other tasks, follow these paths.
+
+| Task | Menu |
+| --- | --- |
+| Create a blank file or a text document | File → New file |
+| Create a link or follow its target | File → Links and shortcuts |
+| Restore deleted items | File → Recycle Bin |
+| Use a saved selection rule | Edit → Selection |
+| Show hidden files or change the folder layout | View → Layout |
+| Reopen a closed tab | View → Home and tabs |
+| Apply a workspace profile | View → Profiles |
+| Edit ratings, notes or labels | Organize → Labels and ratings |
+| Search the current folder or across indexed folders | Tools → Search |
+| Apply a saved folder filter | Tools → Folder filters |
+| Compare files or verify checksums | Tools → Inspection |
+| Find duplicates or see disk usage | Tools → Storage |
+| Run a saved workflow | Tools → Workflows |
+
+Under **Plugins**, choose a plugin by name to see its commands.
+Open **Plugins → Pinned** for pinned actions. A pinned panel action shows
+or hides its panel.
+
+Right-click a file or folder to cut, copy, rename or delete it. For several
+items, choose **Advanced rename**. Use **Copy or move to** to pick a folder.
+When another pane or an upload destination is available, look under **Send to**.
+
+| Right-click | Where to look |
+| --- | --- |
+| A selection | **Clipboard** for Copy path, Paste as file and link options |
+| A folder | **Organize** to bookmark it, create a shortcut or edit labels |
+| An archive | **Archive** to inspect or extract its contents |
+| A selection | **Inspect** for file type summaries, image labels and text format, depending on your enabled plugins |
+| A selection | **More actions** for checksums, the Windows context menu and Delete permanently |
+| Empty space | **Storage** for a disk map or duplicates, **Tools** for workflows and terminals |
+| A column header in Details | **Presets**, **Move column** or **Size to fit** |
+
+Plugins that contribute to **Inspect** share one submenu at the position of
+the first visible plugin in each menu. In **Settings → Context menus**, you
+can still move or remove each plugin by name. Preview shows the combined menu.
+
+Customized right-click menus keep their saved order. To use the new layout
+for one menu, open **Settings → Context menus**, select it and choose
+**Reset this menu**. Saving replaces your custom arrangement for that menu.
+
+**Settings → Toolbar** keeps your saved command order, separators and
+plugin pins when you save settings or export and import them. **Icons only**
+and **Icons and labels** change how **Second pane** and **View** appear.
+Labels hide automatically when space is tight.
 
 ![Home with recent folders, workspaces, saved pairs and shortcuts](assets/screenshots/home.png)
 

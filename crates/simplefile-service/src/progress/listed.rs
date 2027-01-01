@@ -468,6 +468,48 @@ fn a_folder_that_changed_after_the_listing_above_it_is_asked_for() {
     }
 }
 
+#[test]
+fn a_file_claiming_a_child_directory_name_during_the_scan_is_never_replaced() {
+    let tree = nested("claimed_child");
+    let claimed = tree.there_folder().join("new");
+    let incoming = tree.source_folder().join("new").join("x.bin");
+    let _hook = scan_seams::after_listing(&tree.there_folder(), move || {
+        fs::write(&claimed, b"someone else's file").unwrap();
+    });
+
+    let outcome = tree.transfer("copy", "replace", Policy::default());
+
+    assert!(outcome.result.contains("conflict"), "{}", outcome.result);
+    assert_eq!(
+        fs::read(tree.there_folder().join("new")).unwrap(),
+        b"someone else's file"
+    );
+    assert_eq!(fs::read(incoming).unwrap(), vec![7; SIZE]);
+}
+
+#[test]
+fn a_changed_source_child_is_compared_against_the_listed_destination() {
+    let tree = nested("changed_source_child");
+    let source = tree.source_folder().join("old").join("x.bin");
+    let _hook = scan_seams::after_listing(&tree.there_folder().join("old"), move || {
+        write(&source, 42, at(60));
+    });
+
+    let outcome = tree.transfer("copy", "replace_different", Policy::default());
+
+    assert_eq!(outcome.status, "completed", "{}", outcome.result);
+    for folder in ["old", "new"] {
+        assert_eq!(
+            files_of(&tree.there_folder().join(folder)),
+            files_of(&tree.source_folder().join(folder)),
+        );
+    }
+    assert_eq!(
+        fs::read(tree.there_folder().join("old").join("x.bin")).unwrap(),
+        vec![42; SIZE]
+    );
+}
+
 /// What a pass does and tells is what it was, under every answer.
 #[test]
 fn the_outcome_is_what_it_was() {

@@ -215,6 +215,7 @@ fn remove_checked(
         .filter(|value| !value.is_empty())
         .ok_or_else(changed)?;
     let path = Path::new(&file.path);
+    crate::file_ops::recovery::require_ordinary(path)?;
     let trash = (!permanent).then(TrashBatch::new);
     let handle = fs::OpenOptions::new()
         .read(true)
@@ -276,6 +277,10 @@ impl ExcludeMatcher {
     }
 
     pub(crate) fn is_excluded(&self, path: &Path, name: &str) -> bool {
+        // Shared by Disk Cleanup and Duplicate Finder, including scans with no patterns.
+        if sumafile_transfer::paths::is_recovery_name(name.as_ref()) {
+            return true;
+        }
         if self.patterns.is_empty() {
             return false;
         }

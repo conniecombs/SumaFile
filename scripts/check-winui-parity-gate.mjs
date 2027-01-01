@@ -56,10 +56,10 @@ try {
 } catch (error) {
   fail(error.message);
 }
-// commands.json is the count: adding a method changes it there and nowhere else.
-const domainMethodCount = JSON.parse(readRepo('ipc/schema/v1/commands.json')).domainMethodCount;
-if (commands.length !== domainMethodCount) {
-  fail(`expected ${domainMethodCount} domain commands (commands.json), found ${commands.length}.`);
+const { domainMethodCount, pilotMethods } = JSON.parse(readRepo('ipc/schema/v1/commands.json'));
+const pilotCount = Object.keys(pilotMethods).length;
+if (commands.length !== domainMethodCount + pilotCount) {
+  fail(`expected ${domainMethodCount} domain and ${pilotCount} pilot commands (commands.json), found ${commands.length}.`);
 }
 
 for (const command of commands) {
@@ -107,6 +107,6 @@ if (!ipcClient.includes('ListDirectoryAsync') || !ipcClient.includes('SearchFile
 
 if (!process.exitCode) {
   console.log(
-    `WinUI parity gate lists ${commands.length} commands, ${ctxIds.length} context ids, ${paletteIds.length} palette ids.`,
+    `WinUI parity gate lists ${domainMethodCount} domain commands, ${pilotCount} pilot commands, ${ctxIds.length} context ids, ${paletteIds.length} palette ids.`,
   );
 }

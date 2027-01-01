@@ -11,7 +11,8 @@ public sealed partial class MainWindow
         EditWorkflowsAsync, static id => PluginManager.TryParseHostCommandId(id, out _, out _), RunPluginCommandAsync);
 
     private Task RunAppCommandAsync(string id) =>
-        _workspace is null ? Task.CompletedTask : AppCommands.TryExecuteAsync(id);
+        _workspace is null ? Task.CompletedTask :
+        _engineRoute is not null ? RunEngineCommandAsync(id) : AppCommands.TryExecuteAsync(id);
 
     private Dictionary<string, Func<Task>> CreateAppCommandHandlers()
     {
@@ -37,6 +38,7 @@ public sealed partial class MainWindow
             ["clipboard-history"] = ShowClipboardHistoryAsync,
             ["operation-history"] = ShowOperationHistoryAsync,
             ["transfers"] = () => RunSyncCommand(() => ShowTransferProgressWindow()),
+            ["background-transfers"] = () => BackgroundActivation.SwitchAsync(this, _workspace!, CreateHandoff(HandoffTarget.BackgroundTransfers)),
             ["clear-recent-history"] = () => ClearRecentHistoryAsync(),
             ["undo"] = UndoLastAsync,
             ["redo"] = RedoLastAsync,
@@ -139,7 +141,7 @@ public sealed partial class MainWindow
             ["profile-photos"] = () => ProfilePresenter.ApplyWorkspaceProfileByIdAsync(WorkspaceProfileTemplates.PhotosId),
             ["profile-transfer"] = () => ProfilePresenter.ApplyWorkspaceProfileByIdAsync(WorkspaceProfileTemplates.TransferId),
             ["profile-minimal"] = () => ProfilePresenter.ApplyWorkspaceProfileByIdAsync(WorkspaceProfileTemplates.MinimalId),
-            ["customize-toolbar"] = () => _fileOperationDialogs.ShowSettingsAsync("Toolbar"),
+            ["customize-toolbar"] = () => _settingsHost.ShowSettingsAsync("Toolbar"),
             ["toggle-toolbar-labels"] = ToggleToolbarLabelsAsync,
             ["task-guide"] = () => ShowHelpAsync(shortcuts: false),
             ["keyboard-help"] = ShowKeyboardHelpAsync,

@@ -15,17 +15,37 @@ internal sealed class LocalDatabase : SafeHandleZeroOrMinusOneIsInvalid
     private const int Row = 100;
     private const int Done = 101;
     private const string Library = "winsqlite3.dll";
+    private readonly bool _checkpoint;
     private readonly CancellationToken _token;
     private CancellationTokenRegistration _registration;
 
     public LocalDatabase(string path, CancellationToken token = default, bool readOnly = false)
+        : this(path, token, readOnly, immutable: false) { }
+
+    // A clean WAL-mode database can still acquire -shm and -wal files on
+    // read-only open. Only use this while the caller pins the actual file
+    // against write and rename and has excluded outstanding journals.
+    internal static LocalDatabase OpenCheckpoint(string path, CancellationToken ct) =>
+        new(path, ct, readOnly: true, immutable: true);
+
+    private LocalDatabase(string path, CancellationToken token, bool readOnly, bool immutable)
         : base(true)
     {
         _token = token;
+        _checkpoint = immutable;
         token.ThrowIfCancellationRequested();
         if (!Path.IsPathFullyQualified(path)) throw new ArgumentException("Expected an absolute database path.", nameof(path));
         if (!readOnly) Directory.CreateDirectory(Path.GetDirectoryName(path)!);
-        var status = sqlite3_open_v2(path, out var address, (readOnly ? 1 : 6) | 0x10000, IntPtr.Zero);
+        var flags = (readOnly ? 1 : 6) | 0x10000;
+        if (immutable)
+        {
+            var location = new Uri(path, UriKind.Absolute);
+            if (!location.IsFile || location.IsUnc || location.LocalPath != path)
+                throw new InvalidDataException("Expected a local checkpoint path.");
+            path = location.AbsoluteUri + "?immutable=1";
+            flags |= 0x40; // SQLITE_OPEN_URI
+        }
+        var status = sqlite3_open_v2(path, out var address, flags, IntPtr.Zero);
         SetHandle(address);
         try
         {
@@ -37,6 +57,7 @@ internal sealed class LocalDatabase : SafeHandleZeroOrMinusOneIsInvalid
                 if (!db.IsClosed && !db.IsInvalid) sqlite3_interrupt(db.DangerousGetHandle());
             }, this);
             Execute("PRAGMA temp_store=FILE; PRAGMA cache_size=-16384; PRAGMA foreign_keys=ON;");
+            if (immutable) Execute("PRAGMA trusted_schema=OFF; PRAGMA query_only=ON;");
         }
         catch
         {
@@ -142,7 +163,15 @@ internal sealed class LocalDatabase : SafeHandleZeroOrMinusOneIsInvalid
         }
         public long Long(int column) => sqlite3_column_int64(this, column);
         public int Int(int column) => checked((int)Long(column));
-        public string? String(int column) => Marshal.PtrToStringUni(sqlite3_column_text16(this, column));
+        public string? String(int column)
+        {
+            var value = Marshal.PtrToStringUni(sqlite3_column_text16(this, column));
+            // Matching only the prefix before a NUL could authorize a
+            // different filename, receipt or setting than the engine reads.
+            if (_db._checkpoint && value is not null && value.Length * 2 != sqlite3_column_bytes16(this, column))
+                throw new InvalidDataException("Embedded null in checkpoint text.");
+            return value;
+        }
         public string Text(int column) => String(column) ?? "";
     }
 
@@ -197,4 +226,7 @@ internal sealed class LocalDatabase : SafeHandleZeroOrMinusOneIsInvalid
     [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
     [DllImport(Library, CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
     private static extern IntPtr sqlite3_column_text16(Statement statement, int column);
+    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+    [DllImport(Library, CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
+    private static extern int sqlite3_column_bytes16(Statement statement, int column);
 }

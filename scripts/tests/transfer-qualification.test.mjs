@@ -7,6 +7,7 @@ import { dispose, root, sandbox } from '../transfer-validation/engine.mjs';
 import { settings } from '../transfer-validation/options.mjs';
 import { assess, median, workloads } from '../transfer-validation/performance.mjs';
 import { qualify } from '../transfer-validation/qualification.mjs';
+import { schema } from '../transfer-validation/report.mjs';
 
 const baseline = 'a'.repeat(40);
 const build = { base: baseline, binarySha256: 'b'.repeat(64) };
@@ -21,7 +22,12 @@ function reports({ runs = 7, strict = false, local = true, times = () => [100, 1
       baseline: paired ? baseline : 'HEAD^',
     });
     const r = {
-      schema: 1, options, modules: options.modules, sha, provider: 'local', status: 'passed',
+      schema, options, modules: options.modules, sha, provider: 'local', status: 'passed',
+      source: { head: local ? baseline : sha, files: 1200, sha256: (paired ? 'd' : 'e').repeat(64) },
+      drivers: {
+        candidate: { origin: 'cargo', sha256: paired ? build.binarySha256 : '1'.repeat(64) },
+        ...(paired && { baseline: { origin: 'cargo', sha256: '1'.repeat(64) } }),
+      },
       machine: { platform: 'win32', release: '1', cpu: 'example', cores: 4, ram: 8000, arch: 'x64', node: 'v24' },
       started: new Date(index * 10000).toISOString(), finished: new Date(index * 10000 + 5000).toISOString(),
       tests: [], performance: [], warnings: [],
@@ -58,6 +64,33 @@ function reports({ runs = 7, strict = false, local = true, times = () => [100, 1
     return r;
   });
 }
+
+test('paired qualification checks the actual source even when the executable and HEAD are unchanged', () => {
+  const data = reports();
+  assert.deepEqual(qualify(data).candidateSource, data.at(-1).source);
+  const last = data.at(-1);
+  last.drivers.candidate.sha256 = '1'.repeat(64);
+  assert.throws(() => qualify(data), /invalid benchmark driver identity/);
+  last.drivers.candidate.sha256 = build.binarySha256;
+  last.source.sha256 = 'a'.repeat(64);
+  assert.throws(() => qualify(data), /checkout source mismatch/);
+  delete last.source;
+  assert.throws(() => qualify(data), /invalid checkout source/);
+  last.schema = 1;
+  assert.throws(() => qualify(data), /source schema mismatch/);
+});
+
+test('historical calibration without source hashes stays identifiable', () => {
+  const data = reports({ local: false });
+  for (const r of data.slice(0, 3)) {
+    r.schema = 1;
+    delete r.source;
+    delete r.drivers;
+  }
+  const result = qualify(data);
+  assert.equal(result.baselineSource, null);
+  assert.deepEqual(result.candidateSource, data.at(-1).source);
+});
 
 test('calibration uses session medians and losses use individual pairs, keeping each workload separate', () => {
   const data = reports({ times(name, pair, index) {

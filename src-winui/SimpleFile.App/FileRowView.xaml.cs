@@ -98,6 +98,26 @@ public sealed partial class FileRowView : UserControl
         return MarqueeStart.OnHandle(point.X, point.Y, icon, name, RowRoot.ActualHeight);
     }
 
+    // During view changes WinUI can realize the container one layout before its
+    // name cell. A zero-sized cell cannot position the editor or take focus.
+    private bool HasRenameLayout => IsLoaded && RowRoot.ActualWidth > 0 && RowRoot.ActualHeight > 0
+        && _nameText is { IsLoaded: true, ActualHeight: > 0 };
+
+    internal async Task WaitForRenameLayoutAsync(FileRow target)
+    {
+        if (HasRenameLayout || !ReferenceEquals(Row, target)) return;
+
+        var ready = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        void LaidOut(object? sender, object args)
+        {
+            if (HasRenameLayout || !ReferenceEquals(Row, target)) ready.TrySetResult();
+        }
+        LayoutUpdated += LaidOut;
+        try { await ready.Task.WaitAsync(TimeSpan.FromMilliseconds(450)); }
+        catch (TimeoutException) { /* The caller can still offer the rename dialog. */ }
+        finally { LayoutUpdated -= LaidOut; }
+    }
+
     /// <summary>
     /// Shows the rename box over the name cell with the current name, selecting the name
     /// without its extension. Enter commits through <paramref name="commit"/>; Escape or
@@ -105,7 +125,7 @@ public sealed partial class FileRowView : UserControl
     /// </summary>
     public bool BeginRename(Func<FileRow, string, Task> commit)
     {
-        if (Row is not { } row || _nameText is null || _renameRow is not null)
+        if (!HasRenameLayout || Row is not { } row || _nameText is null || _renameRow is not null)
         {
             return false;
         }

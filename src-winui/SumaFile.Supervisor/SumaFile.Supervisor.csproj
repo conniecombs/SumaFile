@@ -1,0 +1,10 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net10.0-windows</TargetFramework>
+    <OutputType>Exe</OutputType>
+    <Description>Supervises the per-user SumaFile transfer engine</Description>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\SimpleFile.Core\SimpleFile.Core.csproj" />
+  </ItemGroup>
+</Project>

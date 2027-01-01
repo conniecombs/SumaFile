@@ -10,6 +10,8 @@ param(
     [switch]$SecondaryMonitor, # Exercise detaching a tab on another display.
     [ValidateSet('system','light','dark')] [string]$Theme = 'system',
     [switch]$ProjectPlugins, # Keep Marketplace packages outside the disposable app payload.
+    [string]$TaggerModel,   # Optional local SigLIP 2 pack for Marketplace.
+    [string]$TaggerSamples, # Directory containing the public chelsea.png and dog.jpg fixtures.
     [switch]$PointerInput, # Only the Desktop scenario. Requires an idle desktop.
     [switch]$KeepFixtures,
     [ValidateRange(1,100)] [int]$LinkedPanePasses = 1, # Repeat linked navigation, pane swaps and layout restores in Desktop.
@@ -23,6 +25,7 @@ param(
 Set-StrictMode -Version 3.0
 $ErrorActionPreference = 'Stop'
 if (-not $IsWindows) { throw 'The desktop checks need a Windows desktop session.' }
+if ([bool]$TaggerModel -ne [bool]$TaggerSamples) { throw "Supply TaggerModel and TaggerSamples together." }
 if ($StressSwitches) { $PopulatedPeer = $true }
 if ($IncludeFtp) { $Scenario += 'Ftp' }
 if ($IncludeScale) { $Scenario += 'Scale' }
@@ -81,25 +84,44 @@ function Assert-DesktopReport([string]$Name, $Report) {
     $required = switch ($Name) {
         'Performance' { 'measured-open','warm-median','paged-filters','idle-cadence','measured-scroll','measured-layout','offscreen-selection','sort-selection','locate','watched-row','lookup','live-search','container-reuse' }
         'Desktop' { 'paged-list-and-details','paged-rule-selection','paged-file-list-report','paged-folder-position','navigate-during-loading','thumbnail-queues','linked-panes','pinned-detachable-tabs',
-            'windows-shell-menu','details-menu','transfer-path-menus','slow-conflict','duplicate-checker','duplicate-streams','duplicate-stop','cleanup-recheck','sync-history-restore','home-and-history','command-palette','disk-space-map','workflow-review-approval','undo-identity','recycled-badges','row-snapshots','visited-tab','breadcrumb-branches' }
+            'windows-shell-menu','details-menu','transfer-path-menus','slow-conflict','duplicate-checker','duplicate-streams','duplicate-stop','cleanup-recheck','sync-history-restore','home-and-history','command-palette','disk-space-map','workflow-review-approval','undo-identity','recycled-badges','row-snapshots','visited-tab','breadcrumb-branches','breadcrumb-lifetime' }
         'Professional' { 'workflow-review-approval','workflow-script','workflow-triggers','display-rules','display-cancel','profile-import','select-by-rule','saved-selection','folder-filters',
             'archive-review','archive-creation','rename-presets','checksum-manifests','dates-attributes','recovery-review','transfer-preflight','compare-to-pane',
             'comparison-report','transfer-metadata','ratings-and-notes','file-labels','review-library','paste-as-file','file-list-report','refresh-outage',
-            'slow-folder','find-files','find-large-log','whole-folder-sort','paged-labels','folder-tree','flat-view','file-collections','folder-position','tab-options','file-viewer','file-parts','transfer-destinations','help','custom-shortcut','settings-review','settings-restore','dialog-visibility' }
-        'Help' { 'help','custom-shortcut','settings-review','settings-restore','dialog-visibility' }
+            'slow-folder','find-files','find-large-log','whole-folder-sort','paged-labels','folder-tree','flat-view','file-collections','folder-position','tab-options','file-viewer','file-parts','transfer-destinations','help','custom-shortcut','settings-lifetime','settings-review','settings-restore','dialog-visibility' }
+        'Help' { 'help','custom-shortcut','settings-lifetime','settings-review','settings-restore','dialog-visibility' }
         'Watch' { 'live-folder-changes','replacement-watch-focus-change','watch-partial-download','preview-exact-name','offline-preview','watch-search-preview','preview-cache-identity' }
         'Memory' { 'session-memory','disk-space-map' }
         'Sync' { 'sync-verified-both-ways','sync-compare-contents','sync-live-conflict','sync-keep-both-retry','sync-results','sync-queue-hold','sync-history-restore','sync-page-jump','sync-save-review','sync-pause','sync-locked-replacement' }
         'Index' { 'index-add-filter-reveal','keep-unsaved-index-edits' }
         'Start' { 'queue-before-close' }
         'Resume' { 'restart-queue','queue-path-review','transfer-results' }
-        'Marketplace' { 'marketplace-install-review-run-remove' }
+        'Marketplace' { 'marketplace-install-review-run-remove','plugin-standalone','plugin-independent-disable' }
         { $_ -in 'Ftp','Sftp' } { 'connected-main-pane' }
         default { throw "No desktop checks defined for $Name" }
     }
     $results = @($Report.results)
     foreach ($item in $required) {
         if ($item -notin $results.scenario) { throw "$Name did not exercise $item" }
+    }
+    if ($Name -eq 'Marketplace') {
+        $installed = @($results | Where-Object { $_.scenario -eq 'marketplace-install-review-run-remove' -and $_.passed })
+        $cycles = @($results | Where-Object scenario -eq 'plugin-independent-disable')
+        $alone = @($results | Where-Object scenario -eq 'plugin-standalone')
+        $packages = 'textinspector','filemix','intelligentautotagger'
+        foreach ($plugin in $packages + @('sevenzip','remote','git')) {
+            $id = "com.sumafile.$plugin"
+            $only = @($alone | Where-Object id -eq $id)
+            if ($only.Count -ne 1 -or !$only[0].passed) { throw "Missing standalone run for $id." }
+            $cycle = @($cycles | Where-Object id -eq $id)
+            $reportId = if ($plugin -eq 'textinspector') { 'com.sumafile.filemix' } else { 'com.sumafile.textinspector' }
+            if ($cycle.Count -ne 1 -or !$cycle[0].passed -or $cycle[0].peers -ne 5 -or $cycle[0].report -ne $reportId) {
+                throw "Missing independent disable, peer report or re-enable for $id."
+            }
+            if ($plugin -in $packages -and $id -notin $installed.id) { throw "Missing install, approval, run or removal for $id." }
+        }
+        if ('tagger-unconfigured' -notin $results.scenario) { throw 'Marketplace did not run the optional Auto-Tagger.' }
+        if ($TaggerModel -and ('tagger-photo-review' -notin $results.scenario -or 'tagger-folder' -notin $results.scenario)) { throw 'Missing real photo review.' }
     }
     if ($Name -eq 'Desktop' -and $PointerInput -and 'details-pointer' -notin $results.scenario) { throw 'Missing Details pointer check.' }
     if ($Name -eq 'Performance') {
@@ -210,7 +232,7 @@ function Invoke-DesktopScenario([string]$Name) {
             New-Item -ItemType Directory -Path "$fixture\server" | Out-Null
             $serverArgs = @('--root', "$fixture\server", '--info', $settings.SUMAFILE_SMOKE_REMOTE,
                 '--legacy-db', $settings.SIMPLEFILE_METADATA_DB)
-            $server = Start-DesktopProbe "$root\target\debug\sumafile-remote-test-server.exe" $serverArgs $fixture @{}
+            $server = Start-DesktopProbe "$root\target\plugin-stage\Debug\test-tools\sumafile-remote-test-server.exe" $serverArgs $fixture @{}
             Wait-DesktopServer $server $settings.SUMAFILE_SMOKE_REMOTE
             if ($Name -eq 'Ftp') {
                 $ftp = Start-DesktopProbe (Get-Command python -CommandType Application | Select-Object -First 1).Source @('-B', "$assets\ftp.py") $fixture @{}
@@ -223,6 +245,12 @@ function Invoke-DesktopScenario([string]$Name) {
                 Get-ChildItem -LiteralPath (Split-Path -Parent $app) -Exclude plugins-data,plugin-approvals.json,plugins.log |
                     Copy-Item -Destination "$fixture\app" -Recurse
                 $program = "$fixture\app\SumaFile.exe"
+                if ($TaggerModel) {
+                    $settings.SUMAFILE_SMOKE_TAGGER_MODEL = (Resolve-Path -LiteralPath $TaggerModel).Path
+                    New-Item -ItemType Directory -Path "$fixture\Photos" | Out-Null
+                    Copy-Item -LiteralPath "$TaggerSamples\chelsea.png","$TaggerSamples\dog.jpg" -Destination "$fixture\Photos"
+                    [IO.File]::WriteAllText("$fixture\Photos\unreadable.png", 'invalid image')
+                }
                 if ($ProjectPlugins) {
                     $settings.Remove('SUMAFILE_PLUGIN_ROOTS')
                     $settings.SUMAFILE_PLUGIN_PACKAGE_ROOT = "$fixture\profile\plugins"
@@ -239,7 +267,13 @@ function Invoke-DesktopScenario([string]$Name) {
         Write-Host "Running $Name"
         $window = Start-DesktopProbe $program @() (Split-Path -Parent $program) $settings
         if (-not $window.WaitForExit(1000 * $TimeoutSeconds)) { throw "$Name timed out. See $fixture\progress.json" }
-        if (-not (Test-Path -LiteralPath $result)) { throw "$Name exited with $($window.ExitCode) without a report" }
+        if ($window.ExitCode -eq 3) {
+            throw "$Name could not join ordinary writer mode. Finish any engine pilot runs before retrying. See $fixture"
+        }
+        if (-not (Test-Path -LiteralPath $result)) {
+            $code = '0x{0:X8}' -f $window.ExitCode
+            throw "$Name exited with $code without a report. See $fixture\state\startup.log and $fixture\progress.json"
+        }
         if (Test-Path -LiteralPath "$fixture\plugins.log") {
             Move-Item -LiteralPath "$fixture\plugins.log" -Destination "$evidence\plugins.log"
         }
@@ -288,7 +322,7 @@ try {
     Write-Host "Desktop results in $run"
     if (-not ('SumaFileTestFolders' -as [type])) { Add-Type -Path "$assets\Folders.cs" }
     if (-not $SkipBuild) {
-        Invoke-DesktopBuild cargo build --locked -p simplefile-service -p sumafile-remote-test-server
+        Invoke-DesktopBuild cargo build --locked -p simplefile-service
         if ($Scenario -contains 'Performance') { Invoke-DesktopBuild cargo build --release --locked -p simplefile-service }
         & "$PSScriptRoot\build-plugins.ps1"
         Invoke-DesktopBuild dotnet build src-winui/SimpleFile.sln -c Debug '-p:Optimize=true'

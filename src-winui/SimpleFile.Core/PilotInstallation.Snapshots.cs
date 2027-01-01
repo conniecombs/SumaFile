@@ -1,0 +1,232 @@
+using System.Security.Cryptography;
+using System.Text.Json;
+using SimpleFile.Core.Storage;
+using SimpleFile.Ipc;
+
+namespace SimpleFile.Core;
+
+internal sealed partial class PilotInstallation
+{
+    private PilotSelection SealProfiles(PilotSelection state, CancellationToken ct)
+    {
+        var evidence = state.Evidence.Select((owner, i) =>
+            ReadProfile(Profile(state.Members[i]), owner, state.Version, ct)).ToArray();
+        return state with { Evidence = evidence };
+    }
+
+    private void CheckProfiles(PilotSelection state, CancellationToken ct)
+    {
+        for (int i = 0; i < state.Evidence.Length; i++)
+        {
+            var owner = state.Evidence[i];
+            if (ReadProfile(Profile(state.Members[i]), owner, state.Version, ct) != owner)
+                throw new InvalidDataException("A profile changed while fenced.");
+        }
+    }
+
+    private const long SnapshotBudget = 128L * 1024 * 1024;
+    private const int SnapshotJobs = 4096;
+
+    private static string CatalogDigest(string profile)
+    {
+        using var file = FileRevision.OpenOrdinaryFile(Path.Combine(profile, "transfer-queue", "copy-index.db"));
+        if (!FileRevision.IsPlainInventoryFile(file.SafeFileHandle) || file.Length > SnapshotBudget)
+            throw new InvalidDataException("Unsupported catalog file.");
+        return Convert.ToHexString(SHA256.HashData(file));
+    }
+
+    private static PilotEvidence ReadProfile(string profile, PilotEvidence owner, int selectionVersion, CancellationToken ct,
+        TransferReplayCheckpoint? replay = null, string? liveCatalog = null)
+    {
+        var receipts = replay?.Receipts;
+        var queue = Path.Combine(profile, "transfer-queue");
+        using var pin = FileRevision.HoldCopyFolder(queue);
+        var files = TransferStorage.CheckpointedQueue(queue, SnapshotJobs);
+        if (Directory.EnumerateFileSystemEntries(profile, "copy-history.db-*").Any() ||
+            Directory.EnumerateFileSystemEntries(profile, "metadata.db-*").Any())
+            throw new InvalidDataException("A database checkpoint is incomplete.");
+        var tickets = files.ToHashSet(StringComparer.Ordinal);
+        var identities = new List<string>();
+        var stamps = new List<string> { "explorer." + owner.ExplorerFence };
+        long remaining = SnapshotBudget;
+        var history = new Dictionary<string, List<string>>(StringComparer.Ordinal);
+        Dictionary<string, PilotPreservedCopy>? reviews = null;
+        var locations = new PilotMoveLocations(profile);
+        var kept = new Dictionary<string, string>(StringComparer.Ordinal);
+        int catalog = 0, minTicket = 0, maxTicket = 0;
+        long jobs = -1;
+        // Read the history ledger before its tickets, but preserve the original
+        // ordinal digest order so earlier sealed snapshots still verify.
+        var queueStamps = new string[files.Length];
+        foreach (var (index, path) in files.Index().OrderByDescending(item => Path.GetFileName(item.Item) == "copy-index.db"))
+        {
+            ct.ThrowIfCancellationRequested();
+            var name = Path.GetFileName(path);
+            using var file = FileRevision.OpenOrdinaryFile(path);
+            if (!FileRevision.IsPlainInventoryFile(file.SafeFileHandle) || (remaining -= file.Length) < 0)
+                throw new InvalidDataException("Unsupported ticket file.");
+            if (name == "copy-index.db")
+            {
+                using var db = TransferStorage.OpenSnapshot(path, file, ct);
+                var version = TransferStorage.QueueVersion(db);
+                jobs = db.Scalar("SELECT jobs FROM profile WHERE id=1");
+                if (!TransferStorage.Catalog.Supports(version) || jobs is < 0 or > SnapshotJobs ||
+                    db.Scalar("SELECT high_water FROM profile WHERE id=1") != owner.CatalogWatermark ||
+                    db.Scalar("SELECT version FROM profile WHERE id=1") != owner.AdmissionVersion ||
+                    db.Scalar("SELECT frozen FROM profile WHERE id=1") != 1)
+                    throw new InvalidDataException("Catalog and engine watermarks differ.");
+                catalog = (int)version;
+                reviews = PilotPreservedCopy.Read(db, catalog, selectionVersion, receipts);
+                // Preservation adds four to the existing history/retention format.
+                CheckLedger(db, catalog > 4 ? catalog - 4 : catalog, history, receipts, locations);
+            }
+            // Rust leaves the zero-byte lease name behind. A live exclusive
+            // lease would have refused the read handle above.
+            else if (name.EndsWith(".busy", StringComparison.Ordinal) && file.Length == 0 &&
+                Guid.TryParseExact(name[..^5], "N", out var lease) && name == $"{lease:N}.busy" &&
+                tickets.Contains(Path.ChangeExtension(path, ".queue"))) { }
+            else if (name.EndsWith(".queue", StringComparison.Ordinal) &&
+                Guid.TryParseExact(name[..^6], "N", out var id) && name == $"{id:N}.queue")
+            {
+                using var db = TransferStorage.OpenSnapshot(path, file, ct);
+                var version = TransferStorage.QueueVersion(db);
+                var operation = id.ToString("N");
+                if (selectionVersion < PilotSelection.MinimumVersion(version))
+                    throw new InvalidDataException("Unknown ticket layout.");
+                LocalCopyReceipt? receipt = null;
+                if (receipts is not null)
+                {
+                    // Bind the replay result to this pinned ticket before hashing it.
+                    // This also checks that a move cannot masquerade as a copy.
+                    if (!receipts.TryGetValue(operation, out receipt))
+                        throw new InvalidDataException("Missing terminal receipt.");
+                    LocalCopyPilot.ValidateReceipt(profile, id, receipt, ct);
+                }
+                else if (!LocalCopyPilot.ReadProposal(profile, id, ct).Accepted)
+                    throw new InvalidDataException("Unknown or pending ticket.");
+                history.Remove(operation, out var actions);
+                if (reviews is not null && reviews.Remove(operation, out var review))
+                {
+                    if (actions is not null) throw new InvalidDataException("Unexpected history for an interrupted copy.");
+                    var publication = review.CheckTicket(db, version, profile, operation, receipt);
+                    if (publication is not null) stamps.Add(publication.Seal(profile, id, ref remaining, ct));
+                }
+                PilotExchangeSnapshot.State? pair = null;
+                if (version is 9 or 10)
+                {
+                    pair = PilotExchangeSnapshot.Read(db, actions ?? [], receipt, verifiedMove: version == 10);
+                    if (pair is { Undone: false })
+                        kept.Add(version == 10 ? $"move-{operation}.kept" : $"replace-{operation}.kept", pair.Original);
+                }
+                if (version == 11)
+                    PilotFolderSnapshot.Check(db, profile, id, actions, receipt, ct);
+                if (selectionVersion >= PilotSelection.VerifiedMoves)
+                    locations.Record(db, id, version, pair, actions);
+                // v7 has no retained object. The v10 Redo copy stays
+                // beside its destination, outside this profile.
+                if (version is not (7 or 10) && actions is not null && actions.Count % 2 == 1)
+                    kept.Add($"undo-{operation}.kept", actions[^1]);
+                minTicket = minTicket == 0 ? (int)version : Math.Min(minTicket, (int)version);
+                maxTicket = Math.Max(maxTicket, (int)version);
+                identities.Add(operation);
+            }
+            else throw new InvalidDataException("Unclassified queue entry.");
+            var digest = Convert.ToHexString(SHA256.HashData(file));
+            if (name == "copy-index.db" && liveCatalog is not null && liveCatalog != digest)
+                throw new InvalidDataException("The catalog changed during replay.");
+            queueStamps[index] = name + "." + digest;
+        }
+        stamps.AddRange(queueStamps);
+        if (reviews is not { Count: 0 } || history.Count != 0 || jobs != identities.Count ||
+            Fingerprint(identities) != owner.AcceptedSet)
+            throw new InvalidDataException("Captured work does not match the queue.");
+        locations.Seal(stamps, ref remaining, ct);
+        SealRetainedFiles(profile, kept, stamps, ref remaining, ct);
+        SealPassiveState(profile, catalog > 1 || maxTicket >= 5, replay, stamps, ref remaining, ct);
+        var work = Fingerprint(stamps);
+        if (receipts is not null)
+            return owner with { WorkDigest = work, CatalogVersion = catalog, MinTicketVersion = minTicket,
+                MaxTicketVersion = maxTicket };
+        if (work != owner.WorkDigest || catalog != owner.CatalogVersion ||
+            minTicket != owner.MinTicketVersion || maxTicket != owner.MaxTicketVersion)
+            throw new InvalidDataException("Profile changed after drain.");
+        using var marker = FileRevision.OpenOrdinaryFile(Path.Combine(profile, "local-copy.owner"));
+        if (!FileRevision.IsPlainInventoryFile(marker.SafeFileHandle) || marker.Length > remaining)
+            throw new InvalidDataException("Unsupported owner file.");
+        stamps.Add("local-copy.owner." + Convert.ToHexString(SHA256.HashData(marker)));
+        return owner with { StateDigest = Fingerprint(stamps) };
+    }
+
+    private static void SealRetainedFiles(string profile, Dictionary<string, string> kept,
+        List<string> stamps, ref long remaining, CancellationToken ct)
+    {
+        var held = Directory.EnumerateFileSystemEntries(profile, "*.kept").Take(kept.Count + 1)
+            .Order(StringComparer.Ordinal).ToArray();
+        if (held.Length != kept.Count) throw new InvalidDataException("Missing or orphaned history files.");
+        foreach (var path in held)
+        {
+            ct.ThrowIfCancellationRequested();
+            var name = Path.GetFileName(path);
+            using var file = FileRevision.OpenOrdinaryFile(path);
+            if (!kept.TryGetValue(name, out var revision) || FileRevision.ViewerVersion(file) != revision ||
+                !FileRevision.IsPlainInventoryFile(file.SafeFileHandle) || (remaining -= file.Length) < 0)
+                throw new InvalidDataException("Unverified retained history file.");
+            stamps.Add(name + "." + revision + "." + Convert.ToHexString(SHA256.HashData(file)));
+        }
+    }
+
+    private static void SealPassiveState(string profile, bool requireProjection,
+        TransferReplayCheckpoint? replay, List<string> stamps, ref long remaining, CancellationToken ct)
+    {
+        // Preserve passive user state. No recovery, projection, schema writes
+        // or backup restoration are permitted while testing a generation.
+        var hasWorkspace = false;
+        var readableWorkspace = false;
+        foreach (var name in new[] { "copy-history.db", PilotWorkspaceCheckpoint.FileName,
+            PilotWorkspaceCheckpoint.BackupFileName, "metadata.db" })
+        {
+            var path = Path.Combine(profile, name);
+            try { _ = File.GetAttributes(path); }
+            catch (FileNotFoundException) when (name != "copy-history.db" || !requireProjection) { continue; }
+            using var file = FileRevision.OpenOrdinaryFile(path);
+            if (!FileRevision.IsPlainInventoryFile(file.SafeFileHandle) || (remaining -= file.Length) < 0)
+                throw new InvalidDataException("Unsupported state file.");
+            if (name == "copy-history.db" && replay is not null)
+            {
+                using var db = TransferStorage.OpenSnapshot(path, file, ct);
+                replay.Verify(db, requireProjection);
+            }
+            if (name == "metadata.db") UpdateSettingsCheckpoint.Verify(path, ct);
+            if (name is PilotWorkspaceCheckpoint.FileName or PilotWorkspaceCheckpoint.BackupFileName)
+            {
+                hasWorkspace = true;
+                readableWorkspace |= PilotWorkspaceCheckpoint.CanReadForTrial(profile, file,
+                    name == PilotWorkspaceCheckpoint.BackupFileName);
+            }
+            stamps.Add(name + "." + Convert.ToHexString(SHA256.HashData(file)));
+        }
+        if (hasWorkspace && !readableWorkspace)
+            throw new InvalidDataException("Cannot read either saved workspace.");
+    }
+
+    private static void CheckLedger(LocalDatabase db, int version, Dictionary<string, List<string>> history,
+        IReadOnlyDictionary<string, LocalCopyReceipt>? receipts, PilotMoveLocations locations)
+    {
+        // The live engine verifies the original checksum even for retained
+        // bodies. Count those exact rows without relying on SQLite JSON1.
+        int retained = 0;
+        using var changes = db.Prepare("SELECT body,operation,seq FROM changes WHERE phase=2");
+        while (changes.Read())
+        {
+            locations.SetOrder(changes.Text(1), changes.Long(2));
+            using var json = JsonDocument.Parse(changes.Text(0));
+            if (json.RootElement.TryGetProperty("retained", out _)) retained++;
+        }
+        var compacted = db.Scalar("SELECT count(*) FROM pragma_table_info('profile') WHERE name='compacted'");
+        if (version >= 3 ? compacted != 1 || retained == 0 || db.Scalar("SELECT compacted FROM profile WHERE id=1") != retained
+                         : compacted != 0 || retained != 0)
+            throw new InvalidDataException("Incompatible retention ledger.");
+
+        TransferHistoryLedger.Verify(db, version, receipts, history);
+    }
+}

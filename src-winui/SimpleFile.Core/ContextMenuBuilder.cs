@@ -6,7 +6,7 @@ public enum ContextMenuKind
     Divider,
 }
 
-public sealed class ContextMenuEntry
+public sealed record ContextMenuEntry
 {
     public ContextMenuKind Kind { get; init; } = ContextMenuKind.Item;
     public string Id { get; init; } = "";
@@ -25,7 +25,10 @@ public sealed class ContextMenuEntry
     public IReadOnlyList<ContextMenuEntry> Children { get; init; } = [];
 }
 
-public sealed record PluginContextMenuGroup(string PluginId, string Label, IReadOnlyList<PluginContextMenuItem> Items);
+public sealed record PluginContextMenuGroup(string PluginId, string Label, IReadOnlyList<PluginContextMenuItem> Items)
+{
+    public string PluginName { get; init; } = PluginId;
+}
 
 public sealed record PluginContextMenuItem(string HostCommandId, string Label, string When);
 
@@ -94,8 +97,7 @@ public sealed class ContextMenuRequest
 /// </summary>
 public static class ContextMenuBuilder
 {
-    public static IReadOnlyList<ContextMenuEntry> Build(ContextMenuRequest request) =>
-        VisibleEntries(BuildAll(request));
+    public static IReadOnlyList<ContextMenuEntry> Build(ContextMenuRequest request) => Build(request, null);
 
     /// <summary>
     /// The menu arranged as the user's layout says. Every item is still built here with its rules; the layout only
@@ -105,9 +107,8 @@ public static class ContextMenuBuilder
     {
         var built = BuildAll(request);
         var menu = ContextMenuLayout.MenuFor(request);
-        return layout?.MenuEntries(menu) is { } saved
-            ? VisibleEntries(ContextMenuLayout.Arrange(built, menu, saved, layout.OfferedMenuItems))
-            : VisibleEntries(built);
+        var arranged = ContextMenuLayout.Arrange(built, menu, layout?.MenuEntries(menu), layout?.OfferedMenuItems ?? []);
+        return VisibleEntries(ContextMenuTasks.Present(arranged));
     }
 
     /// <summary>Every item of the request's menu with its rules, hidden ones included, before any is left out.</summary>
@@ -358,6 +359,7 @@ public static class ContextMenuBuilder
     public static IReadOnlyList<ContextMenuEntry> VisibleEntries(IEnumerable<ContextMenuEntry> source)
     {
         var visible = new List<ContextMenuEntry>();
+        List<ContextMenuEntry>? inspectCommands = null;
         foreach (var entry in source)
         {
             if (entry.Kind == ContextMenuKind.Divider)
@@ -375,30 +377,32 @@ public static class ContextMenuBuilder
                 continue;
             }
 
-            if (entry.Children.Count > 0)
+            if (entry.Children.Count == 0)
             {
-                var children = VisibleEntries(entry.Children);
-                if (children.Count == 0)
-                {
-                    continue;
-                }
-
-                visible.Add(new ContextMenuEntry
-                {
-                    Kind = entry.Kind,
-                    Id = entry.Id,
-                    Label = entry.Label,
-                    Shortcut = entry.Shortcut,
-                    IconGlyph = entry.IconGlyph,
-                    CommandParameter = entry.CommandParameter,
-                    Disabled = entry.Disabled,
-                    UnavailableReason = entry.UnavailableReason,
-                    Children = children,
-                });
+                visible.Add(entry);
                 continue;
             }
 
-            visible.Add(entry);
+            var children = VisibleEntries(entry.Children);
+            if (children.Count == 0)
+            {
+                continue;
+            }
+
+            // Keep each plugin in the saved layout. Only visible siblings share the first Inspect slot.
+            if (entry.Label == "Inspect" && entry.Id.StartsWith(ContextMenuLayout.PluginGroupPrefix, StringComparison.Ordinal))
+            {
+                if (inspectCommands is null)
+                {
+                    inspectCommands = [];
+                    visible.Add(entry with { Children = inspectCommands });
+                }
+
+                inspectCommands.AddRange(children);
+                continue;
+            }
+
+            visible.Add(entry with { Children = children });
         }
 
         while (visible.Count > 0 && visible[^1].Kind == ContextMenuKind.Divider)
@@ -545,7 +549,7 @@ public static class ContextMenuBuilder
                 .ToList();
             yield return new ContextMenuEntry
             {
-                Id = $"ctx-plugin-menu:{group.PluginId}",
+                Id = ContextMenuLayout.PluginGroupPrefix + group.PluginId,
                 Label = group.Label,
                 Hidden = children.All(child => child.Hidden),
                 Children = children,

@@ -1,7 +1,6 @@
-#requires -Version 5.1
+#requires -Version 7
 # Generic Windows Credential Manager targets for the smokes, which must clean up what the app under test wrote even
-# when the app itself crashed or was killed. Windows PowerShell 5.1 has no Credential Manager cmdlet, so this goes
-# through advapi32 directly. Dot-source it: `. scripts/lib/credentials.ps1`.
+# when the app itself crashed or was killed. Use advapi32 directly to avoid third-party modules.
 
 if (-not ('SumaFile.Smoke.CredentialNative' -as [type])) {
     Add-Type -Namespace SumaFile.Smoke -Name CredentialNative -MemberDefinition @'

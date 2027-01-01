@@ -136,7 +136,7 @@ internal interface INavigationSmokeProbe
     Task ReturnToFolderAsync(PaneId pane);
     void SetOmnibarMode(OmnibarMode mode, bool focus);
     string? TabId(object? tag);
-    string? BreadcrumbPath(object? tag);
+    string? PrimaryBreadcrumbPath(object? tag);
     string? BranchFolder(object? tag);
 }
 
@@ -165,17 +165,15 @@ internal interface ICommandsSmokeProbe
     bool CommandPaletteOpen { get; }
     Border CommandPalettePanel { get; }
     IReadOnlyList<AppCommand> PaletteCommands { get; }
-    Button PrimaryMoreButton { get; }
+    MenuFlyoutItem? ClassicMenuEntry(string id, bool pinned = false);
+    Task InvokeClassicEntryAsync(MenuFlyoutItem item);
     IReadOnlyDictionary<string, FrameworkElement> PrimaryToolbarActionElements { get; }
-    IReadOnlySet<string> PrimaryToolbarOverflow { get; }
     PrimaryToolbarView PrimaryToolbarPanel { get; }
     void ApplyCommandSurfaceLayout();
     ContextMenuRequest BuildContextMenuRequest(IReadOnlyList<FileRow> selected,
         IReadOnlyCollection<string>? overflowedToolbarIds = null, bool forWhenOnly = false);
     void CloseCommandPalette();
-    void OnGeneratedToolbarCommandClick(object sender, RoutedEventArgs e);
     void OpenCommandPalette(string initialQuery = "");
-    bool PluginToolbarWhenAllows(string actionId, ref ContextMenuRequest? request);
     void RefreshCommandPalette(string query);
     Task RunAppCommandAsync(string id);
     Task RunKeyboardShortcutAsync(string commandId);
@@ -185,6 +183,7 @@ internal interface ICommandsSmokeProbe
 internal interface IFilesSmokeProbe
 {
     AdvancedRenameDialog? AdvancedRenameWindow { get; }
+    SettingsWindowHost SettingsHost { get; }
     FileOperationDialogService FileOperationDialogs { get; }
     Task<UnpackCollisionAnswer?> AskAboutUnpackCollisionsAsync(int folders, UnpackCollisions collisions);
     Task ExportFileListAsync(Func<Action<string>>? beginCopy = null);

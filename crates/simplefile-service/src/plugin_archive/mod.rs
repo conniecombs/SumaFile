@@ -32,7 +32,7 @@ use std::sync::{Arc, LazyLock, Mutex};
 use std::time::Duration;
 
 pub const PLUGIN_HANDSHAKE_METHOD: &str = "plugin.handshake";
-pub const PLUGIN_SDK_VERSION: &str = "1.1.0";
+pub const PLUGIN_SDK_VERSION: &str = "1.2.0";
 const CANCEL_METHOD: &str = "cancel";
 const MAX_PIPE_NAME_LEN: usize = 200;
 const PLUGIN_ID_GRAMMAR: &str = "^[a-z0-9][a-z0-9.-]{1,63}$";

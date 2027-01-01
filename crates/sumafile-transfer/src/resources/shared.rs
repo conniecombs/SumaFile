@@ -39,6 +39,7 @@ fn coordination_error(error: io::Error) -> String {
 
 fn open(path: &Path) -> io::Result<File> {
     let create = || {
+        // crash-point: a per-user control file for shared resource limits.
         OpenOptions::new()
             .read(true)
             .write(true)
@@ -48,6 +49,7 @@ fn open(path: &Path) -> io::Result<File> {
     };
     match create() {
         Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            // crash-point: profile directory for shared budgets, outside the transfer tree.
             fs::create_dir_all(path.parent().expect("a budget path has a parent"))?;
             create()
         }
@@ -265,6 +267,7 @@ fn grant(directory: &Path, wanted: usize, own_rate: usize) -> io::Result<Grant> 
     let amount = wanted.max(RATE_MIN_TURN).min(slice);
     let cost = (amount as u64 * 1_000_000).div_ceil(rate);
     file.rewind()?;
+    // crash-point: pacing.bin contains only a bounded time debt in the user's profile.
     file.write_all(&now.saturating_add(debt).saturating_add(cost).to_le_bytes())?;
     Ok(Grant::Bytes(amount, Duration::from_micros(debt)))
 }

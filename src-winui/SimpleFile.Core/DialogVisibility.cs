@@ -108,16 +108,22 @@ public static class DialogVisibility
     private static string Units(double value) => Math.Round(value, MidpointRounding.AwayFromZero).ToString("0", CultureInfo.InvariantCulture);
 
     /// <summary>
-    /// What the looks at the open dialogs found. A dialog is looked at many times while it is open, and a finding
-    /// counts once two looks in a row at the same dialog made it: a dialog opens a little larger than it stays and
-    /// a section slides open, so one look can see a control in a place it only passes through.
+    /// A finding must persist across observations of the same dialog. The timer and a dialog's opening
+    /// check can both see the same animation frame, before the control slides into place.
     /// </summary>
     public sealed class Looks
     {
+        // Shorter than both the 150 ms hold and the 250 ms timer. A clean look always breaks the streak.
+        private const int ConfirmationMs = 100;
+        private readonly Func<long> _milliseconds;
         private readonly Dictionary<object, Seen> _dialogs = new(ReferenceEqualityComparer.Instance);
         private readonly List<Seen> _inOrder = [];
         private readonly List<string> _findings = [];
         private readonly HashSet<string> _told = new(StringComparer.Ordinal);
+
+        public Looks() : this(static () => Environment.TickCount64) { }
+
+        internal Looks(Func<long> milliseconds) => _milliseconds = milliseconds;
 
         /// <summary>The findings that count, each as "title: finding", in the order they first counted.</summary>
         public IReadOnlyList<string> Findings => _findings;
@@ -125,15 +131,15 @@ public static class DialogVisibility
         /// <summary>How many dialogs were looked at.</summary>
         public int Dialogs => _inOrder.Count;
 
-        /// <summary>How many of them were looked at twice or more, which is what a finding takes.</summary>
-        public int DialogsLookedAtTwice => _inOrder.Count(seen => seen.Count >= 2);
+        /// <summary>Dialogs observed over at least the confirmation interval.</summary>
+        public int DialogsLookedAtTwice => _inOrder.Count(seen => seen.Covered);
 
         /// <summary>The titles of those, each once, in the order they were first looked at.</summary>
         public IReadOnlyList<string> TitlesLookedAtTwice =>
-            [.. _inOrder.Where(seen => seen.Count >= 2).Select(seen => seen.Title).Distinct(StringComparer.Ordinal)];
+            [.. _inOrder.Where(seen => seen.Covered).Select(seen => seen.Title).Distinct(StringComparer.Ordinal)];
 
         /// <summary>The controls held to the rules: the most any one look found in each dialog looked at twice.</summary>
-        public int Controls => _inOrder.Where(seen => seen.Count >= 2).Sum(seen => seen.Controls);
+        public int Controls => _inOrder.Where(seen => seen.Covered).Sum(seen => seen.Controls);
 
         /// <summary>
         /// One look at <paramref name="dialog"/>: what it found, and how many controls it held to the rules.
@@ -142,33 +148,41 @@ public static class DialogVisibility
         {
             ArgumentNullException.ThrowIfNull(dialog);
             ArgumentNullException.ThrowIfNull(findings);
+            var now = _milliseconds();
             if (!_dialogs.TryGetValue(dialog, out var seen))
             {
-                seen = new Seen(string.IsNullOrWhiteSpace(title) ? "A dialog without a title" : title.Trim());
+                seen = new Seen(string.IsNullOrWhiteSpace(title) ? "A dialog without a title" : title.Trim(), now);
                 _dialogs.Add(dialog, seen);
                 _inOrder.Add(seen);
             }
 
+            // Carry forward the first observation of each uninterrupted finding. Comparing only
+            // adjacent timestamps would miss a real defect when observations are frequent.
+            var current = new Dictionary<string, long>(StringComparer.Ordinal);
             foreach (var finding in findings)
             {
-                if (seen.Last.Contains(finding) && _told.Add(seen.Title + ": " + finding))
+                var since = seen.Since.GetValueOrDefault(finding, now);
+                current[finding] = since;
+                if (now - since >= ConfirmationMs && _told.Add(seen.Title + ": " + finding))
                 {
                     _findings.Add(seen.Title + ": " + finding);
                 }
             }
 
-            seen.Last = new HashSet<string>(findings, StringComparer.Ordinal);
-            seen.Count++;
+            seen.Since = current;
+            seen.Covered = now - seen.FirstLook >= ConfirmationMs;
             seen.Controls = Math.Max(seen.Controls, controls);
         }
 
-        private sealed class Seen(string title)
+        private sealed class Seen(string title, long firstLook)
         {
             public string Title { get; } = title;
 
-            public HashSet<string> Last { get; set; } = [];
+            public long FirstLook { get; } = firstLook;
 
-            public int Count { get; set; }
+            public Dictionary<string, long> Since { get; set; } = new(StringComparer.Ordinal);
+
+            public bool Covered { get; set; }
 
             public int Controls { get; set; }
         }

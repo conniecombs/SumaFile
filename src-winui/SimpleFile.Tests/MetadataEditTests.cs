@@ -1,4 +1,3 @@
-using System.Runtime.InteropServices;
 using SimpleFile.Core;
 using Xunit;
 
@@ -175,12 +174,9 @@ public sealed class MetadataEditTests : IDisposable
     public void HardLinksAreExplicitlyRefused()
     {
         var file = Make("a");
-        Assert.True(CreateHardLinkW(Path.Combine(_root.FullName, "b"), file, IntPtr.Zero));
+        NtfsTestFile.Link(Path.Combine(_root.FullName, "b"), file);
         Assert.Contains("hard links", Assert.Throws<IOException>(() => Plan(new(), file)).Message);
     }
-
-    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, ExactSpelling = true)]
-    private static extern bool CreateHardLinkW(string path, string existing, IntPtr security);
 
     [Theory]
     [InlineData("+02:00", 7200)]

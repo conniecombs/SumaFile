@@ -102,7 +102,10 @@ internal sealed partial class UiSmokeDriver
         await SmokeCheckListAsync(await SmokeDetailsListAsync(_panes.PrimaryDetailsFileList), false);
         await SmokeCheckListAsync(await SmokeDetailsListAsync(_panes.SecondaryDetailsFileList), false);
         await Task.Delay(350);
-        SmokeAssert(_navigation.OmnibarHost.ActualWidth >= _navigation.OmnibarHost.MinWidth - 1, "Toolbar actions squeezed the omnibar below its minimum width");
+        SmokeAssert(_navigation.OmnibarHost.ActualWidth >= _navigation.OmnibarHost.MinWidth - 1, "Navigation squeezed the magic box below its minimum width");
+        var navigation = _commands.PrimaryToolbarPanel;
+        SmokeAssert(navigation.ActionsHost.Children.SequenceEqual(new UIElement[] { navigation.DualPaneToggleButton, navigation.ViewButton })
+            && navigation.MoreButton.Visibility == Visibility.Collapsed, "Expected only Second pane and View beside the magic box");
         await SmokeCaptureAsync(_layout.RootGrid, Path.Combine(root, "workspace-polish.png"));
         workspace.SetFilterQuery(PaneId.Primary, "");
         workspace.Settings.PreviewVisible = false;

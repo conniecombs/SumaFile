@@ -158,6 +158,10 @@
                Description="Summarize the selection or folder by file extension and size.">
         <ComponentGroupRef Id="FileMixPluginFiles" />
       </Feature>
+      <Feature Id="IntelligentAutoTagger" Title="Intelligent Auto-Tagger" Level="2" AllowAdvertise="no"
+               Description="Suggest image tags locally. Requires a separate SigLIP 2 model pack.">
+        <ComponentGroupRef Id="IntelligentAutoTaggerPluginFiles" />
+      </Feature>
     </Feature>
   </Product>
 </Wix>

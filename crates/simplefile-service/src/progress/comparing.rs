@@ -565,7 +565,7 @@ fn read_folder(folder: &Folder, shared: &Shared<'_>) -> Option<Vec<Folder>> {
                 let entry =
                     entry.map_err(|error| Failure::io("Read directory", &folder.source, error))?;
                 let name = entry.file_name();
-                if counted.contains(&name) {
+                if sumafile_transfer::paths::is_recovery_name(&name) || counted.contains(&name) {
                     continue;
                 }
                 let path = entry.path();
@@ -855,6 +855,20 @@ mod tests {
             at(0),
         );
         pair
+    }
+
+    #[test]
+    fn recovery_names_are_omitted_from_both_sides_of_automatic_comparisons() {
+        let pair = Pair::new("recovery_names");
+        let prefix = ".sumafile-0123456789abcdef0123456789abcdef";
+        pair.file(&format!("src/album/{prefix}.undo"), 123, at(0));
+        pair.file(&format!("out/album/{prefix}.original"), 456, at(0));
+        pair.file(&format!("src/album/{prefix}.undo.txt"), 78, at(0));
+        pair.file("out/album/film.ready", 9, at(0));
+        let found = pair.compare(&["album"]).unwrap();
+        let counts = &found.items[0].counts;
+        assert_eq!((counts.missing.files, counts.missing.bytes), (1, 78));
+        assert_eq!((counts.only_there.files, counts.only_there.bytes), (1, 9));
     }
 
     #[test]

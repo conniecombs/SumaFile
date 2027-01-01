@@ -31,3 +31,30 @@ function Stop-SumaFileSmokeChildren {
         finally { $child.Dispose() }
     }
 }
+
+# The package verifier removes its scratch profile even when launch fails.
+# Report only process state and timing markers. Exception text, paths and
+# plugin output in that profile do not belong in a release log.
+function Get-SumaFileLaunchStatus {
+    param([System.Diagnostics.Process]$Application, [string]$DataDirectory)
+    $state = 'process not observed'
+    if ($Application) {
+        $state = 'process running'
+        if ($Application.HasExited) {
+            $state = 'process exited'
+            try { $state += " with code $($Application.ExitCode)" } catch { } # May predate our handle.
+        }
+    }
+    $stage = 'no timing marker'
+    try {
+        $log = Get-Item -LiteralPath (Join-Path $DataDirectory 'startup-timing.log') -ErrorAction Stop
+        if (!$log.PSIsContainer -and !($log.Attributes -band [IO.FileAttributes]::ReparsePoint) -and $log.Length -le 2MB) {
+            foreach ($line in Get-Content -LiteralPath $log.FullName -Tail 64 -ErrorAction Stop) {
+                if ($line -cmatch '^\[[0-9T:.+-]+\] ((?:MainWindow|BackendSession)\.[A-Za-z0-9.-]{1,96}) total_ms=[0-9]') {
+                    $stage = $Matches[1]
+                }
+            }
+        }
+    } catch { } # An unavailable log must not hide the original failure.
+    return "$state, $stage"
+}

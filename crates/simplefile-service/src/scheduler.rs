@@ -318,8 +318,8 @@ where
 #[cfg(test)]
 mod tests {
     use super::{
-        BlockingScheduler, MediaLane, DEFAULT_TRANSFER_PERMITS, MEDIA_PREVIEW_PERMITS,
-        MEDIA_THUMBNAIL_PERMITS, MEDIA_VIDEO_PERMITS,
+        BlockingScheduler, MediaLane, MEDIA_PREVIEW_PERMITS, MEDIA_THUMBNAIL_PERMITS,
+        MEDIA_VIDEO_PERMITS,
     };
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::{mpsc, Arc};
@@ -337,11 +337,34 @@ mod tests {
     /// The app's queue decides how many tasks run, and a paused task keeps
     /// its place here while the app starts another: the service's own limit
     /// is a backstop above both.
-    #[test]
-    fn default_allows_eight_concurrent_transfer_jobs() {
+    #[tokio::test]
+    async fn default_transfer_capacity_matches_the_app_queue() {
+        let limits: serde_json::Value =
+            serde_json::from_str(include_str!("../../../ipc/fixtures/transfer-limits.json"))
+                .unwrap();
+        let slots = limits["serviceSlots"].as_u64().unwrap() as usize;
+        assert!(limits["defaultActive"].as_u64().unwrap() < slots as u64);
         let scheduler = BlockingScheduler::default();
-        assert_eq!(scheduler.transfer.available_permits(), 8);
-        assert_eq!(DEFAULT_TRANSFER_PERMITS, 8);
+        assert_eq!(scheduler.transfer.available_permits(), slots);
+        let mut held = Vec::new();
+        for _ in 0..slots {
+            held.push(scheduler.acquire_transfer().await.unwrap());
+        }
+        let waiting = scheduler.acquire_transfer();
+        tokio::pin!(waiting);
+        tokio::select! {
+            biased;
+            _ = &mut waiting => panic!("an extra transfer bypassed the service limit"),
+            () = std::future::ready(()) => {}
+        }
+        drop(held.pop());
+        let next = tokio::time::timeout(Duration::from_secs(2), waiting)
+            .await
+            .expect("a released slot must wake the next transfer")
+            .unwrap();
+        assert_eq!(scheduler.transfer.available_permits(), 0);
+        drop((next, held));
+        assert_eq!(scheduler.transfer.available_permits(), slots);
     }
 
     /// A thumbnail the media process makes waits on that process, not on a

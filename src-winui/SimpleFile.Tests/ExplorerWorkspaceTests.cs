@@ -1531,6 +1531,52 @@ public class ExplorerWorkspaceTests
     // budget could have cut when the budget is DecorationPendingBudget, which a test with a pending source waits in full.
     private static readonly TimeSpan DecorationPendingBudget = TimeSpan.FromSeconds(2);
 
+    // Capture the first pending request before starting the newer one. Completing just the fake
+    // provider does not mean the coordinator has finished deciding whether to call the workspace.
+    private static Task ObserveNextPendingDecoration(ExplorerWorkspace workspace, Action? beforePublish = null)
+    {
+        var pending = new TaskCompletionSource<Task>(TaskCreationOptions.RunContinuationsAsynchronously);
+        workspace.RowDecorations.ObservePending = task =>
+        {
+            workspace.RowDecorations.ObservePending = null;
+            pending.TrySetResult(task);
+            beforePublish?.Invoke();
+        };
+        return pending.Task.Unwrap();
+    }
+
+    private static async Task WaitForDecorationAsync(Task completion, string operation)
+    {
+        try
+        {
+            await completion.WaitAsync(TimeSpan.FromSeconds(15));
+        }
+        catch (TimeoutException error)
+        {
+            throw new TimeoutException($"Still waiting for row decorations after 15 seconds ({operation}).", error);
+        }
+    }
+
+    private static async Task WaitForBadgeAsync(ExplorerWorkspace workspace, ExplorerPane pane, string path, string badge)
+    {
+        var shown = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        void Check(object? sender, EventArgs args)
+        {
+            lock (workspace.Gate)
+            {
+                if (pane.Decorations.For(path)?.Text == badge) shown.TrySetResult();
+            }
+        }
+
+        workspace.Changed += Check;
+        try
+        {
+            Check(null, EventArgs.Empty);
+            await WaitForDecorationAsync(shown.Task, $"showing '{badge}' on {path} in {pane.Id}");
+        }
+        finally { workspace.Changed -= Check; }
+    }
+
     private static (FakeExplorerBackend Backend, ExplorerWorkspace Workspace, FakeRowDecorationSource Source) DecoratedWorkspace(
         TimeSpan budget,
         bool ready = true,
@@ -1583,26 +1629,28 @@ public class ExplorerWorkspaceTests
     [Fact]
     public async Task LateDecorations_ForAnOlderNavigation_AreDropped()
     {
-        // The home navigation waits the budget in full (its only source is pending); the Desktop one must show its
-        // instant answer, so the budget leaves it ample time to start on a loaded pool.
-        var (_, workspace, source) = DecoratedWorkspace(DecorationPendingBudget);
+        var (_, workspace, source) = DecoratedWorkspace(TimeSpan.Zero);
+        var processed = ObserveNextPendingDecoration(workspace);
         var slowHome = new TaskCompletionSource<FolderDecorationBatch?>(TaskCreationOptions.RunContinuationsAsynchronously);
-        source.Handler = (pluginId, folder, _, _) => PathRules.PathsEqual(folder, DecoratedHome)
-            ? slowHome.Task
-            : Task.FromResult<FolderDecorationBatch?>(
-                FakeRowDecorationSource.Batch(pluginId, [(@"C:\Users\test\Desktop\shot.png", "D")]));
+        var desktop = new TaskCompletionSource<FolderDecorationBatch?>(TaskCreationOptions.RunContinuationsAsynchronously);
+        source.Handler = (_, folder, _, _) => PathRules.PathsEqual(folder, DecoratedHome) ? slowHome.Task : desktop.Task;
 
         await workspace.NavigatePaneAsync(PaneId.Primary, DecoratedHome);
         Assert.Null(workspace.Primary.Decorations.For(DecoratedNotes));
 
-        await workspace.NavigatePaneAsync(PaneId.Primary, @"C:\Users\test\Desktop");
+        await workspace.NavigatePaneAsync(PaneId.Primary, DecoratedDesktop);
+        const string shot = @"C:\Users\test\Desktop\shot.png";
+        desktop.SetResult(FakeRowDecorationSource.Batch("com.a", [(shot, "D")]));
+        await WaitForBadgeAsync(workspace, workspace.Primary, shot, "D");
         var desktopDecorations = workspace.Primary.Decorations;
-        Assert.Equal("D", desktopDecorations.For(@"C:\Users\test\Desktop\shot.png")?.Text);
         var version = workspace.Primary.ContentVersion;
 
+        Assert.False(processed.IsCompleted);
         slowHome.SetResult(FakeRowDecorationSource.Batch("com.a", [(DecoratedNotes, "late")], "com.a:inRepository"));
-        await Task.Delay(200);
+        await WaitForDecorationAsync(processed, "old Home navigation after Desktop opened");
 
+        Assert.Equal(DecoratedDesktop, workspace.Primary.Path);
+        Assert.Equal("D", workspace.Primary.Decorations.For(shot)?.Text);
         Assert.Same(desktopDecorations, workspace.Primary.Decorations);
         Assert.Equal(version, workspace.Primary.ContentVersion);
         Assert.Null(workspace.Primary.Decorations.For(DecoratedNotes));
@@ -1618,30 +1666,68 @@ public class ExplorerWorkspaceTests
         await workspace.NavigatePaneAsync(PaneId.Primary, DecoratedHome);
         Assert.Equal("M", workspace.Primary.Decorations.For(DecoratedNotes)?.Text);
 
+        var processed = ObserveNextPendingDecoration(workspace);
         var older = new TaskCompletionSource<FolderDecorationBatch?>(TaskCreationOptions.RunContinuationsAsynchronously);
         var newer = new TaskCompletionSource<FolderDecorationBatch?>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var firstStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var secondStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var calls = 0;
-        source.Handler = (_, _, _, _) => Interlocked.Increment(ref calls) == 1 ? older.Task : newer.Task;
+        source.Handler = (_, _, _, _) =>
+        {
+            var firstCall = Interlocked.Increment(ref calls) == 1;
+            (firstCall ? firstStarted : secondStarted).TrySetResult();
+            return firstCall ? older.Task : newer.Task;
+        };
 
         var first = workspace.InvalidateDecorationsAsync();
-        await WaitUntilAsync(() => Volatile.Read(ref calls) == 1);
+        await WaitForDecorationAsync(firstStarted.Task, "starting the first Home refresh");
         var second = workspace.InvalidateDecorationsAsync();
-        await first.WaitAsync(TimeSpan.FromSeconds(1));
-        await second.WaitAsync(TimeSpan.FromSeconds(5));
+        await WaitForDecorationAsync(first, "cancelling the first Home refresh");
+        await WaitForDecorationAsync(second, "publishing the second Home refresh");
+        await WaitForDecorationAsync(secondStarted.Task, "starting the second Home refresh");
         Assert.Equal(2, Volatile.Read(ref calls));
         Assert.False(newer.Task.IsCompleted);
 
         newer.SetResult(FakeRowDecorationSource.Batch("com.a", [(DecoratedNotes, "newer")]));
-        await WaitUntilAsync(() => workspace.Primary.Decorations.For(DecoratedNotes)?.Text == "newer");
+        await WaitForBadgeAsync(workspace, workspace.Primary, DecoratedNotes, "newer");
         var applied = workspace.Primary.Decorations;
         var version = workspace.Primary.ContentVersion;
 
+        Assert.False(processed.IsCompleted);
         older.SetResult(FakeRowDecorationSource.Batch("com.a", [(DecoratedNotes, "older")]));
-        await Task.Delay(200);
+        await WaitForDecorationAsync(processed, "old Home refresh after the newer badge appeared");
 
+        Assert.Equal(DecoratedHome, workspace.Primary.Path);
+        Assert.Equal("newer", workspace.Primary.Decorations.For(DecoratedNotes)?.Text);
         Assert.Same(applied, workspace.Primary.Decorations);
         Assert.Equal(version, workspace.Primary.ContentVersion);
         Assert.Equal(1, backend.ListDirectoryCalls);
+    }
+
+    [Fact]
+    public async Task LateDecorations_AlreadyDispatchedBeforeCancellation_CannotReplaceANewerBadge()
+    {
+        var (_, workspace, source) = DecoratedWorkspace(DecorationPendingBudget);
+        await workspace.NavigatePaneAsync(PaneId.Primary, DecoratedHome);
+        var pane = workspace.Primary;
+        var navigation = pane.NavigationToken;
+        var request = pane.AppliedDecorationRequest;
+        var stale = PaneDecorations.Merge(DecoratedHome, ["com.a"],
+            [FakeRowDecorationSource.Batch("com.a", [(DecoratedNotes, "stale")], "com.a:obsolete")]);
+
+        source.Results["com.a"] = FakeRowDecorationSource.Batch("com.a", [(DecoratedNotes, "current")]);
+        await workspace.InvalidateDecorationsAsync();
+        await WaitForBadgeAsync(workspace, pane, DecoratedNotes, "current");
+        Assert.True(pane.AppliedDecorationRequest > request);
+        var version = pane.ContentVersion;
+
+        // A callback may have crossed the coordinator's cancellation check before the refresh.
+        workspace.ApplyLateDecorations(PaneId.Primary, navigation, request, DecoratedHome, stale);
+
+        Assert.Equal(DecoratedHome, pane.Path);
+        Assert.Equal("current", pane.Decorations.For(DecoratedNotes)?.Text);
+        Assert.DoesNotContain("com.a:obsolete", pane.Decorations.FolderFlags);
+        Assert.Equal(version, pane.ContentVersion);
     }
 
     [Fact]
@@ -1759,34 +1845,32 @@ public class ExplorerWorkspaceTests
     [Fact]
     public async Task PublishedListing_AskedBeforeTheGenerationChanged_IsDecoratedAgain()
     {
-        // Short on purpose: the navigation waits the budget out (com.a is pending), and com.b's instant answer is only
-        // awaited with WaitUntilAsync, so it may land in the re-decoration's result or in its late merge.
-        var (backend, workspace, sourceA) = DecoratedWorkspace(TimeSpan.FromMilliseconds(300), true, "com.a");
-        var aCalled = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        // Change the plugin set as soon as the coordinator defers A, before the listing is published.
+        // The test no longer needs to beat the listing's time budget on a busy thread pool.
+        var (backend, workspace, sourceA) = DecoratedWorkspace(TimeSpan.Zero, true, "com.a");
         var aResult = new TaskCompletionSource<FolderDecorationBatch?>(TaskCreationOptions.RunContinuationsAsynchronously);
-        sourceA.Handler = (_, _, _, _) =>
-        {
-            aCalled.TrySetResult();
-            return aResult.Task;
-        };
+        sourceA.Handler = (_, _, _, _) => aResult.Task;
         var sourceB = new FakeRowDecorationSource("com.b");
         sourceB.Results["com.b"] = FakeRowDecorationSource.Batch("com.b", [(DecoratedNotes, "B")], "com.b:inRepository");
 
-        var navigation = workspace.NavigatePaneAsync(PaneId.Primary, DecoratedHome);
-        await aCalled.Task.WaitAsync(TimeSpan.FromSeconds(2));
         var generation = workspace.RowDecorations.Generation;
-        Assert.True(workspace.RowDecorations.SetSource(sourceB));
+        var processed = ObserveNextPendingDecoration(workspace, () => workspace.RowDecorations.SetSource(sourceB));
+        await workspace.NavigatePaneAsync(PaneId.Primary, DecoratedHome);
         Assert.NotEqual(generation, workspace.RowDecorations.Generation);
-        await navigation.WaitAsync(TimeSpan.FromSeconds(2));
 
-        await WaitUntilAsync(() => workspace.Primary.Decorations.For(DecoratedNotes)?.Text == "B");
+        await WaitForBadgeAsync(workspace, workspace.Primary, DecoratedNotes, "B");
         Assert.Contains("com.b:inRepository", workspace.Primary.Decorations.FolderFlags);
         Assert.Equal(1, backend.ListDirectoryCalls);
         Assert.Single(sourceB.Calls);
 
+        var version = workspace.Primary.ContentVersion;
+        Assert.False(processed.IsCompleted);
         aResult.SetResult(FakeRowDecorationSource.Batch("com.a", [(DecoratedNotes, "A")], "com.a:inRepository"));
-        await Task.Delay(200);
+        await WaitForDecorationAsync(processed, "old com.a result after switching to com.b");
 
+        Assert.Single(sourceA.Calls);
+        Assert.Equal(DecoratedHome, workspace.Primary.Path);
+        Assert.Equal(version, workspace.Primary.ContentVersion);
         Assert.Equal("B", workspace.Primary.Decorations.For(DecoratedNotes)?.Text);
         Assert.DoesNotContain("com.a:inRepository", workspace.Primary.Decorations.FolderFlags);
         Assert.Equal(1, backend.ListDirectoryCalls);
@@ -1917,42 +2001,55 @@ public class ExplorerWorkspaceTests
     {
         // A swap starts new navigation tokens, so the late merge a pane was waiting for is dropped. Both panes are
         // decorated again, or the home folder's pending plugin would stay without its answer after the swap.
-        // Short on purpose: the home navigation waits the budget out (its source is pending), and every instant answer
-        // is only awaited with WaitUntilAsync, so it may land in the immediate result or in the late merge.
+        // Keep the Home budget short. The other answers can arrive in the immediate result or the late merge.
         var shot = @"C:\Users\test\Desktop\shot.png";
         var (_, workspace, source) = DecoratedWorkspace(TimeSpan.FromMilliseconds(50));
         workspace.SetDualPaneEnabledCore(true);
+        var processed = ObserveNextPendingDecoration(workspace);
         var slowHome = new TaskCompletionSource<FolderDecorationBatch?>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var homeStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var desktopRefreshed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var homeCalls = 0;
         var desktopCalls = 0;
         source.Handler = (pluginId, folder, _, _) =>
         {
             if (PathRules.PathsEqual(folder, DecoratedHome))
             {
-                return Interlocked.Increment(ref homeCalls) == 1
-                    ? slowHome.Task
-                    : Task.FromResult<FolderDecorationBatch?>(
-                        FakeRowDecorationSource.Batch(pluginId, [(DecoratedNotes, "M2")], "com.a:inRepository"));
+                if (Interlocked.Increment(ref homeCalls) == 1)
+                {
+                    homeStarted.TrySetResult();
+                    return slowHome.Task;
+                }
+
+                return Task.FromResult<FolderDecorationBatch?>(
+                    FakeRowDecorationSource.Batch(pluginId, [(DecoratedNotes, "M2")], "com.a:inRepository"));
             }
 
-            Interlocked.Increment(ref desktopCalls);
+            if (Interlocked.Increment(ref desktopCalls) >= 2) desktopRefreshed.TrySetResult();
             return Task.FromResult<FolderDecorationBatch?>(FakeRowDecorationSource.Batch(pluginId, [(shot, "D")]));
         };
 
         await workspace.NavigatePaneAsync(PaneId.Primary, DecoratedHome);
+        await WaitForDecorationAsync(homeStarted.Task, "starting Home before the pane swap");
         await workspace.NavigatePaneAsync(PaneId.Secondary, DecoratedDesktop);
-        await WaitUntilAsync(() => workspace.Secondary.Decorations.For(shot)?.Text == "D");
+        await WaitForBadgeAsync(workspace, workspace.Secondary, shot, "D");
         Assert.Null(workspace.Primary.Decorations.For(DecoratedNotes));
 
         workspace.SwapFilePanes();
 
-        await WaitUntilAsync(() => workspace.Secondary.Decorations.For(DecoratedNotes)?.Text == "M2");
+        await WaitForBadgeAsync(workspace, workspace.Secondary, DecoratedNotes, "M2");
         Assert.Contains("com.a:inRepository", workspace.Secondary.Decorations.FolderFlags);
-        await WaitUntilAsync(() => Volatile.Read(ref desktopCalls) >= 2);
+        await WaitForDecorationAsync(desktopRefreshed.Task, "requesting Desktop again after the pane swap");
         Assert.Equal("D", workspace.Primary.Decorations.For(shot)?.Text);
 
+        var version = workspace.Secondary.ContentVersion;
+        Assert.False(processed.IsCompleted);
         slowHome.SetResult(FakeRowDecorationSource.Batch("com.a", [(DecoratedNotes, "late")]));
-        await Task.Delay(200);
+        await WaitForDecorationAsync(processed, "old Home navigation after the panes swapped");
+        Assert.Equal(DecoratedDesktop, workspace.Primary.Path);
+        Assert.Equal("D", workspace.Primary.Decorations.For(shot)?.Text);
+        Assert.Equal(DecoratedHome, workspace.Secondary.Path);
+        Assert.Equal(version, workspace.Secondary.ContentVersion);
         Assert.Equal("M2", workspace.Secondary.Decorations.For(DecoratedNotes)?.Text);
     }
 

@@ -13,6 +13,12 @@ public sealed class SyncShutdownTests
     // with the parent's nonce selects the worker, never the test host itself.
     private static async Task<int> Main(string[] args)
     {
+        if (args is ["--writer-process", var stage, var role])
+            return BackgroundEngineTests.WriterProcess(stage, role);
+        if (args is ["--background-conflict", var stageToken, var invitation])
+            return await BackgroundEngineTests.ConflictWorkerAsync(stageToken, invitation);
+        if (args is ["--background-handoff", var token, var job, var cut])
+            return BackgroundEngineTests.HandoffWorker(token, job, cut);
         if (args is not ["--sync-shutdown", var nonce, var target] ||
             !Guid.TryParseExact(nonce, "N", out var id) || !Enum.TryParse<SyncCheckpoint>(target, out var step))
             return 2;

@@ -25,6 +25,11 @@ public sealed partial class MainWindow
 
     private async Task OpenWindowAsync(PaneTab? tabId, bool detach, Action<Process>? started = null)
     {
+        if (_engineRoute is not null)
+        {
+            SetStatusText("Use the current window for engine copies.");
+            return;
+        }
         if (_workspace is not { } workspace) return;
         var pane = tabId?.Pane ?? workspace.ActivePane;
         var layout = workspace.LayoutForWindow(pane, tabId?.TabId);
@@ -92,6 +97,7 @@ public sealed partial class MainWindow
 
     private async Task<WorkspaceLayout?> ReadWindowLayoutAsync()
     {
+        if (_engineRoute is not null) return _engineRoute.InitialLayout;
         if (_windowSession is not { } id) return null;
         using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(20));
         var pipe = new NamedPipeClientStream(".", SessionPipe(id), PipeDirection.InOut,

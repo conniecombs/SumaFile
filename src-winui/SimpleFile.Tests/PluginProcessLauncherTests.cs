@@ -147,49 +147,23 @@ public class PluginProcessLauncherTests
     [Fact]
     public async Task BackendJob_Close_KillsTheBackendsChildProcesses()
     {
-        // The first ping gives Assign time to finish, so the second one is created inside the job. Closing the
-        // job alone (no Kill(true), as when SumaFile crashes) must take the child down with it.
-        var job = ProcessLauncher.CreateJob();
-        using var parent = Process.Start(new ProcessStartInfo(Cmd, "/c \"ping 127.0.0.1 -n 2 >nul & ping 127.0.0.1 -n 30 >nul\"")
-        {
-            UseShellExecute = false,
-            CreateNoWindow = true,
-        })!;
-        int[] children = [];
-        try
-        {
-            job.Assign(parent);
-            var deadline = DateTime.UtcNow + TimeSpan.FromSeconds(10);
-            while (DateTime.UtcNow < deadline)
-            {
-                // The second ping: started after the first one exited, at least ~1 s in.
-                children = ChildProcessIds(parent.Id, "PING.EXE");
-                if (children.Length > 0 && DateTime.UtcNow - parent.StartTime.ToUniversalTime() > TimeSpan.FromSeconds(1.5)) break;
-                await Task.Delay(100);
-            }
+        // The backend starts a descendant immediately. The real launch
+        // path must contain it before any backend code can run.
+        using var parent = new ProcessLauncher().Launch(Cmd, ["/d", "/c", "ping 127.0.0.1 -n 30 >nul"],
+            Environment.SystemDirectory, NoEnvironment, _ => { });
+        var deadline = DateTime.UtcNow + TimeSpan.FromSeconds(10);
+        int[] children;
+        while ((children = ChildProcessIds(parent.Id, "PING.EXE")).Length == 0 && DateTime.UtcNow < deadline)
+            await Task.Delay(25);
 
-            Assert.NotEmpty(children);
+        Assert.NotEmpty(children);
+        parent.Kill();
+        var gone = DateTime.UtcNow + TimeSpan.FromSeconds(2);
+        while (DateTime.UtcNow < gone && (!parent.HasExited || children.Any(IsRunning)))
+            await Task.Delay(50);
 
-            job.Dispose();
-
-            var gone = DateTime.UtcNow + TimeSpan.FromSeconds(2);
-            while (DateTime.UtcNow < gone && children.Any(IsRunning))
-            {
-                await Task.Delay(50);
-            }
-
-            Assert.DoesNotContain(children, IsRunning);
-        }
-        finally
-        {
-            job.Dispose();
-            foreach (var id in children)
-            {
-                try { using var p = Process.GetProcessById(id); p.Kill(); } catch { }
-            }
-
-            try { parent.Kill(true); } catch { }
-        }
+        Assert.True(parent.HasExited);
+        Assert.DoesNotContain(children, IsRunning);
     }
 
     private static int[] ChildProcessIds(int parentId, string exeName)

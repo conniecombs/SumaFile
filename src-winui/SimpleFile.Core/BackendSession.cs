@@ -19,6 +19,7 @@ public sealed class BackendSession : IExplorerBackend, IListingViewBackend, IEnt
     private Process? _service;
     private volatile NamedPipeJsonClient? _client;
     private readonly object _recoveryGate = new();
+    private ProcessRestartBudget? _browserRestarts;
     private Task? _recovery;
     private JobObject? _job;
     private string _authToken = "";
@@ -34,6 +35,9 @@ public sealed class BackendSession : IExplorerBackend, IListingViewBackend, IEnt
     public IReadOnlyList<DriveInfo>? Drives { get; private set; }
     public string? ServicePath { get; private set; }
     public int ReconnectCount { get; private set; }
+    internal bool EngineExplorer { get; init; }
+    internal bool PreloadShellLocations { get; init; } = true;
+    internal BackgroundBrowser? BackgroundBrowser { get; init; }
 
     /// <summary>The running service's process id, or null before a start and after a stop. The UI smoke kills it.</summary>
     public int? ServiceProcessId => _service?.Id;
@@ -118,6 +122,10 @@ public sealed class BackendSession : IExplorerBackend, IListingViewBackend, IEnt
                 return;
             }
 
+            WindowsSession.RequireLaunch();
+            if (EngineExplorer)
+                (_browserRestarts ??= new("The folder service keeps stopping. Close and reopen Explorer."))
+                    .Reserve(Environment.TickCount64);
             await StopUnlockedAsync(sendShutdown: false).ConfigureAwait(false);
             _generation++;
             ReconnectCount++;
@@ -325,7 +333,7 @@ public sealed class BackendSession : IExplorerBackend, IListingViewBackend, IEnt
     internal sealed class ServiceIdentityException(string message) : UnauthorizedAccessException(message);
 
     /// <summary>The process serving <paramref name="pipe"/>; null where Windows cannot be asked.</summary>
-    private static int? ServerProcessId(NamedPipeClientStream pipe)
+    internal static int? ServerProcessId(NamedPipeClientStream pipe)
     {
         if (!OperatingSystem.IsWindows())
         {
@@ -350,7 +358,7 @@ public sealed class BackendSession : IExplorerBackend, IListingViewBackend, IEnt
     {
         var timer = new StartupTimer("BackendSession.Start");
         timer.Mark("begin");
-        ServicePath = ServiceLocator.FindServiceExecutable()
+        ServicePath = BackgroundBrowser?.Service ?? ServiceLocator.FindServiceExecutable()
             ?? throw new FileNotFoundException("SumaFile could not find its file service.", ServiceLocator.ExecutableName);
         timer.Mark("service-located", ServicePath);
 
@@ -375,6 +383,14 @@ public sealed class BackendSession : IExplorerBackend, IListingViewBackend, IEnt
             RedirectStandardOutput = true,
         };
 
+        // StartUnlockedAsync is shared by the initial start and every reconnect.
+        // Both peers reject a dropped role before the shell can open its views.
+        BackgroundBrowser?.Configure(start);
+        if (EngineExplorer != start.Environment.ContainsKey("SUMAFILE_ENGINE_EXPLORER_SESSION"))
+            throw new InvalidOperationException("The Explorer browser session changed. Reopen Explorer.");
+        if (EngineExplorer) start.Arguments += " --explorer-browser";
+
+        WindowsSession.RequireLaunch();
         _service = Process.Start(start)
             ?? throw new InvalidOperationException("Failed to start simplefile-service.");
         timer.Mark("process-started", $"pid={_service.Id}");
@@ -419,7 +435,8 @@ public sealed class BackendSession : IExplorerBackend, IListingViewBackend, IEnt
                     Protocol.ConnectTimeout,
                     PipeOptions.CurrentUserOnly,
                     pipe => RequireServer(ServerProcessId(pipe), launched),
-                    cancellationToken)
+                    cancellationToken,
+                    EngineExplorer ? PilotRoutes.AllowsExplorerBrowser : null)
                 .ConfigureAwait(false);
             timer.Mark("pipe-connected", PipeName);
             await InitializeClientAsync(candidate, _authToken, timer, cancellationToken).ConfigureAwait(false);
@@ -434,14 +451,17 @@ public sealed class BackendSession : IExplorerBackend, IListingViewBackend, IEnt
 
     // The UI and the private service ship together. Detect a partially
     // replaced install before it can reopen views or continue saved jobs.
-    private static void RequireCompatibleService(HandshakeResult handshake)
+    internal void RequireCompatibleService(HandshakeResult handshake)
     {
         string? problem = handshake switch
         {
             { Identifier: not Protocol.Identifier } => "Unexpected file service identity.",
             { ProtocolVersion: not Protocol.Version } =>
                 $"Protocol version {handshake.ProtocolVersion}, expected {Protocol.Version}.",
-            { MethodCount: not Protocol.DomainMethodCount } =>
+            _ when EngineExplorer && !MatchesExplorerBrowser(handshake) ||
+                !EngineExplorer && handshake.ExplorerBrowserMethods is not null =>
+                "The file service returned a different Explorer browser policy.",
+            { MethodCount: not Protocol.DomainMethodCount } when !EngineExplorer =>
                 $"The service supports {handshake.MethodCount} methods, expected {Protocol.DomainMethodCount}.",
             { BinaryHotFrames: true, BinaryFrameVersion: not Protocol.BinaryFrameVersion } =>
                 $"Binary frame version {handshake.BinaryFrameVersion}, expected {Protocol.BinaryFrameVersion}.",
@@ -452,6 +472,12 @@ public sealed class BackendSession : IExplorerBackend, IListingViewBackend, IEnt
         if (problem is not null)
             throw new IpcException(Protocol.ErrHandshake, $"{problem} Restore the app and file service from the same SumaFile package.");
     }
+
+    private static bool MatchesExplorerBrowser(HandshakeResult handshake) =>
+        !handshake.TransferRequestFrames && handshake.ExplorerBrowserMethods is { } actual &&
+        handshake.MethodCount == actual.Length && actual.Length <= Protocol.DomainMethodCount &&
+        actual.Order(StringComparer.Ordinal).SequenceEqual(Protocol.DomainMethods
+            .Where(PilotRoutes.AllowsExplorerBrowser).Order(StringComparer.Ordinal), StringComparer.Ordinal);
 
     internal async Task InitializeClientAsync(
         NamedPipeJsonClient candidate, string authToken, StartupTimer timer, CancellationToken cancellationToken)
@@ -471,10 +497,15 @@ public sealed class BackendSession : IExplorerBackend, IListingViewBackend, IEnt
             timer.Mark("health");
             var appVersion = await candidate.GetAppVersionAsync(cancellationToken).ConfigureAwait(false);
             timer.Mark("app-version", appVersion);
-            var homeDir = await candidate.GetHomeDirAsync(cancellationToken).ConfigureAwait(false);
-            timer.Mark("home-dir", homeDir);
-            var drives = await candidate.ListDrivesLightAsync(cancellationToken).ConfigureAwait(false);
-            timer.Mark("drives-light", $"count={drives.Count}");
+            string? homeDir = null;
+            IReadOnlyList<DriveInfo> drives = [];
+            if (!EngineExplorer && PreloadShellLocations)
+            {
+                homeDir = await candidate.GetHomeDirAsync(cancellationToken).ConfigureAwait(false);
+                timer.Mark("home-dir", homeDir);
+                drives = await candidate.ListDrivesLightAsync(cancellationToken).ConfigureAwait(false);
+                timer.Mark("drives-light", $"count={drives.Count}");
+            }
             candidate.Disconnected += OnClientDisconnected;
             if (!candidate.IsConnected) throw IpcException.Transport("The file service disconnected during startup.");
             Handshake = handshake;

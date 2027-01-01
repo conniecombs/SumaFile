@@ -5,11 +5,6 @@ using Xunit;
 
 namespace SimpleFile.Tests;
 
-/// <summary>
-/// Tests for the Windows Search Index integration.
-/// These tests run on any Windows machine. Tests that need the indexer
-/// verify conditions up front and skip gracefully if unavailable.
-/// </summary>
 [SupportedOSPlatform("windows")]
 public class WindowsSearchServiceTests
 {
@@ -106,72 +101,59 @@ public class WindowsSearchServiceTests
             WindowsSearchService.SearchIndexAsync("", @"C:\Windows", new SearchOptions(), ct: cancellation.Token));
     }
 
-    // ────────────────────────────────────────────────────────────────
-    //  SearchIndexAsync — live indexer tests (skip if indexer is off)
-    // ────────────────────────────────────────────────────────────────
-
     [Fact]
-    public async Task SearchIndexAsync_IndexedPath_ReturnsResults_WithCorrectMatchType()
+    public async Task IndexedSearch_ReadinessRetriesOnlyProviderQueryTimeouts()
     {
-        var documents = Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments);
-        if (string.IsNullOrEmpty(documents) || !Directory.Exists(documents))
-        {
-            return; // Skip — documents folder not available.
-        }
+        static IndexSearchUnavailableException Failure(uint code) =>
+            new("Provider error", new System.Runtime.InteropServices.COMException("Index", unchecked((int)code)));
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        var calls = 0;
+        await LiveWindowsSearchTests.IndexedFolder.WaitForCatalogAsync(
+            _ => ++calls == 1 ? throw Failure(0x80041607) : Task.FromResult(true), deadline.Token);
+        Assert.Equal(2, calls);
 
-        if (!WindowsSearchService.IsPathIndexed(documents))
-        {
-            return; // Skip — indexer not running.
-        }
-
-        var options = new SearchOptions
-        {
-            Query = "*",
-            SearchPath = documents,
-            CaseSensitive = false,
-            IncludeHidden = false,
-            MaxResults = 5,
-        };
-
-        var results = await WindowsSearchService.SearchIndexAsync(
-            "*", documents, options);
-
-        foreach (var result in results)
-        {
-            Assert.False(string.IsNullOrEmpty(result.Name));
-            Assert.False(string.IsNullOrEmpty(result.Path));
-            Assert.Equal("index", result.MatchType);
-        }
+        var unavailable = Failure(0x800706BA);
+        Assert.Same(unavailable, await Assert.ThrowsAsync<IndexSearchUnavailableException>(() =>
+            LiveWindowsSearchTests.IndexedFolder.WaitForCatalogAsync(_ => throw unavailable, deadline.Token)));
+        deadline.Cancel();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
+            LiveWindowsSearchTests.IndexedFolder.WaitForCatalogAsync(_ => throw new InvalidOperationException(), deadline.Token));
     }
 
     [Fact]
-    public async Task SearchIndexAsync_BatchCallback_IsInvoked()
+    public void IndexedSearch_ReportsMissingAndUnindexedDirectoriesSeparately()
     {
-        var documents = Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments);
-        if (string.IsNullOrEmpty(documents) || !Directory.Exists(documents)
-            || !WindowsSearchService.IsPathIndexed(documents))
-        {
-            return; // Skip.
-        }
+        const string folder = @"C:\test-fixtures";
+        Assert.Contains("No local", IndexedSearchFactAttribute.SkipReason(folder, _ => false, _ => throw new InvalidOperationException()));
+        Assert.Contains("outside its scope", IndexedSearchFactAttribute.SkipReason(folder, _ => true, _ => false));
+        Assert.Null(IndexedSearchFactAttribute.SkipReason(folder, _ => true, _ => true));
+    }
 
-        var options = new SearchOptions
-        {
-            Query = "*",
-            SearchPath = documents,
-            CaseSensitive = false,
-            IncludeHidden = false,
-            MaxResults = 100,
-        };
+    [Theory]
+    [InlineData(@"\\server\share\tests")]
+    [InlineData(@"\\?\UNC\server\share")]
+    [InlineData("//server/share")]
+    [InlineData(@"C:relative")]
+    [InlineData("")]
+    public void IndexedSearch_DoesNotProbeNonLocalOrRelativePaths(string path)
+    {
+        static bool Unexpected(string _) => throw new InvalidOperationException("Unexpected fixture probe.");
+        Assert.Contains("No local", IndexedSearchFactAttribute.SkipReason(path, Unexpected, Unexpected));
+    }
 
-        var batchCount = 0;
-        var results = await WindowsSearchService.SearchIndexAsync(
-            "*", documents, options,
-            onBatch: _ => Interlocked.Increment(ref batchCount));
-
-        if (results.Length > 0)
+    [Fact]
+    public void IndexedSearch_StopsBeforeReadingMappedOrRedirectedChildren()
+    {
+        const string path = @"C:\parent\test";
+        Assert.False(IndexedSearchFactAttribute.IsLocalDirectory(path, _ => DriveType.Network,
+            _ => throw new InvalidOperationException("Unexpected network probe.")));
+        Assert.False(IndexedSearchFactAttribute.IsLocalDirectory(path, _ => DriveType.Fixed, part => part switch
         {
-            Assert.True(batchCount > 0, "Expected at least one batch callback");
-        }
+            @"C:\" => FileAttributes.Directory,
+            @"C:\parent" => FileAttributes.Directory | FileAttributes.ReparsePoint,
+            _ => throw new InvalidOperationException("Followed a link."),
+        }));
+        Assert.True(IndexedSearchFactAttribute.IsLocalDirectory(path, _ => DriveType.Fixed, _ => FileAttributes.Directory));
     }
 
     [Fact]
@@ -189,47 +171,8 @@ public class WindowsSearchServiceTests
         using var cts = new CancellationTokenSource();
         cts.Cancel();
 
-        // Pre-cancelled token should throw OperationCanceledException.
-        // If the COM fails first (e.g. indexer stopped), the method returns
-        // empty instead of throwing — that's also acceptable.
-        try
-        {
-            await WindowsSearchService.SearchIndexAsync(
-                "*", @"C:\Windows", options, ct: cts.Token);
-        }
-        catch (OperationCanceledException)
-        {
-            // Expected.
-        }
-    }
-
-    [Fact]
-    public async Task SearchIndexAsync_FileTypeFilter_OnlyReturnsMatchingExtensions()
-    {
-        var documents = Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments);
-        if (string.IsNullOrEmpty(documents) || !Directory.Exists(documents)
-            || !WindowsSearchService.IsPathIndexed(documents))
-        {
-            return; // Skip.
-        }
-
-        var options = new SearchOptions
-        {
-            Query = "*",
-            SearchPath = documents,
-            CaseSensitive = false,
-            IncludeHidden = false,
-            MaxResults = 50,
-            FileTypes = ["txt"],
-        };
-
-        var results = await WindowsSearchService.SearchIndexAsync(
-            "*", documents, options);
-
-        foreach (var result in results.Where(r => !r.IsDir))
-        {
-            Assert.Equal("txt", result.Extension);
-        }
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
+            WindowsSearchService.SearchIndexAsync("*", @"C:\Windows", options, ct: cts.Token));
     }
 
     // ────────────────────────────────────────────────────────────────
@@ -319,25 +262,14 @@ public class WindowsSearchServiceTests
     }
 
     [Fact]
-    public async Task LiteralFilenameSearch_DoesNotRunAqsOrReturnContentOnlyMatches()
+    public async Task LiteralFilenameSearch_EscapesSqlAndIgnoresBlankQueries()
     {
         var options = new SearchOptions { MaxResults = 6 };
         var sql = WindowsSearchService.FilenameSql("x' OR '1'='1", options);
         Assert.Contains("TOP 6", sql);
         Assert.Contains("System.FileName LIKE '%x'' OR ''1''=''1%'", sql);
+        Assert.DoesNotContain("System.Search.Contents", sql, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotMatch(@"(?i)\b(?:CONTAINS|FREETEXT)\s*\(", sql);
         Assert.Empty(await WindowsSearchService.SearchFileNamesAsync(" ", options));
-        using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(12));
-        try
-        {
-            var hits = await WindowsSearchService.SearchFileNamesAsync(".txt", options, limit.Token);
-            Assert.All(hits, hit =>
-            {
-                Assert.True(Path.IsPathFullyQualified(hit.Path));
-                Assert.Contains(".txt", hit.Name, StringComparison.OrdinalIgnoreCase);
-            });
-            Assert.True(hits.Length <= options.MaxResults);
-            Assert.NotNull(options.Coverage);
-        }
-        catch (IndexSearchUnavailableException) { }
     }
 }

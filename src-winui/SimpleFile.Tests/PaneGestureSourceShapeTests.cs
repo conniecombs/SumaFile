@@ -264,12 +264,12 @@ public class PaneGestureSourceShapeTests
     }
 
     [Fact]
-    public void Tabs_Breadcrumbs_AndSidebarEntries_TakeDroppedFilesByTheRulesOfAPane()
+    public void Tabs_AndSidebarEntries_TakeDroppedFilesByTheRulesOfAPane()
     {
         var gestures = App("MainWindow.PaneGestures.cs");
         var chrome = App("MainWindow.Chrome.cs");
 
-        Assert.Contains("AttachPathDropTarget(button);", UiAuditSprint3Tests.Slice(chrome, "private void RebuildBreadcrumbs(", "private void RebuildTabs("));
+        // The WinUI smoke checks live breadcrumb targets and exercises a drop with -PointerInput.
         Assert.Contains("AttachTabGestures(select, chrome);", UiAuditSprint3Tests.Slice(chrome, "private void RebuildTabs(", "private MenuFlyout CreateTabContextFlyout("));
         Assert.Contains("AttachPathDropTarget(chrome);", gestures);
         Assert.Contains("private ListView[] SidebarPathLists() => [QuickAccessList, DriveList, FolderTreeList, BookmarksList, RecentsList];", gestures);
@@ -393,13 +393,14 @@ public class PaneGestureSourceShapeTests
         Assert.Contains("workspace.ColumnsFor(drag.Pane).VisibleIds.IndexOf(targetId)", released);
         Assert.Contains("ApplyColumnMove(drag.Pane, drag.ColumnId, index);", released);
 
-        var apply = UiAuditSprint3Tests.Slice(columns, "private void ApplyColumnMove(", "/// <summary>The same picker as a \"Columns\" submenu");
+        var apply = UiAuditSprint3Tests.Slice(columns, "private void ApplyColumnMove(", "private void AppendColumnsMenu(");
         Assert.Contains("workspace.MoveColumn(pane, columnId, index)", apply);
         Assert.Contains("workspace.SaveUiSettingsAsync()", apply);
 
         var menu = UiAuditSprint3Tests.Slice(columns, "private MenuFlyout CreateColumnsFlyout(", "private ColumnHeaderDrag? _columnHeaderDrag;");
-        Assert.Contains("Text = \"Move Column Left\"", menu);
-        Assert.Contains("Text = \"Move Column Right\"", menu);
+        Assert.Contains("Text = \"Move column\", Items = { moveLeft, moveRight }", menu);
+        Assert.Contains("SetName(moveLeft, \"Move Column Left\")", menu);
+        Assert.Contains("SetName(moveRight, \"Move Column Right\")", menu);
         Assert.Contains("moveLeft.IsEnabled = layout?.CanMove(columnId, -1) == true;", menu);
         Assert.Contains("moveRight.IsEnabled = layout?.CanMove(columnId, 1) == true;", menu);
     }

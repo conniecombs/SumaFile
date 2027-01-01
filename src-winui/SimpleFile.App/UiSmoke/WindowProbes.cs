@@ -118,12 +118,12 @@ public sealed partial class MainWindow
         public ProviderPaneView? ActiveProvider => owner.ActiveProvider;
         public (FrameworkElement Element, Brush? Background)? DropTargetChrome => owner._dropTargetChrome;
         public bool EditingPrimaryPath => owner._editingPrimaryPath;
-        public Flyout? FolderBranch => owner._folderBranch;
+        public Flyout? FolderBranch => owner._breadcrumbs.FolderPicker;
         public bool OmnibarFocused => owner._omnibarFocused;
         public Grid OmnibarHost => owner.OmnibarHost;
         public TextBox OmnibarInput => owner.OmnibarInput;
         public ListView? PathSuggestList => owner._pathSuggestList;
-        public StackPanel PrimaryBreadcrumbHost => owner.PrimaryBreadcrumbHost;
+        public StackPanel PrimaryBreadcrumbHost => owner.PrimaryPane.BreadcrumbHost;
         public ScrollViewer PrimaryBreadcrumbScroller => owner.PrimaryBreadcrumbScroller;
         public TextBox PrimaryPathInput => owner.PrimaryPathInput;
         public StackPanel PrimaryTabHost => owner.PrimaryTabHost;
@@ -142,8 +142,8 @@ public sealed partial class MainWindow
         public Task ReturnToFolderAsync(PaneId pane) => owner.ReturnToFolderAsync(pane);
         public void SetOmnibarMode(OmnibarMode mode, bool focus) => owner.SetOmnibarMode(mode, focus);
         public string? TabId(object? tag) => tag is PaneTab tab ? tab.TabId : null;
-        public string? BreadcrumbPath(object? tag) => tag is PanePath path ? path.Path : null;
-        public string? BranchFolder(object? tag) => tag is MainWindow.FolderBranch branch ? branch.Folder : null;
+        public string? PrimaryBreadcrumbPath(object? tag) => tag is PanePath { Pane: PaneId.Primary } path ? path.Path : null;
+        public string? BranchFolder(object? tag) => tag is SimpleFile.App.FolderBranch branch ? branch.Folder : null;
     }
 
     private sealed class SelectionSmokeProbe(MainWindow owner) : ISelectionSmokeProbe
@@ -173,21 +173,17 @@ public sealed partial class MainWindow
         public bool CommandPaletteOpen => owner._commandPaletteOpen;
         public Border CommandPalettePanel => owner.CommandPalettePanel;
         public IReadOnlyList<AppCommand> PaletteCommands => owner.Palette.Commands;
-        public Button PrimaryMoreButton => owner.PrimaryMoreButton;
+        public MenuFlyoutItem? ClassicMenuEntry(string id, bool pinned = false) => owner.ClassicMenuEntry(id, pinned);
+        public Task InvokeClassicEntryAsync(MenuFlyoutItem item) => owner.InvokeClassicEntryAsync(item);
         public IReadOnlyDictionary<string, FrameworkElement> PrimaryToolbarActionElements =>
             owner._primaryToolbarActionElements;
-        public IReadOnlySet<string> PrimaryToolbarOverflow => owner._primaryToolbarOverflow;
         public PrimaryToolbarView PrimaryToolbarPanel => owner.PrimaryToolbarPanel;
         public void ApplyCommandSurfaceLayout() => owner.ApplyCommandSurfaceLayout();
         public ContextMenuRequest BuildContextMenuRequest(IReadOnlyList<FileRow> selected,
             IReadOnlyCollection<string>? overflowedToolbarIds = null, bool forWhenOnly = false) =>
             owner.BuildContextMenuRequest(selected, overflowedToolbarIds, forWhenOnly);
         public void CloseCommandPalette() => owner.CloseCommandPalette();
-        public void OnGeneratedToolbarCommandClick(object sender, RoutedEventArgs e) =>
-            owner.OnGeneratedToolbarCommandClick(sender, e);
         public void OpenCommandPalette(string initialQuery = "") => owner.OpenCommandPalette(initialQuery);
-        public bool PluginToolbarWhenAllows(string actionId, ref ContextMenuRequest? request) =>
-            owner.PluginToolbarWhenAllows(actionId, ref request);
         public void RefreshCommandPalette(string query) => owner.RefreshCommandPalette(query);
         public Task RunAppCommandAsync(string id) => owner.RunAppCommandAsync(id);
         public Task RunKeyboardShortcutAsync(string commandId) => owner.RunKeyboardShortcutAsync(commandId);
@@ -197,6 +193,7 @@ public sealed partial class MainWindow
     private sealed class FilesSmokeProbe(MainWindow owner) : IFilesSmokeProbe
     {
         public AdvancedRenameDialog? AdvancedRenameWindow => owner._advancedRenameWindow;
+        public SettingsWindowHost SettingsHost => owner._settingsHost;
         public FileOperationDialogService FileOperationDialogs => owner._fileOperationDialogs;
         public Task<UnpackCollisionAnswer?> AskAboutUnpackCollisionsAsync(int folders,
             UnpackCollisions collisions) =>

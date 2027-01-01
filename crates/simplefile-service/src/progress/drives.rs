@@ -151,7 +151,9 @@ fn removable(root: &Path) -> bool {
     }
     // SAFETY: the drive root is NUL terminated.
     match unsafe { GetDriveTypeW(wide.as_ptr()) } {
-        2 | 5 => return true,
+        // An unknown or absent letter can also acquire a different drive
+        // before the first write. Require proof of identity on its return.
+        0..=2 | 5 => return true,
         3 => {}
         _ => return false,
     }
@@ -165,6 +167,7 @@ fn removable(root: &Path) -> bool {
     };
     let mut answer = [0u8; std::mem::size_of::<STORAGE_HOTPLUG_INFO>()];
     let mut returned = 0u32;
+    // crash-point: read-only query of the device's hot-plug capabilities.
     // SAFETY: the device is open for the synchronous query. No input. The
     // output buffer and byte count are writable and live through the call.
     let ok = unsafe {
@@ -228,6 +231,12 @@ pub(super) fn check_media(task: &Task, source: &Path, destination: &Path) -> Res
         if task.changed_drive().as_ref() == Some(&root) {
             return Err(Failure::another_drive(&root));
         }
+        if !task.has_drive_identity(&root) {
+            return Err(Failure::from(format!(
+                "Could not identify the drive at {} when this transfer started. Check the drive and start a new transfer.",
+                root.display()
+            )));
+        }
         let serial = present_serial(&root);
         if serial.is_none() {
             return Err(Failure::from(format!(
@@ -245,18 +254,25 @@ pub(super) fn check_media(task: &Task, source: &Path, destination: &Path) -> Res
 /// Tells a task that starts what its drives are, so that a drive that comes
 /// back after it dropped out can be told from another.
 pub(crate) fn remember<'a>(task: &Task, paths: impl IntoIterator<Item = &'a Path>) {
+    remember_with(task, paths, ask);
+}
+
+fn remember_with<'a>(
+    task: &Task,
+    paths: impl IntoIterator<Item = &'a Path>,
+    probe: impl Fn(&Path) -> Option<Option<String>>,
+) {
     let mut seen: Vec<PathBuf> = Vec::new();
     let mut removable = Vec::new();
     for root in paths.into_iter().filter_map(root_of) {
         if seen.contains(&root) {
             continue;
         }
-        if let Some(identity) = ask(&root) {
-            if identity.is_some() && watch(&root) {
-                removable.push(root.clone());
-            }
-            task.knows_drive(&root, identity);
+        // Losing the first serial query must never turn off later checks.
+        if watch(&root) {
+            removable.push(root.clone());
         }
+        task.knows_drive(&root, probe(&root).flatten());
         seen.push(root);
     }
     task.watch_removable(removable);
@@ -264,7 +280,47 @@ pub(crate) fn remember<'a>(task: &Task, paths: impl IntoIterator<Item = &'a Path
 
 #[cfg(test)]
 mod tests {
+    use super::super::execute::test_faults;
     use super::*;
+
+    #[test]
+    fn a_late_identity_cannot_replace_a_missing_initial_identity() {
+        let stick = PathBuf::from(crate::progress::generate_transfer_operation_id());
+        let file = stick.join("file");
+        let local = Path::new("local");
+        test_faults::plug_drive(&stick, "replacement");
+        for initial in [None, Some(None)] {
+            let task = Task::default();
+            remember_with(&task, [file.as_path()], |_| initial.clone());
+            for (src, dst) in [(local, file.as_path()), (file.as_path(), local)] {
+                let failure = check_media(&task, src, dst).unwrap_err();
+                assert!(failure.message.contains("when this transfer started"));
+            }
+            assert!(check_media(&task, local, Path::new("elsewhere")).is_ok());
+        }
+        test_faults::forget_drive(&stick);
+    }
+
+    #[test]
+    fn a_watched_drive_must_be_present_and_still_match() {
+        let stick = PathBuf::from(crate::progress::generate_transfer_operation_id());
+        let file = stick.join("file");
+        let local = Path::new("local");
+        let task = Task::default();
+        test_faults::plug_drive(&stick, "original");
+        remember(&task, [file.as_path()]);
+        test_faults::unplug_drive(&stick);
+        assert!(check_media(&task, local, &file).is_err());
+        test_faults::plug_drive(&stick, "original");
+        assert!(check_media(&task, local, &file).is_ok());
+        test_faults::plug_drive(&stick, "replacement");
+        let failure = check_media(&task, &file, local).unwrap_err();
+        assert!(failure.is_another_drive());
+        test_faults::plug_drive(&stick, "original");
+        let failure = check_media(&task, local, &file).unwrap_err();
+        assert!(failure.is_another_drive());
+        test_faults::forget_drive(&stick);
+    }
 
     #[test]
     fn a_path_is_on_the_drive_or_share_it_begins_with() {
@@ -290,7 +346,6 @@ mod tests {
     /// folder stands in for a drive through the hook the transfer tests use.
     #[test]
     fn a_drive_that_is_pulled_out_is_the_one_that_is_lost() {
-        use super::super::execute::test_faults;
         let root = std::env::temp_dir().join(format!(
             "sumafile_drives_{}",
             crate::progress::generate_transfer_operation_id()

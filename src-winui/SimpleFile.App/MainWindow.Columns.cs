@@ -117,8 +117,7 @@ public sealed partial class MainWindow
     }
 
     /// <summary>
-    /// The column picker on a header's right-click: a toggle per column, the presets as starting points, and the
-    /// two size-to-fit items for the header that was clicked.
+    /// The shared column picker plus calculations, movement and sizing for the clicked header.
     /// </summary>
     private MenuFlyout CreateColumnsFlyout(PaneId pane, string columnId)
     {
@@ -131,10 +130,12 @@ public sealed partial class MainWindow
         AppendLazyColumnItems(flyout, pane, columnId);
         flyout.Items.Add(new MenuFlyoutSeparator());
         // What dragging the header does, for the keyboard.
-        var moveLeft = new MenuFlyoutItem { Text = "Move Column Left" };
+        var moveLeft = new MenuFlyoutItem { Text = "Move left" };
+        AutomationProperties.SetName(moveLeft, "Move Column Left");
         AutomationProperties.SetAutomationId(moveLeft, "Columns.MoveLeft");
         moveLeft.Click += (_, _) => MoveColumnBy(pane, columnId, -1);
-        var moveRight = new MenuFlyoutItem { Text = "Move Column Right" };
+        var moveRight = new MenuFlyoutItem { Text = "Move right" };
+        AutomationProperties.SetName(moveRight, "Move Column Right");
         AutomationProperties.SetAutomationId(moveRight, "Columns.MoveRight");
         moveRight.Click += (_, _) => MoveColumnBy(pane, columnId, 1);
         flyout.Opening += (_, _) =>
@@ -143,15 +144,16 @@ public sealed partial class MainWindow
             moveLeft.IsEnabled = layout?.CanMove(columnId, -1) == true;
             moveRight.IsEnabled = layout?.CanMove(columnId, 1) == true;
         };
-        flyout.Items.Add(moveLeft);
-        flyout.Items.Add(moveRight);
-        flyout.Items.Add(new MenuFlyoutSeparator());
-        var sizeColumn = new MenuFlyoutItem { Text = "Size Column to Fit" };
+        flyout.Items.Add(new MenuFlyoutSubItem { Text = "Move column", Items = { moveLeft, moveRight } });
+        var sizeColumn = new MenuFlyoutItem { Text = "Fit column" };
+        AutomationProperties.SetName(sizeColumn, "Size Column to Fit");
+        AutomationProperties.SetAutomationId(sizeColumn, "Columns.Fit");
         sizeColumn.Click += (_, _) => SizeColumnToFit(columnId, pane, save: true);
-        var sizeAll = new MenuFlyoutItem { Text = "Size All Columns to Fit" };
+        var sizeAll = new MenuFlyoutItem { Text = "Fit all" };
+        AutomationProperties.SetName(sizeAll, "Size All Columns to Fit");
+        AutomationProperties.SetAutomationId(sizeAll, "Columns.FitAll");
         sizeAll.Click += (_, _) => SizeAllColumnsToFit(pane);
-        flyout.Items.Add(sizeColumn);
-        flyout.Items.Add(sizeAll);
+        flyout.Items.Add(new MenuFlyoutSubItem { Text = "Size to fit", Items = { sizeColumn, sizeAll } });
         return flyout;
     }
 
@@ -292,7 +294,7 @@ public sealed partial class MainWindow
         }
     }
 
-    /// <summary>The same picker as a "Columns" submenu at the end of the list background's menu, in the Details view.</summary>
+    /// <summary>Put the Details picker beside Refresh, or at the end if the user moved or removed Refresh.</summary>
     private void AppendColumnsMenu(MenuFlyout flyout, PaneId pane)
     {
         if (_workspace is null || EffectiveFileListViewForPane(pane) != "details")
@@ -306,56 +308,38 @@ public sealed partial class MainWindow
             columns.Items.Add(item);
         }
 
-        flyout.Items.Add(new MenuFlyoutSeparator());
-        flyout.Items.Add(columns);
+        if (flyout.Items.FirstOrDefault(item => item.Name == "ctx-refresh") is { } refresh)
+        {
+            flyout.Items.Insert(flyout.Items.IndexOf(refresh) + 1, columns);
+        }
+        else
+        {
+            if (flyout.Items.Count > 0) flyout.Items.Add(new MenuFlyoutSeparator());
+            flyout.Items.Add(columns);
+        }
     }
 
-    /// <summary>Fresh menu items each time: a flyout item can belong to one menu only.</summary>
     private IEnumerable<MenuFlyoutItemBase> ColumnMenuItems(PaneId pane)
     {
-        var workspace = _workspace;
-        if (workspace is null)
-        {
-            yield break;
-        }
-
-        var display = new MenuFlyoutItem { Text = "Columns and highlights…" };
-        AutomationProperties.SetAutomationId(display, "Columns.DisplayRules");
-        display.Click += async (_, _) => await RunUiActionAsync("Display rules", () => EditDisplayRulesAsync(pane));
-        yield return display;
-        yield return new MenuFlyoutSeparator();
-        var layout = workspace.ColumnsFor(pane);
-        foreach (var column in layout.Columns.Where(column => column.Id != "name"))
-        {
-            var toggle = new ToggleMenuFlyoutItem { Text = column.Label, IsChecked = layout.IsVisible(column.Id) };
-            AutomationProperties.SetAutomationId(toggle, $"Columns.{column.Id}");
-            var id = column.Id;
-            toggle.Click += (_, _) =>
+        if (_workspace is not { } workspace) return [];
+        return ColumnPickerView.Items(workspace.ColumnsFor(pane),
+            () => RunUiActionAsync("Display rules", () => EditDisplayRulesAsync(pane)),
+            preset =>
             {
-                // What the toggle says now: the menu is reused, and the state it was built with goes stale.
-                workspace.SetColumnVisible(pane, id, toggle.IsChecked);
-                SyncFromWorkspace();
-                _ = RunUiActionAsync("Columns", () => workspace.SaveUiSettingsAsync());
-            };
-            yield return toggle;
-        }
-
-        yield return new MenuFlyoutSeparator();
-        var presets = new MenuFlyoutSubItem { Text = "Presets" };
-        foreach (var preset in ColumnLayout.Presets.Keys)
-        {
-            var item = new MenuFlyoutItem { Text = ColumnLayout.PresetLabel(preset) };
-            var key = preset;
-            item.Click += (_, _) =>
+                workspace.ApplyColumnPreset(pane, preset);
+                SaveColumns();
+            },
+            (id, visible) =>
             {
-                workspace.ApplyColumnPreset(pane, key);
-                SyncFromWorkspace();
-                _ = RunUiActionAsync("Columns", () => workspace.SaveUiSettingsAsync());
-            };
-            presets.Items.Add(item);
-        }
+                workspace.SetColumnVisible(pane, id, visible);
+                SaveColumns();
+            });
 
-        yield return presets;
+        void SaveColumns()
+        {
+            SyncFromWorkspace();
+            _ = RunUiActionAsync("Columns", () => workspace.SaveUiSettingsAsync());
+        }
     }
 
     private static void UpdateHeaderColumnWidths(Grid header, ColumnLayout columns)

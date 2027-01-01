@@ -63,7 +63,7 @@ pub async fn serve_with_token(
 pub const AUTH_STDIN_ENV: &str = "SUMAFILE_PLUGIN_AUTH_STDIN";
 
 /// Version of the plugin SDK protocol this crate speaks.
-pub const SDK_VERSION: &str = "1.1.0";
+pub const SDK_VERSION: &str = "1.2.0";
 
 /// Error message an archive operation fails with after its `cancel`. The
 /// service and the host recognise a cancelled operation by this exact text.

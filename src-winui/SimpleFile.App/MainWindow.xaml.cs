@@ -25,9 +25,12 @@ public sealed partial class MainWindow : Window
     private const int ViewportReportDelayMilliseconds = 120;
 
     private BackendSession? _backend;
+    internal UpdateActivation? SetupActivation { get; init; }
     private ExplorerWorkspace? _workspace;
     private readonly PreviewPresenter _previewPresenter;
+    private readonly SettingsWindowHost _settingsHost;
     private readonly FileOperationDialogService _fileOperationDialogs;
+    private readonly BreadcrumbPresenter _breadcrumbs;
     private readonly UiActionRunner _uiActions;
     private WorkspaceConnection? _connection;
     private ISimpleFileIpc? _wiredBackendClient => _connection?.Client;
@@ -66,7 +69,7 @@ public sealed partial class MainWindow : Window
     private readonly WindowPaneRows _primaryRows;
     private readonly WindowPaneRows _secondaryRows;
     private CancellationTokenSource? _startupNavigationCts;
-    private readonly Dictionary<int, Style> _tileItemStyles = new();
+    private readonly FileListPresentation _fileListPresentation;
     private ElementTheme? _appliedTheme;
     private Microsoft.UI.Dispatching.DispatcherQueueTimer? _viewportReportTimer;
     private LazyColumnFillStatus? _shownLazyColumnFill;
@@ -85,8 +88,11 @@ public sealed partial class MainWindow : Window
     public ObservableCollection<DriveRow> Drives { get; } = [];
     public ObservableCollection<QuickAccessRow> QuickAccess { get; } = [];
 
-    public MainWindow()
+    public MainWindow() : this(null) { }
+
+    private MainWindow(ExplorerEngineRoute? engineRoute)
     {
+        _engineRoute = engineRoute;
         _uiActions = new((title, message) => ShowMessage(title, message, InfoBarSeverity.Error));
         try
         {
@@ -98,6 +104,9 @@ public sealed partial class MainWindow : Window
             throw;
         }
 
+        _breadcrumbs = new(PrimaryPane, SecondaryPane, BreadcrumbContext, OpenBreadcrumbAsync, AttachPathDropTarget,
+            Brush, ChromeStyle("SfBreadcrumbButtonStyle"), _uiActions);
+        _fileListPresentation = new(PrimaryPane, SecondaryPane, () => _workspace, OnThumbnailViewportChanged);
         _windowLayout = new WindowLayoutController(
             new LayoutViews(RootGrid, PanesGrid, PaneDivider, PrimaryColumn, DividerColumn, SecondaryColumn,
                 PrimaryPane, SecondaryPane), new LayoutHost(this));
@@ -111,10 +120,13 @@ public sealed partial class MainWindow : Window
             () => _applyingWorkspace, SyncFromWorkspace);
         _folderRefresh = new FolderRefreshQueue(
             (paths, token) => _workspace?.RefreshAffectedPanesAsync(paths, token) ?? Task.CompletedTask, SetStatusText);
-        AttachControlEvents();
-        InitializePaneContextBars();
-        InitializePreviewLayout();
-        ApplyKeyboardShortcuts();
+        if (_engineRoute is null)
+        {
+            AttachControlEvents();
+            InitializePaneContextBars();
+            InitializePreviewLayout();
+            ApplyKeyboardShortcuts();
+        }
 
         _previewPresenter = new PreviewPresenter(
             () => _workspace,
@@ -151,10 +163,9 @@ public sealed partial class MainWindow : Window
             PreviewEmptyText,
             PreviewMetadataRows,
             PreviewChecksumText);
-            _fileOperationDialogs = new FileOperationDialogService(
+        _fileOperationDialogs = new FileOperationDialogService(
             () => _workspace,
             () => Content.XamlRoot,
-            () => WinRT.Interop.WindowNative.GetWindowHandle(this),
             () => ActiveSelectedRow,
             GetSelectedEntries,
             () => SelectedPaths,
@@ -169,26 +180,23 @@ public sealed partial class MainWindow : Window
             QueuePreview,
             ToFileRow,
             RefreshView,
-            ApplyTheme,
-            ApplyKeyboardShortcuts,
-            ApplySettingsCommandSurfaceLayout,
-            ClearRecentHistoryAsync,
             action => DispatcherQueue.TryEnqueue(() => action()),
-            () => _pluginIntegration.Manager,
             EnqueueArchiveTransfer);
         _fileOperationDialogs.MoveToFolderAsync = async (paths, destination) => await TransferWithConflictAsync(paths, destination, move: true);
-        _fileOperationDialogs.ApplyFileListChoices = ApplyFileListChoices;
-        _fileOperationDialogs.ReloadSavedCommands = ReloadSavedCommandsAsync;
-        _fileOperationDialogs.StartedWithoutPlugins = StartedWithoutPlugins;
-        _fileOperationDialogs.RestartWithoutPlugins = RestartWithoutPlugins;
-        _fileOperationDialogs.PluginContextMenus = () => _pluginIntegration.Menus;
-        _fileOperationDialogs.ManageMemory = ShowMemoryAsync;
-        _fileOperationDialogs.ManageIndex = (root, choose) => FindEverywhereAsync("", root, choose, showLocations: true);
-        _fileOperationDialogs.UnfinishedTransfers = () => (_transfer?.ActiveCount ?? 0, _transfer?.QueuedCount ?? 0);
-        _fileOperationDialogs.SaveBeforeUpdate = SaveBeforeUpdateAsync;
-        // As in OnClosed: the service, told nothing, keeps the large files it was copying when the setup ends it.
-        _fileOperationDialogs.UpdateInstallStarted = () => _workspace?.FileOps?.StopTransfersOnClose();
+        _settingsHost = new SettingsWindowHost(
+            () => _workspace, () => WinRT.Interop.WindowNative.GetWindowHandle(this), _utilityOperations,
+            ShowMessage, ApplyTheme, ApplyKeyboardShortcuts, ApplySettingsCommandSurfaceLayout,
+            ClearRecentHistoryAsync, () => _pluginIntegration.Manager);
+        _settingsHost.ApplyFileListChoices = ApplyFileListChoices;
+        _settingsHost.ReloadSavedCommands = ReloadSavedCommandsAsync;
+        _settingsHost.StartedWithoutPlugins = StartedWithoutPlugins;
+        _settingsHost.RestartWithoutPlugins = RestartWithoutPlugins;
+        _settingsHost.PluginContextMenus = () => _pluginIntegration.Menus;
+        _settingsHost.ManageMemory = ShowMemoryAsync;
+        _settingsHost.ManageIndex = (root, choose) => FindEverywhereAsync("", root, choose, showLocations: true);
+        _settingsHost.CreateUpdateHandoff = operation => CreateHandoff(HandoffTarget.Update, operation);
 
+        if (_engineRoute is null) InstallClassicMenu();
         RootGrid.ActualThemeChanged += OnRootActualThemeChanged;
         Title = StartedWithoutPlugins ? "SumaFile (started without plugins)" : "SumaFile";
         TitleReleaseText.Text = ReleaseText.DisplayVersion(Protocol.HostVersion);
@@ -206,15 +214,6 @@ public sealed partial class MainWindow : Window
 
         RestoreWindowPlacement();
 
-        PrimaryBreadcrumbScroller.SizeChanged += (_, _) =>
-        {
-            if (_workspace is { } workspace) RebuildBreadcrumbs(PrimaryBreadcrumbHost, workspace.Primary.Breadcrumbs, PaneId.Primary);
-        };
-        SecondaryBreadcrumbScroller.SizeChanged += (_, _) =>
-        {
-            if (_workspace is { DualPaneEnabled: true } workspace)
-                RebuildBreadcrumbs(SecondaryBreadcrumbHost, workspace.Secondary.Breadcrumbs, PaneId.Secondary);
-        };
         _fileContainers.Attach(PrimaryFileList);
         _fileContainers.Attach(SecondaryFileList);
         _fileContainers.Attach(PrimaryDetailsFileList.MarqueeList);
@@ -225,6 +224,13 @@ public sealed partial class MainWindow : Window
         SecondaryFileList.ItemsSource = SecondaryFiles;
         PrimaryDetailsFileList.ItemsSource = PrimaryFiles;
         SecondaryDetailsFileList.ItemsSource = SecondaryFiles;
+        Closed += OnClosed;
+        Activated += OnActivated;
+        if (_engineRoute is not null)
+        {
+            AttachEngineControls();
+            return;
+        }
         PrimaryPane.LinkButton.Click += async (_, _) => await RunUiActionAsync("Link panes", TogglePaneLinkAsync);
         foreach (var pane in new[] { PrimaryPane, SecondaryPane })
         {
@@ -252,9 +258,7 @@ public sealed partial class MainWindow : Window
         }
         DriveList.ItemsSource = Drives;
         QuickAccessList.ItemsSource = QuickAccess;
-        Closed += OnClosed;
         AppWindow.Closing += FinishQueueOnClosing;
-        Activated += OnActivated;
     }
 
     private async void OnActivated(object sender, WindowActivatedEventArgs args)
@@ -268,14 +272,19 @@ public sealed partial class MainWindow : Window
         var timer = new StartupTimer("MainWindow.Connect");
         timer.Mark("begin");
         var serviceStarted = false;
-        // Scan plugins off-thread and warm the renderer while the service starts.
-        // Low priority queues the first render too late to help startup.
-        var pluginScan = PreparePluginScan();
-        DispatcherQueue.TryEnqueue(DispatcherQueuePriority.Normal, () => WarmPluginRendering());
         try
         {
+            if (_engineRoute is not null)
+            {
+                await StartEngineBrowserAsync(_engineRoute);
+                return;
+            }
+            // Scan plugins off-thread and warm the renderer while the service starts.
+            // Low priority queues the first render too late to help startup.
+            var pluginScan = PreparePluginScan();
+            DispatcherQueue.TryEnqueue(DispatcherQueuePriority.Normal, () => WarmPluginRendering());
             SetStatusText("Starting SumaFile's file service...");
-            var backend = new BackendSession();
+            var backend = CreateBrowserSession();
             _connection = new WorkspaceConnection(backend, new ConnectionHost(this));
             _backend = backend;
             await backend.StartAsync();
@@ -336,6 +345,8 @@ public sealed partial class MainWindow : Window
             if (await RunUiSmokeIfRequestedAsync()) return;
 #endif
             QueueDeferredStartupNavigation(_workspace);
+            SetupActivation?.Connected(backend.ServicePath, !_pluginIntegration.IsClosing &&
+                backend.Client is { IsConnected: true } live && ReferenceEquals(live, _wiredBackendClient));
         }
         catch (Exception exception) when (_pluginIntegration.IsClosing)
         {
@@ -345,6 +356,7 @@ public sealed partial class MainWindow : Window
         }
         catch (Exception exception)
         {
+            SetupActivation?.Failed();
             var failure = StartupFailure.Describe(exception, serviceStarted);
             timer.Mark("failed", failure.Details);
             await CleanupSessionAsync(saveWorkspace: false, unwatchDirectory: true);
@@ -361,8 +373,9 @@ public sealed partial class MainWindow : Window
             // Cleanup detached the workspace. Its commands must stay out of the tab order
             // and the automation tree, even when the Home dashboard was visible.
             var view = new StartupFailureView(failure, Close);
-            Grid.SetRow(view, 1);
-            ExplorerShell.Visibility = HomeSurface.Visibility = CommandPaletteOverlay.Visibility = Visibility.Collapsed;
+            Grid.SetRow(view, 2);
+            ClassicMenuHost.Visibility = ExplorerShell.Visibility = HomeSurface.Visibility =
+                CommandPaletteOverlay.Visibility = Visibility.Collapsed;
             RootGrid.Children.Add(view);
         }
     }
@@ -610,6 +623,11 @@ public sealed partial class MainWindow : Window
         _applyingWorkspace = true;
         try
         {
+            if (_engineRoute is not null)
+            {
+                SyncEnginePanes(_workspace);
+                return;
+            }
 #if DEBUG
             _workspace.Navigator.Timing?.Invoke("sync");
 #endif
@@ -706,6 +724,23 @@ public sealed partial class MainWindow : Window
         finally { _activeSyncCutPaths = null; }
     }
 
+    private BreadcrumbSource? BreadcrumbContext(PaneId pane) =>
+        _workspace is { } workspace && workspace.Normalize(pane) == pane
+            ? new(workspace.Pane(pane), workspace.ActivePane, workspace.ShowHiddenFiles, workspace.Settings.NaturalSort)
+            : null;
+
+    private async Task OpenBreadcrumbAsync(PaneId pane, string path, BranchTarget target)
+    {
+        if (_workspace is not { } workspace || workspace.Normalize(pane) != pane) return;
+        if (target == BranchTarget.Tab) await workspace.OpenNewTabAsync(pane, path);
+        else if (target == BranchTarget.Other)
+        {
+            workspace.ActivatePane(pane);
+            await workspace.OpenInOtherPaneAsync(path, isDirectory: true);
+        }
+        else await workspace.NavigatePaneAsync(pane, path);
+    }
+
     private void SyncNavigation(ExplorerWorkspace workspace)
     {
         ReplaceIfChanged(
@@ -723,7 +758,7 @@ public sealed partial class MainWindow : Window
             }).ToList(),
             SameQuickAccessRow);
 
-        RebuildBreadcrumbs(PrimaryBreadcrumbHost, workspace.Primary.Breadcrumbs, PaneId.Primary);
+        _breadcrumbs.Render(PaneId.Primary);
 #if DEBUG
         workspace.Navigator.Timing?.Invoke("breadcrumbs");
 #endif
@@ -733,7 +768,7 @@ public sealed partial class MainWindow : Window
 #endif
         if (workspace.DualPaneEnabled)
         {
-            RebuildBreadcrumbs(SecondaryBreadcrumbHost, workspace.Secondary.Breadcrumbs, PaneId.Secondary);
+            _breadcrumbs.Render(PaneId.Secondary);
             RebuildTabs(SecondaryTabHost, PaneId.Secondary);
         }
     }
@@ -887,23 +922,12 @@ public sealed partial class MainWindow : Window
             return;
         }
 
-        var reserved = MeasuredWidth(PrimaryNavHost)
-            + MeasuredWidth(PrimaryMoreButton)
-            + OmnibarHost.MinWidth
-            + (PrimaryToolbar.Padding.Left + PrimaryToolbar.Padding.Right)
-            + (4 * ToolbarOverflowPlanner.ColumnSpacing);
-
-        var layout = _workspace?.Settings.CommandSurface ?? CommandSurfaceLayout.CreateDefault();
-        layout.Normalize();
-        var widths = ToolbarOverflowPlanner.PrimaryItemWidthsFor(toolbarWidth, layout);
-
-        var overflowed = ToolbarOverflowPlanner.OverflowIds(
-            toolbarWidth,
-            reserved,
-            widths,
-            ToolbarOverflowPlanner.PrimaryHideOrderFor(layout));
-
-        ApplyOverflowSet(_primaryToolbarOverflow, overflowed, ApplyPrimaryOverflowVisibility);
+        var available = toolbarWidth - MeasuredWidth(PrimaryNavHost)
+            - PrimaryToolbar.Padding.Left - PrimaryToolbar.Padding.Right - 3 * ToolbarOverflowPlanner.ColumnSpacing;
+        var compact = ClassicNavigation.ForWidth(available, _workspace?.Settings.CommandSurface.ToolbarDisplayMode);
+        OmnibarHost.MinWidth = Math.Clamp(available, 0, 280);
+        RefreshPrimaryToolbarActionChrome(compact.Labels);
+        ApplyOverflowSet(_primaryToolbarOverflow, compact.Hidden, ApplyPrimaryOverflowVisibility);
     }
 
     private void ApplyOverflowSet(
@@ -1361,22 +1385,49 @@ public sealed partial class MainWindow : Window
             : [path, parent];
     }
 
-    /// <summary>
-    /// What a close saves, saved before the in-app update: its setup ends this process without a close.
-    /// </summary>
-    private async Task SaveBeforeUpdateAsync()
+    private bool _closingForUpdate;
+
+    private WindowHandoff CreateHandoff(HandoffTarget target, CancellationTokenSource? settings = null)
     {
-        SaveWindowPlacement();
+        var workspace = _workspace;
+        var client = _wiredBackendClient;
+        var transfers = _transfer;
+        return new(target,
+            () => (transfers?.ActiveCount ?? -1, transfers?.QueuedCount ?? -1),
+            () => workspace is null || client is null || !ReferenceEquals(workspace, _workspace)
+                || !ReferenceEquals(client, _wiredBackendClient) || !ReferenceEquals(transfers, _transfer)
+                || _pluginIntegration.IsClosing || _engineRoute is not null || settings?.IsCancellationRequested == true
+                || _archiveCts is not null || _queueWrites.Count != 0 || _utilityOperations.HasOtherOperations(settings),
+            () => UpdateInstallGuard.VerifySavedTransfersAsync(settings?.Token ?? default),
+            () => SaveBeforeHandoffAsync(target, settings?.Token ?? default),
+            () =>
+            {
+                _closingForUpdate = target == HandoffTarget.Update;
+                try { Close(); }
+                catch { _closingForUpdate = false; throw; }
+            });
+    }
+
+    private async Task<UpdateWorkspaceCheckpoint?> SaveBeforeHandoffAsync(HandoffTarget target, CancellationToken ct)
+    {
+        if (_engineRoute is null) SaveWindowPlacement();
+        if (target == HandoffTarget.Update && _workspace is { } owner)
+            return await UpdateWorkspaceCheckpoint.SaveAsync(owner, ct);
         if (_workspace is { IsIndependentWindow: false } workspace)
         {
             await workspace.SaveWorkspaceLayoutAsync();
             await workspace.SaveUiSettingsAsync();
         }
+        return null;
     }
 
     private async void OnClosed(object sender, WindowEventArgs args)
     {
+        SetupActivation?.Failed();
+        ClassicMenuHost.Child = null;
+        _classicMenu = null;
         _uiActions.Close();
+        _breadcrumbs.Close();
         SaveWindowPlacement();
         _sessionMemory?.Dispose();
         _nameMonitor?.Dispose();
@@ -1388,13 +1439,12 @@ public sealed partial class MainWindow : Window
         Interlocked.Increment(ref _viewIconSizeSaveToken);
         _previewPresenter.CancelPending();
         CancelNetworkReconnectPrompt();
-        _fileOperationDialogs.CloseSettingsWindow();
+        _settingsHost.CloseSettingsWindow();
         _help?.Close();
         _advancedRenameWindow?.Close();
         foreach (var viewer in _viewers.ToArray()) viewer.Close();
         foreach (var checksums in _checksumWindows.ToArray()) checksums.Close();
         foreach (var parts in _partsWindows.ToArray()) parts.RequestClose();
-        _folderBranch?.Hide();
         CancelUtilityOperation();
         CancelArchiveOperation();
         // Detach before cancelling the queue. Explicit cancellation discards partial
@@ -1414,7 +1464,7 @@ public sealed partial class MainWindow : Window
         _watchedPath = null;
 
         await RunUiActionAsync("Close SumaFile", async () =>
-            await CleanupSessionAsync(saveWorkspace: true, unwatchDirectory: true));
+            await CleanupSessionAsync(saveWorkspace: _engineRoute is null && !_closingForUpdate, unwatchDirectory: _engineRoute is null));
     }
 
     private async Task CleanupSessionAsync(bool saveWorkspace, bool unwatchDirectory)
@@ -1494,8 +1544,6 @@ public sealed partial class MainWindow : Window
             }
         }
     }
-
-    private readonly record struct PanePath(PaneId Pane, string Path);
 
     private readonly record struct PaneTab(PaneId Pane, string TabId);
 

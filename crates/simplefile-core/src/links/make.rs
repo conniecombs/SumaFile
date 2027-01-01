@@ -53,7 +53,7 @@ pub fn create_link(kind: NewLink, target: &str, link_path: &str) -> Result<PathB
         .file_name()
         .map(|name| name.to_string_lossy().into_owned())
         .ok_or_else(|| format!("A link needs a name: \"{link_path}\"."))?;
-    crate::utils::validate_name(&name)?;
+    crate::file_ops::recovery::validate_name(&name)?;
     let folder = link
         .parent()
         .filter(|folder| fs::metadata(folder).is_ok_and(|meta| meta.is_dir()))
@@ -72,6 +72,7 @@ pub fn create_link(kind: NewLink, target: &str, link_path: &str) -> Result<PathB
     } else {
         folder.join(written)
     };
+    crate::file_ops::recovery::require_ordinary(&resolved)?;
     let Ok(target_meta) = fs::metadata(&resolved) else {
         return Err(format!("The target does not exist: {target}"));
     };

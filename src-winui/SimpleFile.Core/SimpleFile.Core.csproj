@@ -12,9 +12,14 @@
   </ItemGroup>
   <ItemGroup>
     <ProjectReference Include="..\SimpleFile.Ipc\SimpleFile.Ipc.csproj" />
+    <EmbeddedResource Include="BackgroundRuntime.files" LogicalName="SimpleFile.Core.BackgroundRuntime.files" />
   </ItemGroup>
   <ItemGroup>
     <InternalsVisibleTo Include="SumaFile" />
+    <InternalsVisibleTo Include="SimpleFile.PluginHost" />
     <InternalsVisibleTo Include="SimpleFile.Tests" />
+    <InternalsVisibleTo Include="SumaFile.PilotSupervisor" />
+    <InternalsVisibleTo Include="SumaFile.Supervisor" />
+    <InternalsVisibleTo Include="SumaFile.PilotClient" />
   </ItemGroup>
 </Project>

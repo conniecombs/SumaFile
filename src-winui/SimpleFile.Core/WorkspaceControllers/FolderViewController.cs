@@ -187,7 +187,8 @@ internal sealed class FolderViewController
 
         try
         {
-            var state = await WorkspaceSettingsStore.LoadAsync(workspace.FileOps, cancellationToken).ConfigureAwait(false);
+            var state = await WorkspaceSettingsStore.LoadAsync(workspace.FileOps, cancellationToken,
+                rememberInitialLayout: !workspace.IsIndependentWindow).ConfigureAwait(false);
             workspace.SetSettingsCore(state.Settings);
             places.ApplyLoaded(state.Bookmarks, state.RecentPaths);
             workspace.Settings.FolderViewSettings.Normalize();

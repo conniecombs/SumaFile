@@ -262,6 +262,29 @@ thread_local! {
     pub(super) static SOURCE_PROBES: std::cell::Cell<(usize, usize)> = const { std::cell::Cell::new((0, 0)) };
 }
 
+pub(super) fn require_exact_target(item: &super::TransferItem, _pass: &str) -> Result<(), String> {
+    let path = Path::new(item.destination.trim());
+    let result = require_ordinary_name(path);
+    #[cfg(all(windows, feature = "durable-transfers"))]
+    if result.is_err()
+        && item.action == "create-only"
+        && crate::local_copy::owns_ready(_pass, &item.source, path)
+    {
+        return Ok(());
+    }
+    result
+}
+
+pub(super) fn require_ordinary_name(path: &Path) -> Result<(), String> {
+    if sumafile_transfer::paths::is_recovery_path(path) {
+        return Err(format!(
+            "File name reserved for transfer recovery: {}",
+            path.display()
+        ));
+    }
+    Ok(())
+}
+
 /// Shared by ordinary and exact-item planning. Later opened-handle checks
 /// still use the version actually read by the worker.
 pub(super) fn source_details(
@@ -279,7 +302,9 @@ pub(super) fn source_details(
         }
     });
     check_cancelled(cancel)?;
-    result.map_err(|error| format!("Failed to stat {path}: {error}"))
+    let (source, metadata) = result.map_err(|error| format!("Failed to stat {path}: {error}"))?;
+    require_ordinary_name(&source)?;
+    Ok((source, metadata))
 }
 
 /// Decide where a top-level item goes. Directories merge into an existing
@@ -446,7 +471,7 @@ pub(crate) fn prepare_transfer_inputs_cached(
     }
 
     check_cancelled(cancel)?;
-    crate::transfer_journal::recover_directory(&dest_path)?;
+    super::recover_transfer_folder(&dest_path)?;
     check_cancelled(cancel)?;
     let dest_network = volumes.is_network(&dest_path);
     let mut plans = Vec::with_capacity(sources.len());

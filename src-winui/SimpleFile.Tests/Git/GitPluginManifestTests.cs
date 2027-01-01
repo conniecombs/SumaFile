@@ -8,16 +8,16 @@ namespace SimpleFile.Tests.Git;
 public class GitPluginManifestTests
 {
     [Fact]
-    public void GitManifest_InTheRepo_IsValidAndDeclaresExactlyThePlan()
+    public void StagedGitManifest_IsValidAndDeclaresExactlyThePlan()
     {
-        var r = PluginManifestReader.Read(File.ReadAllText(ManifestPath()), "com.sumafile.git");
+        var r = PluginManifestReader.Read(File.ReadAllText(Path.Combine(GitBackendHarness.PluginFolder, "plugin.json")), "com.sumafile.git");
 
         Assert.True(r.IsValid, string.Join("; ", r.Errors));
         Assert.Empty(r.Errors);
         var m = r.Manifest!;
         Assert.Equal("com.sumafile.git", m.Id);
         Assert.Equal("Git", m.Name);
-        Assert.Equal("1.0.0", m.Version);
+        Assert.Equal(PluginTestInputs.PinnedVersion(m.Id), m.Version);
         Assert.Equal(SimpleFile.PluginSdk.PluginSdk.Version, m.SdkVersion);
         Assert.Equal(new PluginPublisher("SumaFile Team", "https://github.com/conniecombs/SumaFile", null), m.Publisher);
         Assert.Equal(new PluginUiSpec("SumaFile.Git.dll", "SumaFile.Git.GitPlugin"), m.Ui);
@@ -93,19 +93,5 @@ public class GitPluginManifestTests
         Assert.Equal(JsonValueKind.True, setting.Default!.Value.ValueKind);
         Assert.Equal("enableGitIntegration", setting.MigrateFrom);
         Assert.Null(setting.Options);
-    }
-
-    private static string ManifestPath()
-    {
-        for (var directory = new DirectoryInfo(AppContext.BaseDirectory); directory is not null; directory = directory.Parent)
-        {
-            var candidate = Path.Combine(directory.FullName, "plugins", "git", "plugin.json");
-            if (File.Exists(Path.Combine(directory.FullName, "Cargo.toml")) && File.Exists(candidate))
-            {
-                return candidate;
-            }
-        }
-
-        throw new InvalidOperationException("plugins/git/plugin.json not found above " + AppContext.BaseDirectory);
     }
 }

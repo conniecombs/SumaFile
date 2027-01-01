@@ -51,9 +51,9 @@ SumaFile transfer benchmark kit (commit $commit)
 Measures how fast SumaFile copies between two folders on this PC, beside robocopy and Windows' own copy.
 
 1. Put this folder on the PC with the drives to measure.
-2. Open PowerShell in this folder and run, with a folder on each drive:
+2. Open PowerShell 7 in this folder and run, with a folder on each drive:
 
-       powershell -ExecutionPolicy Bypass -File .\measure-transfers.ps1 -Source D:\ -Destination E:\
+       pwsh -NoProfile -ExecutionPolicy Bypass -File .\measure-transfers.ps1 -Source D:\ -Destination E:\
 
    Leave -Destination out to measure copies within one drive.
 3. The report is sumafile-transfer-report.md in this folder. It takes ten minutes or so on a fast drive, and

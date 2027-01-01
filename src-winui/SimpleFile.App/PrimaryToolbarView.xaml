@@ -55,7 +55,6 @@
                                 x:Name="OmnibarHost"
                                 Grid.Column="1"
                                 MinWidth="280"
-                                MaxWidth="900"
                                 HorizontalAlignment="Stretch"
                                 VerticalAlignment="Center">
                                 <TextBox
@@ -211,6 +210,7 @@
                                 Spacing="2">
                                 <Button
                                     x:Name="PrimaryNewButton"
+                                    Visibility="Collapsed"
                                     Style="{StaticResource SfToolbarButtonStyle}"
                                     AutomationProperties.Name="New"
                                     ToolTipService.ToolTip="New">
@@ -268,6 +268,7 @@
                                 </Button>
                                 <Button
                                     x:Name="WorkspaceProfileButton"
+                                    Visibility="Collapsed"
                                     Style="{StaticResource SfToolbarButtonStyle}"
                                     AutomationProperties.Name="Workspace profiles"
                                     ToolTipService.ToolTip="Workspace profiles">
@@ -429,6 +430,7 @@
                                 </Button>
                                 <Button
                                     x:Name="PrimarySettingsButton"
+                                    Visibility="Collapsed"
                                     Style="{StaticResource SfToolbarButtonStyle}"
                                     AutomationProperties.Name="Settings"
                                     Click="OnSettingsClicked"
@@ -438,6 +440,7 @@
                             </StackPanel>
                             <Button
                                 x:Name="PrimaryMoreButton"
+                                Visibility="Collapsed"
                                 Grid.Column="3"
                                 Style="{StaticResource SfToolbarButtonStyle}"
                                 AutomationProperties.Name="More"

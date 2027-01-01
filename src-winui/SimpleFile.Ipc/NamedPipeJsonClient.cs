@@ -32,9 +32,12 @@ public sealed partial class NamedPipeJsonClient : ISimpleFileIpc
     private volatile bool _connected;
     private volatile bool _transferRequestFrames;
 
-    private NamedPipeJsonClient(NamedPipeClientStream pipe)
+    private readonly Func<string, bool>? _allowRequest;
+
+    private NamedPipeJsonClient(NamedPipeClientStream pipe, Func<string, bool>? allowRequest)
     {
         _pipe = pipe;
+        _allowRequest = allowRequest;
         _connected = true;
         _receiveLoop = Task.Run(ReceiveLoopAsync);
     }
@@ -56,12 +59,22 @@ public sealed partial class NamedPipeJsonClient : ISimpleFileIpc
     /// <see cref="PipeOptions.CurrentUserOnly"/>), then calls <paramref name="verifyServer"/> with the connected pipe
     /// before a single byte is read or written; if it throws, the pipe is closed and the exception propagates.
     /// </summary>
+    public static Task<NamedPipeJsonClient> ConnectAsync(
+        string pipeName,
+        TimeSpan timeout,
+        PipeOptions options,
+        Action<NamedPipeClientStream>? verifyServer,
+        CancellationToken cancellationToken) =>
+        ConnectAsync(pipeName, timeout, options, verifyServer, cancellationToken, null);
+
+    /// <summary>Bind an outbound method policy before the first request on this connection.</summary>
     public static async Task<NamedPipeJsonClient> ConnectAsync(
         string pipeName,
         TimeSpan timeout,
         PipeOptions options,
         Action<NamedPipeClientStream>? verifyServer,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        Func<string, bool>? allowRequest)
     {
         var name = pipeName.StartsWith(@"\\.\pipe\", StringComparison.OrdinalIgnoreCase)
             ? pipeName["\\\\.\\pipe\\".Length..]
@@ -77,7 +90,7 @@ public sealed partial class NamedPipeJsonClient : ISimpleFileIpc
         {
             await pipe.ConnectAsync((int)timeout.TotalMilliseconds, cancellationToken).ConfigureAwait(false);
             verifyServer?.Invoke(pipe);
-            return new NamedPipeJsonClient(pipe);
+            return new NamedPipeJsonClient(pipe, allowRequest);
         }
         catch
         {
@@ -429,6 +442,10 @@ public sealed partial class NamedPipeJsonClient : ISimpleFileIpc
         var sw = Stopwatch.StartNew();
 
         ObjectDisposedException.ThrowIf(_disposed != 0, this);
+        // Guard both generated and raw calls before allocating pending state
+        // or serializing a normal or multi-frame transfer request.
+        if (_allowRequest is not null && !_allowRequest(method))
+            throw new IpcException(Protocol.ErrInvalidRequest, "This operation is disabled for the current file service session.");
         if (!IsConnected)
         {
             throw IpcException.Transport("IPC client is not connected.");

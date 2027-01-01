@@ -1,0 +1,83 @@
+{
+  "pause": {
+    "jsonrpc": "2.0",
+    "id": 1,
+    "method": "set_local_copy_pause",
+    "params": {
+      "epoch": "fixture-session-a",
+      "operationId": "c1361d246222446899a03208b65ade76",
+      "commandId": "16ca8f23d9bc43a48844f6c5dbdaa809",
+      "expectedVersion": 0,
+      "paused": true
+    }
+  },
+  "requested": {
+    "jsonrpc": "2.0",
+    "id": 1,
+    "result": {
+      "epoch": "fixture-session-a",
+      "operationId": "c1361d246222446899a03208b65ade76",
+      "version": 1,
+      "active": true,
+      "requested": true,
+      "paused": false
+    }
+  },
+  "get": {
+    "jsonrpc": "2.0",
+    "id": 2,
+    "method": "get_local_copy_pause",
+    "params": {
+      "epoch": "fixture-session-a",
+      "operationId": "c1361d246222446899a03208b65ade76"
+    }
+  },
+  "parked": {
+    "jsonrpc": "2.0",
+    "id": 2,
+    "result": {
+      "epoch": "fixture-session-a",
+      "operationId": "c1361d246222446899a03208b65ade76",
+      "version": 1,
+      "active": true,
+      "requested": true,
+      "paused": true
+    }
+  },
+  "resume": {
+    "jsonrpc": "2.0",
+    "id": 3,
+    "method": "set_local_copy_pause",
+    "params": {
+      "epoch": "fixture-session-a",
+      "operationId": "c1361d246222446899a03208b65ade76",
+      "commandId": "1343a646c0e54243b3cad9769559f1c5",
+      "expectedVersion": 1,
+      "paused": false
+    }
+  },
+  "resumed": {
+    "jsonrpc": "2.0",
+    "id": 3,
+    "result": {
+      "epoch": "fixture-session-a",
+      "operationId": "c1361d246222446899a03208b65ade76",
+      "version": 2,
+      "active": true,
+      "requested": false,
+      "paused": false
+    }
+  },
+  "inactive": {
+    "jsonrpc": "2.0",
+    "id": 4,
+    "result": {
+      "epoch": "fixture-session-a",
+      "operationId": "c1361d246222446899a03208b65ade76",
+      "version": 2,
+      "active": false,
+      "requested": false,
+      "paused": false
+    }
+  }
+}

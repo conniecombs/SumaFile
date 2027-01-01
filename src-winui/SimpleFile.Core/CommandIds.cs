@@ -23,6 +23,7 @@ public static class CommandIds
     public const string ClipboardHistory = "clipboard-history";
     public const string OperationHistory = "operation-history";
     public const string Transfers = "transfers";
+    public const string BackgroundTransfers = "background-transfers";
     public const string ClearRecentHistory = "clear-recent-history";
     public const string Undo = "undo";
     public const string Redo = "redo";

@@ -78,24 +78,30 @@ public class UxShellTests
         Assert.Contains("intent.StatusMessage", omnibar);
     }
 
-    // Change 4: cross-pane toolbar buttons look unavailable without a second pane and say why.
-    // They stay enabled because WinUI never shows a tooltip on a disabled Button.
+    // Change 4: cross-pane commands moved from toolbar buttons to the classic Transfer menu.
     [Fact]
-    public void CrossPaneToolbarButtons_ExplainThemselvesInSinglePaneMode()
+    public void CrossPaneMenuItems_ExplainThemselvesInSinglePaneMode()
     {
-        var source = Read("MainWindow.CommandSurface.cs");
-        var surface = Slice(source, "private void ConfigureToolbarButton(", "private static object CreateToolbarButtonContent(");
+        var reason = Slice(Read("MainWindow.CommandSurface.cs").ReplaceLineEndings("\n"),
+            "private string? CrossPaneUnavailableText(", "\n    }\n");
+        Assert.Contains("\"copy-to-pane\" => \"Copy\"", reason);
+        Assert.Contains("\"move-to-pane\" => \"Move\"", reason);
+        Assert.Contains("dualPaneEnabled && otherPaneHasPath", reason);
+        Assert.Contains("WithShortcutSuffix(\"Open the second pane\", \"dual-pane\")} to {verb.ToLowerInvariant()} there", reason);
 
-        Assert.DoesNotContain("button.IsEnabled = ", surface);
-        Assert.Contains("CrossPaneUnavailableText(action.CommandId ?? action.Id) is { } unavailable", surface);
-        Assert.Contains("ToolTipService.SetToolTip(button, unavailable)", surface);
-        Assert.Contains("dualPaneEnabled && otherPaneHasPath", surface);
-        Assert.Contains("Open the second pane (F6) to {verb.ToLowerInvariant()} there", surface);
+        var menu = Read("MainWindow.ClassicMenu.cs");
+        Assert.Contains("InvokeClassicEntryAsync, DescribeClassicEntry", menu);
+        Assert.Contains("if (!entry.Enabled) return CrossPaneUnavailableText(entry.Id)", menu);
+        var item = Slice(Read("ClassicMenuView.cs"), "internal MenuFlyoutItem Create(", "return item;");
+        Assert.Contains("var description = _describe(entry)", item);
+        Assert.Contains("item.IsEnabled = entry.Enabled", item);
+        Assert.Contains("Identify(item,", item);
+        Assert.Contains("+ entry.Id, description)", item);
+        Assert.Contains("ToolTipService.SetToolTip(item, description)", item);
 
-        var click = Slice(source, "private async void OnGeneratedToolbarCommandClick(", "private void ApplyPrimaryToolbarCommandVisibility(");
-        Assert.Contains("SetStatusText(unavailable)", click);
-        Assert.True(click.IndexOf("CrossPaneUnavailableText(commandId)", StringComparison.Ordinal)
-            < click.IndexOf("RunAppCommandAsync(commandId)", StringComparison.Ordinal));
+        var click = Slice(menu, "internal Task InvokeClassicEntryAsync(", "RunAppCommandAsync(entry.Id)");
+        Assert.Contains("if (!item.IsEnabled || item.Tag is not ClassicMenuInvocation captured) return;", click);
+        Assert.Contains("if (!captured.CanDispatch(", click);
     }
 
     // Add: tab context menu, hidden close glyph on a pane's last tab in dual-pane mode.

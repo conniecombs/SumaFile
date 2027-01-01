@@ -93,6 +93,7 @@ public static partial class AdvancedRename
             token.ThrowIfCancellationRequested();
             var key = TargetKey(row.ParentPath, row.NewName);
             if (string.IsNullOrEmpty(row.NewName) || row.NewName is "." or "..") row.Error = "Invalid empty file name";
+            else if (row.Changed && TransferArtifacts.IsRecoveryName(row.OldName)) row.Error = "Reserved for transfer recovery";
             else if (!IsValidFileName(row.NewName)) row.Error = "Invalid file name";
             else if (!number && wanted[key] > 1) row.Error = "Duplicate target name";
             if (row.Error is not null || !row.Changed) continue;

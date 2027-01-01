@@ -40,7 +40,7 @@
     },
     "update-chunk": {
       "params": { "type": "tuple", "items": ["number", "number|null"] },
-      "source": "crates/simplefile-service/src/session.rs",
+      "source": "crates/simplefile-service/src/session/jobs.rs",
       "notes": "Positional array [bytesDownloaded, totalBytes|null] matching UpdateChunkPayload."
     },
     "listing-view-changed": {

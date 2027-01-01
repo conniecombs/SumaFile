@@ -285,6 +285,9 @@ public sealed partial class MainWindow
             Content = _pathSuggestList,
             Placement = FlyoutPlacementMode.BottomEdgeAlignedLeft,
             ShowMode = FlyoutShowMode.Transient,
+            // One flyout serves all three boxes. A closing animation can outlast
+            // the debounce and dismiss the next box's suggestions.
+            AreOpenCloseAnimationsEnabled = false,
         };
         // A click elsewhere dismisses the flyout without going through HidePathSuggestions. A list shown again
         // right after it was hidden is open when the first one's Closed arrives.

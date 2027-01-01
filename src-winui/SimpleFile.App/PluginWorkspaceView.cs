@@ -9,12 +9,14 @@ namespace SimpleFile.App;
 /// The selection lives in UI controls, so the window snapshots it on its own thread
 /// (<see cref="Refresh"/>) and plugins read the snapshot from any thread.
 /// </summary>
-internal sealed class PluginWorkspaceView : IPluginWorkspace
+internal sealed class PluginWorkspaceView : IPluginWorkspace, IPluginLabels
 {
     private readonly DispatcherQueue _dispatcher;
     private readonly Func<ExplorerWorkspace?> _workspace;
     private readonly Func<IReadOnlyList<string>> _selectedPaths;
+    private readonly PluginLabelEdits _labels;
     private readonly Action<string> _log;
+    private long _folderVersion;
     private Snapshot _snapshot = new(null, []);
 
     /// <param name="workspace">Read at call time, since the workspace is created after plugin discovery.</param>
@@ -28,6 +30,7 @@ internal sealed class PluginWorkspaceView : IPluginWorkspace
         _dispatcher = dispatcher;
         _workspace = workspace;
         _selectedPaths = selectedPaths;
+        _labels = new PluginLabelEdits(workspace, selectedPaths);
         _log = log;
     }
 
@@ -37,6 +40,28 @@ internal sealed class PluginWorkspaceView : IPluginWorkspace
 
     /// <summary>Raised on the UI thread when the active folder or the selection changes.</summary>
     public event EventHandler? Changed;
+
+    public Task<PluginLabel[]> ListLabelsAsync(CancellationToken ct) =>
+        PluginUiDispatch.EnqueueAsync(_dispatcher, () => _labels.ListAsync(ct));
+
+    public Task<int> AddLabelsAsync(PluginLabelAddition[] additions, CancellationToken ct)
+    {
+        var snapshot = PluginLabelEdits.Snapshot(additions);
+        return PluginUiDispatch.EnqueueAsync(_dispatcher, () => _labels.AddAsync(snapshot, ct));
+    }
+
+    internal IPluginLabelFolder OpenFolder(string path, bool recursive)
+    {
+        var workspace = _workspace() ?? throw new InvalidOperationException("The workspace is unavailable.");
+        var version = _folderVersion;
+        bool Current() => version == _folderVersion && _workspace() == workspace &&
+            string.Equals(workspace.Active.Path, path, StringComparison.Ordinal);
+        if (!Current() || !Path.IsPathFullyQualified(path) || !Path.IsPathRooted(path) ||
+            path.Length < 3 || path[1] != ':' || Path.GetFullPath(path) != path ||
+            PathRules.IsRecycleBinPath(path) || NetworkPaths.Shared.IsNetwork(path))
+            throw new InvalidOperationException("Open a local folder before starting a label run.");
+        return new PluginLabelFolder(path, recursive, _dispatcher, _labels, Current);
+    }
 
     public Task NavigateAsync(string path, CancellationToken ct)
     {
@@ -76,6 +101,7 @@ internal sealed class PluginWorkspaceView : IPluginWorkspace
             return;
         }
 
+        if (previous.ActivePath != next.ActivePath) _folderVersion++;
         Volatile.Write(ref _snapshot, next);
         foreach (var handler in Changed?.GetInvocationList() ?? [])
         {

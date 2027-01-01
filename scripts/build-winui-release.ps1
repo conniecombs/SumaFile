@@ -1,4 +1,4 @@
-#requires -Version 5.1
+#requires -Version 7
 [CmdletBinding()]
 param(
     [switch]$SkipChecks,
@@ -7,7 +7,8 @@ param(
     [switch]$RequireInstaller,
     [switch]$RequireUpdaterSignature,
     [switch]$Clean,
-    [string]$Configuration = "Release"
+    [ValidateSet("Release")][string]$Configuration = "Release",
+    [switch]$OfflinePlugins = ($env:SUMAFILE_PLUGINS_OFFLINE -eq '1')
 )
 
 Set-StrictMode -Version 3.0
@@ -19,12 +20,14 @@ $payloadDir = Join-Path $distRoot "payload"
 $iconPath = Join-Path $root "packaging\winui\icon.ico"
 $appProject = Join-Path $root "src-winui\SimpleFile.App\SimpleFile.App.csproj"
 
-# Install-BundledPlugins and Assert-BundledPlugins stage and check payload\plugins and its bundled.json.
+# Validate the imported plugin set again in the finished payload.
 . (Join-Path $PSScriptRoot "lib\plugin-staging.ps1")
+. (Join-Path $PSScriptRoot "lib\payload-ownership.ps1")
 # Resolve-WixBin and New-WinUIMsi build the MSI (WiX v3 with WixUtilExtension).
 . (Join-Path $PSScriptRoot "lib\wix-msi.ps1")
 # Write-Step and Invoke-Native.
 . (Join-Path $PSScriptRoot "lib\smoke-common.ps1")
+. (Join-Path $PSScriptRoot "lib\transfer-runtime.ps1")
 
 function Get-ReleaseMetadata {
     $props = Get-Content -LiteralPath (Join-Path $root "src-winui\Directory.Build.props") -Raw
@@ -53,52 +56,6 @@ function Get-ReleaseMetadata {
         Numeric = $numericVersion
         Display = $displayVersion
     }
-}
-
-function Build-ServiceExecutable {
-    # A clean checkout can have no service and an incremental one can have
-    # both Debug and Release. Ask Cargo which binary it actually built.
-    $artifacts = @(Invoke-Native cargo @(
-        "build", "-p", "simplefile-service", "--bin", "simplefile-service",
-        "--locked", "--release", "--message-format=json-render-diagnostics"
-    ) | ForEach-Object {
-        if ($_ -like '*"executable":*simplefile-service.exe"*') {
-            $message = $_ | ConvertFrom-Json
-            if ($message.reason -eq "compiler-artifact" -and $message.target.name -eq "simplefile-service") {
-                $message.executable
-            }
-        }
-    })
-    if ($artifacts.Count -ne 1 -or -not (Test-Path -LiteralPath $artifacts[0] -PathType Leaf)) {
-        throw "Cargo did not report a single simplefile-service.exe for this release."
-    }
-    return (Resolve-Path -LiteralPath $artifacts[0]).Path
-}
-
-function Find-PublishDirectory {
-    $targetFramework = "net10.0-windows10.0.19041.0"
-    $candidates = @(
-        (Join-Path $root "src-winui\SimpleFile.App\bin\Release\$targetFramework\win-x64\publish"),
-        (Join-Path $root "src-winui\SimpleFile.App\bin\x64\Release\$targetFramework\win-x64\publish")
-    )
-    $binRoot = Join-Path $root "src-winui\SimpleFile.App\bin"
-    if (Test-Path -LiteralPath $binRoot) {
-        $candidates += Get-ChildItem -LiteralPath $binRoot -Directory -Recurse -Filter publish |
-            Select-Object -ExpandProperty FullName
-    }
-
-    foreach ($candidate in $candidates) {
-        if (Test-Path -LiteralPath (Join-Path $candidate "SumaFile.exe")) {
-            return $candidate
-        }
-        if (Test-Path -LiteralPath (Join-Path $candidate "SimpleFile.App.exe")) {
-            return $candidate
-        }
-        if (Test-Path -LiteralPath (Join-Path $candidate "SimpleFile.exe")) {
-            return $candidate
-        }
-    }
-    return $null
 }
 
 function Resolve-Tool {
@@ -137,7 +94,9 @@ function Resolve-Tool {
 function Assert-Payload {
     param([Parameter(Mandatory = $true)][string]$Directory)
 
-    foreach ($required in @("SumaFile.exe", "simplefile-service.exe", "sumafile-media.exe", "sumafile-video.exe", "LICENSE-oculante.txt", "LICENSE.txt", "THIRD-PARTY-NOTICES.txt", "THIRD-PARTY.json", "resources.pri", "MainWindow.xbf")) {
+    $requiredFiles = @(Get-TransferRuntimeFiles) + @("sumafile-media.exe", "sumafile-video.exe",
+        "LICENSE-oculante.txt", "LICENSE.txt", "THIRD-PARTY-NOTICES.txt", "THIRD-PARTY.json")
+    foreach ($required in $requiredFiles) {
         $path = Join-Path $Directory $required
         if (-not (Test-Path -LiteralPath $path)) {
             throw "WinUI payload is missing $required under $Directory."
@@ -225,7 +184,9 @@ function Get-LikelyWinUILockHolder {
     }
 
     $forward = $resolved.Replace('\', '/')
-    $processNames = @("SumaFile.exe", "SimpleFile.App.exe", "SimpleFile.exe", "simplefile-service.exe", "sumafile-media.exe", "sumafile-video.exe", "sumafile-sevenzip-backend.exe", "sumafile-remote-backend.exe", "sumafile-git-backend.exe")
+    $processNames = @("SumaFile.exe", "SimpleFile.App.exe", "SimpleFile.exe", "simplefile-service.exe",
+        "sumafile-engine.exe", "SumaFile.Supervisor.exe", "sumafile-media.exe", "sumafile-video.exe",
+        "sumafile-sevenzip-backend.exe", "sumafile-remote-backend.exe", "sumafile-git-backend.exe")
     $processes = Get-CimInstance Win32_Process -ErrorAction SilentlyContinue
     if (-not $processes) {
         return @()
@@ -294,6 +255,8 @@ function New-WinUIPayload {
     param(
         [Parameter(Mandatory = $true)][string]$PublishDir,
         [Parameter(Mandatory = $true)][string]$ServiceExe,
+        [Parameter(Mandatory = $true)][string]$EngineExe,
+        [Parameter(Mandatory = $true)][string]$Supervisor,
         [Parameter(Mandatory = $true)][string]$Destination
     )
 
@@ -303,15 +266,7 @@ function New-WinUIPayload {
     New-Item -ItemType Directory -Force -Path $Destination | Out-Null
     Copy-Item -Path (Join-Path $PublishDir "*") -Destination $Destination -Recurse -Force
 
-    $uiExe = Join-Path $Destination "SumaFile.exe"
-    foreach ($publishedName in @("SimpleFile.App.exe", "SimpleFile.exe")) {
-        $publishedExe = Join-Path $Destination $publishedName
-        if ((Test-Path -LiteralPath $publishedExe) -and -not (Test-Path -LiteralPath $uiExe)) {
-            Move-Item -LiteralPath $publishedExe -Destination $uiExe -Force
-        }
-    }
-
-    Copy-Item -LiteralPath $ServiceExe -Destination (Join-Path $Destination "simplefile-service.exe") -Force
+    Copy-TransferRuntime -Destination $Destination -ServiceExe $ServiceExe -EngineExe $EngineExe -Supervisor $Supervisor
     # The service's media process is built into the same folder and ships beside it: the service looks for it
     # next to its own executable. Decoders ported from Oculante carry its MIT licence text.
     $mediaExe = Join-Path (Split-Path -Parent $ServiceExe) "sumafile-media.exe"
@@ -327,7 +282,8 @@ function New-WinUIPayload {
     }
     Copy-Item -LiteralPath $videoExe -Destination (Join-Path $Destination "sumafile-video.exe") -Force
     Copy-Item -LiteralPath (Join-Path $root "crates\sumafile-media\LICENSE-oculante.txt") -Destination (Join-Path $Destination "LICENSE-oculante.txt") -Force
-    Install-BundledPlugins -Root (Join-Path $Destination "plugins") -Configuration Release
+    Copy-Item -LiteralPath (Join-Path $root 'target\plugin-stage\Release\plugins') -Destination $Destination -Recurse
+    Invoke-Native node @("scripts/prepare-plugins.mjs", "--configuration", "Release", "--verify", $Destination)
     Invoke-Native node @("scripts/write-third-party-notices.mjs", $Destination)
     Assert-Payload $Destination
 }
@@ -346,6 +302,14 @@ if ($RequireUpdaterSignature) {
     }
 }
 
+# Require both reviewed ZIPs before -Clean can remove a previous candidate.
+# Recheck the bytes at each import, even if the cache changes after preflight.
+$pluginArgs = @()
+if ($OfflinePlugins) {
+    Invoke-Native node @("scripts/check-plugin-archives.mjs", "--archives-only")
+    $pluginArgs = @("--offline")
+}
+
 if ($Clean -and (Test-Path -LiteralPath $distRoot)) {
     Write-Step "Cleaning $distRoot"
     Remove-PathWithRetry -Path $distRoot -Recurse -Context "WinUI dist directory"
@@ -354,72 +318,72 @@ if ($Clean -and (Test-Path -LiteralPath $distRoot)) {
 New-Item -ItemType Directory -Force -Path $distRoot | Out-Null
 
 if (-not $SkipChecks) {
-    Invoke-Native npm @("run", "check:winui-packaging")
+    Invoke-Native node @("scripts/check-winui-packaging.mjs")
 }
 
 Write-Step "Build simplefile-service"
 $serviceExe = Build-ServiceExecutable
+$engineExe = Build-ServiceExecutable -Engine
+$supervisor = Build-TransferSupervisor
 
 if (-not $SkipChecks) {
-    # check:winui runs the C# tests, whose fixtures the test project copies after its build: the Hello plugin and
-    # the SFTP test server (build-fixture-plugin.ps1), and the staged remote and Git plugins with their bundled.json
-    # (build-plugins.ps1, Debug). The CI winui job runs the same two scripts before check:winui.
-    Invoke-Native powershell @("-NoProfile", "-ExecutionPolicy", "Bypass", "-File", "scripts\build-fixture-plugin.ps1")
-    Invoke-Native powershell @("-NoProfile", "-ExecutionPolicy", "Bypass", "-File", "scripts\build-plugins.ps1", "-Configuration", "Debug")
+    # check:winui runs the C# tests, whose fixtures the test project copies after its build: the Hello plugin
+    # (build-fixture-plugin.ps1), the SFTP test server and staged plugins with their bundled.json
+    # (the Debug plugin archive). CI prepares these same inputs before check:winui.
+    Invoke-Native "$PSHOME\pwsh.exe" @("-NoProfile", "-ExecutionPolicy", "Bypass", "-File", "scripts\build-fixture-plugin.ps1")
+    Invoke-Native node (@("scripts/prepare-plugins.mjs", "--configuration", "Debug") + $pluginArgs)
     # Test the exact executable that goes into the payload. In particular,
     # ignore a newer timestamp on a stale Debug service or a local override.
     $previousServicePath = $env:SIMPLEFILE_SERVICE_PATH
+    $previousProtocol = $env:GIT_ALLOW_PROTOCOL
+    $previousLazyFetch = $env:GIT_NO_LAZY_FETCH
     try {
+        if ($OfflinePlugins) {
+            # check:winui also needs the pinned source checkout. Allow local
+            # Git objects only, including for the SDK and partial clones.
+            $env:GIT_ALLOW_PROTOCOL = "file"
+            $env:GIT_NO_LAZY_FETCH = "1"
+        }
         $env:SIMPLEFILE_SERVICE_PATH = $serviceExe
         Write-Step "Run WinUI tests against $serviceExe"
-        Invoke-Native npm @("run", "check:winui")
+        Invoke-Native node @("scripts/check-winui.mjs")
     }
     finally {
         $env:SIMPLEFILE_SERVICE_PATH = $previousServicePath
+        if ($OfflinePlugins) {
+            $env:GIT_ALLOW_PROTOCOL = $previousProtocol
+            $env:GIT_NO_LAZY_FETCH = $previousLazyFetch
+        }
     }
 }
 
 Invoke-Native cargo @("build", "-p", "sumafile-media", "--bin", "sumafile-media", "--locked", "--release")
 Invoke-Native cargo @("build", "-p", "sumafile-video", "--bin", "sumafile-video", "--locked", "--release")
-Invoke-Native cargo @("build", "-p", "sumafile-sevenzip-backend", "--locked", "--release")
-Invoke-Native cargo @("build", "-p", "sumafile-remote-backend", "--locked", "--release")
-Invoke-Native cargo @("build", "-p", "sumafile-git-backend", "--locked", "--release")
+Write-Step "Import pinned Release plugins and offline marketplace"
+Invoke-Native node (@("scripts/prepare-plugins.mjs", "--configuration", "Release") + $pluginArgs)
 
 Write-Step "Publish WinUI unpackaged host"
-Invoke-Native dotnet @(
-    "publish", $appProject,
-    "-c", $Configuration,
-    "-r", "win-x64",
-    "--self-contained", "true",
-    "--nologo"
-)
-
-$publishDir = Find-PublishDirectory
-if (-not $publishDir) {
-    throw "dotnet publish did not produce SumaFile.exe under src-winui\\SimpleFile.App\\bin\\**\\publish."
-}
-
-# The App publish does not build plugin projects; Install-BundledPlugins stages each plugin UI from bin\Release.
-# The list must name exactly the UI projects of the staging table, so no bundled UI is staged from an old build.
-$pluginUiProjects = @(
-    "plugins\remote\ui\SumaFile.Remote\SumaFile.Remote.csproj",
-    "plugins\git\ui\SumaFile.Git\SumaFile.Git.csproj"
-)
-$stagedUiProjects = @($script:BundledPluginIds | Where-Object { $script:BundledPluginUiProjects[$_] } |
-    ForEach-Object { $script:BundledPluginUiProjects[$_].Project })
-if (($pluginUiProjects -join "|") -cne ($stagedUiProjects -join "|")) {
-    throw "The release build's plugin UI projects [$($pluginUiProjects -join ', ')] differ from the staging table's [$($stagedUiProjects -join ', ')]."
-}
-foreach ($pluginUiProject in $pluginUiProjects) {
-    Write-Step "Build the plugin UI $(Split-Path -Leaf $pluginUiProject)"
+# Never search previous builds for a fallback host. A new publish must
+# supply the desktop and its dependencies together, even on a dirty tree.
+$publishDir = Join-Path $root ("target\winui-publish-" + [Guid]::NewGuid().ToString('N'))
+New-Item -ItemType Directory -Path $publishDir | Out-Null
+try {
     Invoke-Native dotnet @(
-        "build", (Join-Path $root $pluginUiProject),
-        "-c", "Release",
+        "publish", $appProject,
+        "-c", $Configuration,
+        "-r", "win-x64",
+        "--self-contained", "true",
+        "--output", $publishDir,
         "--nologo"
     )
+    if (!(Test-Path -LiteralPath "$publishDir\SumaFile.exe" -PathType Leaf)) {
+        throw "dotnet publish did not produce SumaFile.exe under $publishDir."
+    }
+    New-WinUIPayload -PublishDir $publishDir -ServiceExe $serviceExe -Destination $payloadDir -EngineExe $engineExe -Supervisor $supervisor
+    Assert-WinUIPayloadOwnership -Path $payloadDir
+} finally {
+    Remove-PathWithRetry -Path $publishDir -Recurse -Context "temporary desktop publish directory"
 }
-
-New-WinUIPayload -PublishDir $publishDir -ServiceExe $serviceExe -Destination $payloadDir
 
 $portableZip = Join-Path $distRoot "SumaFile_${version}_x64-winui-portable.zip"
 $setupName = "SumaFile_${version}_x64-winui-setup.exe"
@@ -437,6 +401,7 @@ Remove-PathWithRetry -Path (Join-Path $distRoot "latest-winui.json") -Context "p
 # setup is the slowest (about a minute of compression on one processor), so it is started first and runs while the
 # ZIP and the MSI are made. One after the other they took the sum of the three; this way they take the longest.
 $setupJob = $null
+$inventoryRoot = $null
 try {
 if (-not $SkipInstaller) {
     $wixOut = Join-Path $distRoot "wix"
@@ -451,15 +416,24 @@ if (-not $SkipInstaller) {
         $payloadNsis = $payloadDir.Replace('\', '/')
         $setupNsis = $setupPath.Replace('\', '/')
         $iconNsis = $iconPath.Replace('\', '/')
-        $setupJob = Start-BackgroundNative -Title "Build NSIS WinUI setup" -FilePath $makensis -ArgumentList @(
+        $defines = @(
             "/DVERSION=$version",
             "/DNUMERIC_VERSION=$numericVersion",
             "/DPAYLOAD=$payloadNsis",
             "/DSETUP_PLUGINS=$($setupPlugins.Replace('\', '/'))",
             "/DOUTFILE=$setupNsis",
-            "/DICON=$iconNsis",
-            $nsi
+            "/DICON=$iconNsis"
         )
+        if ($env:SIMPLEFILE_SIGNING_PRIVATE_KEY -and $env:SIMPLEFILE_UPDATER_PUBLIC_KEY) {
+            $inventoryRoot = Join-Path $wixOut ('inventory-' + [guid]::NewGuid().ToString('N'))
+            New-Item -ItemType Directory -Path $inventoryRoot | Out-Null
+            $inventory = Join-Path $inventoryRoot 'SumaFile.Setup.inventory.json'
+            Invoke-Native node @('scripts/setup-inventory.mjs', 'write', $version, $payloadDir, $setupPlugins, $inventoryRoot)
+            Invoke-Native node @('scripts/sign-update-payload.mjs', "--file=$inventory", "--out=$inventory.sig", '--require-public-key=true') | Out-Null
+            Invoke-Native node @('scripts/setup-inventory.mjs', 'verify', $version, $payloadDir, $setupPlugins, $inventoryRoot)
+            $defines += "/DSETUP_INVENTORY=$($inventoryRoot.Replace('\', '/'))"
+        }
+        $setupJob = Start-BackgroundNative -Title "Build NSIS WinUI setup" -FilePath $makensis -ArgumentList ($defines + $nsi)
     }
     else {
         $message = "makensis.exe was not found; skipped NSIS WinUI setup."
@@ -547,9 +521,13 @@ if ($setupJob) {
 finally {
     # Something above failed while the setup was still being built.
     Stop-BackgroundNative -Job $setupJob
+    if ($inventoryRoot) {
+        Remove-PathWithRetry -Path $inventoryRoot -Recurse -Context 'temporary signed Setup inventory'
+    }
 }
 
 $signature = ""
+$generationSignature = ""
 $setupSha256 = ""
 $setupSize = 0
 if ($builtSetup) {
@@ -566,10 +544,12 @@ if ($builtSetup -and $signingKey) {
         $signArgs = @(
             "scripts/sign-update-payload.mjs",
             "--file=$setupPath",
+            "--setup-version=$version",
             "--out=$sigPath",
             "--require-public-key=$requireUpdaterSignatureValue"
         )
-        Invoke-Native node $signArgs
+        $signed = Invoke-Native node $signArgs | ConvertFrom-Json
+        $generationSignature = $signed.generationSignature
         $signature = (Get-Content -LiteralPath $sigPath -Raw).Trim()
     }
     catch {
@@ -587,17 +567,21 @@ $latestArgs = @(
     "--setup=$setupName",
     "--out=$distRoot",
     "--signature=$signature",
+    "--generation-signature=$generationSignature",
     "--sha256=$setupSha256",
     "--size=$setupSize",
     "--require-installable=$requireUpdaterSignatureValue"
 )
 Invoke-Native node $latestArgs
+if ($RequireUpdaterSignature) {
+    Invoke-Native node @("scripts/check-winui-updater.mjs", "--require-signature")
+}
 
 if (-not $SkipSmoke) {
-    Invoke-Native powershell @("-NoProfile", "-ExecutionPolicy", "Bypass", "-File", "scripts\smoke-winui-startup.ps1")
-    Invoke-Native powershell @("-NoProfile", "-ExecutionPolicy", "Bypass", "-File", "scripts\smoke-winui-file-ops.ps1")
+    Invoke-Native "$PSHOME\pwsh.exe" @("-NoProfile", "-ExecutionPolicy", "Bypass", "-File", "scripts\smoke-winui-startup.ps1")
+    Invoke-Native "$PSHOME\pwsh.exe" @("-NoProfile", "-ExecutionPolicy", "Bypass", "-File", "scripts\smoke-winui-file-ops.ps1")
     if ($builtMsi) {
-        Invoke-Native powershell @("-NoProfile", "-ExecutionPolicy", "Bypass", "-File", "scripts\smoke-winui-msi.ps1")
+        Invoke-Native "$PSHOME\pwsh.exe" @("-NoProfile", "-ExecutionPolicy", "Bypass", "-File", "scripts\smoke-winui-msi.ps1")
     }
 }
 

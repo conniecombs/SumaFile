@@ -97,7 +97,7 @@ The wire protocol, the handshake, every `host.*` method and the error codes are 
 guide, [`docs/PLUGINS.md`](https://github.com/conniecombs/SumaFile/blob/main/docs/PLUGINS.md). Backends written in
 another language implement the framing directly.
 
-The crate speaks plugin SDK protocol `1.1.0` (`SDK_VERSION`). It also exports `CANCELLED_MESSAGE`, the message a
+The crate speaks plugin SDK protocol `1.2.0` (`SDK_VERSION`). It also exports `CANCELLED_MESSAGE`, the message a
 cancelled archive operation fails with, `ARCHIVE_PROGRESS_NOTIFICATION`, `DEFAULT_CALL_TIMEOUT` (30 s for a `host.*`
 call), `EARLY_CANCEL_LIMIT` and `SERVICE_CONNECTION_ERROR`. The constants it shares with the SumaFile host live in
 [`simplefile-ipc`](https://github.com/conniecombs/SumaFile/tree/main/crates/simplefile-ipc).

@@ -6,15 +6,19 @@ namespace SimpleFile.App;
 
 public sealed partial class SyncDialog : ContentDialog
 {
-    private const int PageSize = 100;
+    private readonly UiActionRunner _uiActions;
+    private SyncReviewPager _pages = new();
+    private SyncSummary? _reviewedSummary;
+    private string? _pageError;
+    private string _beforePageError = "";
+    private bool _stale;
     private FileOperationService _service = null!;
     private Func<string?, Task<string?>> _pick = null!;
     private SyncPair _initial = null!, _pair = null!;
     private IReadOnlyList<SyncPair> _saved = [];
     private SyncPlan? _plan;
-    private CancellationTokenSource? _work, _paging;
+    private CancellationTokenSource? _work;
     private bool _loading, _closed, _removing, _versions, _confirmation;
-    private long _offset;
     private readonly string? _recoverRun;
     internal bool Restored { get; private set; }
     internal string? VersionFolder { get; private set; }
@@ -35,6 +39,7 @@ public sealed partial class SyncDialog : ContentDialog
         _service = service;
         _initial = _pair = initial;
         _pick = pick;
+        _uiActions = new((_, message) => Status.Text = message);
         InitializeComponent();
         XamlRoot = root;
         Body.Width = Math.Clamp(root.Size.Width - 140, 370, 820);
@@ -64,7 +69,7 @@ public sealed partial class SyncDialog : ContentDialog
         Group.ItemsSource = new[] { "All changes", "Copy to right", "Copy to left", "Delete right", "Delete left",
             "Conflicts", "Same size, other time", "Protected", "Skipped", "Actions and conflicts" };
         Group.SelectedIndex = 0;
-        Opened += async (_, _) => await WorkAsync(async token =>
+        Opened += async (_, _) => await _uiActions.RunAsync("Sync folders", () => WorkAsync(async token =>
         {
             if (_recoverRun is not null)
             {
@@ -74,14 +79,23 @@ public sealed partial class SyncDialog : ContentDialog
             }
             await LoadPairsAsync(initial, token);
             if (preview || _selectedOnly) await PreviewAsync(false, token);
-        });
+        }));
         Closed += (_, _) =>
         {
             _closed = true;
-            _work?.Cancel();
-            _paging?.Cancel();
-            if (_work is null) _plan?.Dispose();
+            _uiActions.Close();
+            if (_work is null) EndReview();
+            else _work.Cancel();
         };
+    }
+
+    private void EndReview()
+    {
+        _pages.Close(_plan);
+        _plan = null;
+        _reviewedSummary = null;
+        _pageError = null;
+        _stale = false;
     }
 
     private async Task WorkAsync(Func<CancellationToken, Task> body)
@@ -89,20 +103,40 @@ public sealed partial class SyncDialog : ContentDialog
         if (_work is not null || _closed) return;
         using var work = new CancellationTokenSource();
         _work = work;
-        Busy.Visibility = Visibility.Visible;
-        Editor.IsEnabled = Review.IsHitTestVisible = Filter.IsEnabled = Group.IsEnabled = Rows.IsEnabled = IsPrimaryButtonEnabled = IsSecondaryButtonEnabled = false;
-        CloseButtonText = "Stop";
-        try { await body(work.Token); }
-        catch (OperationCanceledException) when (work.IsCancellationRequested) { Status.Text = "Stopped."; }
-        catch (Exception e) { Status.Text = e.Message; }
+        try
+        {
+            Busy.Visibility = Visibility.Visible;
+            Editor.IsEnabled = Review.IsHitTestVisible = Filter.IsEnabled = Group.IsEnabled = Rows.IsEnabled = IsPrimaryButtonEnabled = IsSecondaryButtonEnabled = false;
+            CloseButtonText = "Stop";
+            await body(work.Token);
+            work.Token.ThrowIfCancellationRequested();
+        }
+        catch (OperationCanceledException) when (work.IsCancellationRequested)
+        {
+            if (!_closed) Status.Text = "Stopped.";
+        }
+        catch (SyncReviewChangedException error)
+        {
+            if (_closed) return;
+            _stale = true;
+            _confirmation = false;
+            SaveReviewedPair.IsEnabled = Previous.IsEnabled = Next.IsEnabled = Go.IsEnabled = false;
+            Decisions.IsHitTestVisible = false;
+            Status.Text = error.Message;
+        }
+        catch (Exception error)
+        {
+            if (!_closed) Status.Text = error.Message;
+        }
         finally
         {
             _work = null;
-            if (_closed) _plan?.Dispose();
+            if (_closed) EndReview();
             else
             {
                 Busy.Visibility = Visibility.Collapsed;
                 Editor.IsEnabled = Review.IsHitTestVisible = Filter.IsEnabled = Group.IsEnabled = Rows.IsEnabled = IsSecondaryButtonEnabled = true;
+                if (_stale) Filter.IsEnabled = Group.IsEnabled = Rows.IsEnabled = false;
                 CloseButtonText = "Close";
                 EnableRun();
             }
@@ -112,6 +146,7 @@ public sealed partial class SyncDialog : ContentDialog
     private async Task LoadPairsAsync(SyncPair selected, CancellationToken token)
     {
         _saved = await SyncPair.ReadAsync(_service, token);
+        token.ThrowIfCancellationRequested();
         _loading = true;
         Pairs.ItemsSource = _saved.Select(pair => pair.Name).ToList();
         Pairs.SelectedIndex = _saved.ToList().FindIndex(pair => pair.Id == selected.Id);
@@ -193,7 +228,10 @@ public sealed partial class SyncDialog : ContentDialog
         Fill(new() { Name = "New pair", Left = _initial.Left, Right = _initial.Right });
     }
 
-    private async void OnSave(object sender, RoutedEventArgs e) => await WorkAsync(async token =>
+    private async void OnSave(object sender, RoutedEventArgs e) =>
+        await _uiActions.RunAsync("Save pair", SaveAsync);
+
+    private Task SaveAsync() => WorkAsync(async token =>
     {
         var pair = ReadPair();
         await SyncPair.SaveAsync(_service, pair, token: token);
@@ -201,12 +239,17 @@ public sealed partial class SyncDialog : ContentDialog
         Status.Text = $"Saved {pair.Name}. Select the pair here or on Home to preview it.";
     });
 
-    private async void OnSaveReviewedPair(object sender, RoutedEventArgs e)
+    private async void OnSaveReviewedPair(object sender, RoutedEventArgs e) =>
+        await _uiActions.RunAsync("Save reviewed pair", SaveReviewedPairAsync);
+
+    private async Task SaveReviewedPairAsync()
     {
-        if (_paging is not null || _plan is not { CanSavePair: true } plan) return;
+        if (_pages.Busy || !_pages.HasPage || _stale || _plan is not { CanSavePair: true } plan) return;
         await WorkAsync(async token =>
         {
             Status.Text = "Saving the comparison…";
+            await _pages.ReadersFinished.WaitAsync(token);
+            token.ThrowIfCancellationRequested();
             await plan.SavePairAsync(_service, token);
             if (_closed) return;
             _pair = plan.Pair;
@@ -222,7 +265,10 @@ public sealed partial class SyncDialog : ContentDialog
         });
     }
 
-    private async void OnRemove(object sender, RoutedEventArgs e)
+    private async void OnRemove(object sender, RoutedEventArgs e) =>
+        await _uiActions.RunAsync("Remove pair", RemoveAsync);
+
+    private async Task RemoveAsync()
     {
         if (!_removing)
         {
@@ -238,11 +284,15 @@ public sealed partial class SyncDialog : ContentDialog
         });
     }
 
-    private async void OnBrowseLeft(object sender, RoutedEventArgs e) => await BrowseAsync(Left);
-    private async void OnBrowseRight(object sender, RoutedEventArgs e) => await BrowseAsync(Right);
-    private Task BrowseAsync(TextBox box) => WorkAsync(async _ =>
+    private async void OnBrowseLeft(object sender, RoutedEventArgs e) =>
+        await _uiActions.RunAsync("Choose left folder", () => BrowseAsync(Left));
+    private async void OnBrowseRight(object sender, RoutedEventArgs e) =>
+        await _uiActions.RunAsync("Choose right folder", () => BrowseAsync(Right));
+    private Task BrowseAsync(TextBox box) => WorkAsync(async token =>
     {
-        if (await _pick(box.Text) is { Length: > 0 } chosen) box.Text = chosen;
+        var chosen = await _pick(box.Text);
+        token.ThrowIfCancellationRequested();
+        if (!string.IsNullOrEmpty(chosen)) box.Text = chosen;
     });
 
     private async Task PreviewAsync(bool quick, CancellationToken token)
@@ -251,7 +301,7 @@ public sealed partial class SyncDialog : ContentDialog
         Status.Text = "Reading both folders…";
         var report = new Progress<SyncProgress>(state =>
         {
-            if (_work?.Token == token && _plan is null) Status.Text = $"{state.Detail}  ·  {state.Done:N0} items";
+            if (!token.IsCancellationRequested && _work?.Token == token && _plan is null) Status.Text = $"{state.Detail}  ·  {state.Done:N0} items";
         });
         var preview = await SyncPlan.PreviewAsync(_pair, report, token, oneOff: !Saved);
         if (token.IsCancellationRequested || _closed)
@@ -278,7 +328,7 @@ public sealed partial class SyncDialog : ContentDialog
         _loading = true;
         Filter.Text = "";
         Group.SelectedIndex = !versions && _plan is { } plan ? (int)plan.Summary.InitialGroup : 0;
-        _offset = 0;
+        Filter.IsEnabled = Group.IsEnabled = _work is null;
         _loading = false;
         Status.Text = "";
         Review.Visibility = Visibility.Visible;
@@ -301,9 +351,9 @@ public sealed partial class SyncDialog : ContentDialog
 
     private void Back()
     {
-        _paging?.Cancel();
-        _plan?.Dispose();
-        _plan = null;
+        EndReview();
+        _pages = new();
+        Rows.ItemsSource = VersionList.ItemsSource = null;
         _versions = _confirmation = false;
         Title = "Sync folders";
         FitEditor();
@@ -315,7 +365,10 @@ public sealed partial class SyncDialog : ContentDialog
         EnableRun();
     }
 
-    private async void OnVersions(object sender, RoutedEventArgs e)
+    private async void OnVersions(object sender, RoutedEventArgs e) =>
+        await _uiActions.RunAsync("Recover versions", VersionsAsync);
+
+    private async Task VersionsAsync()
     {
         _pair = _saved.First(p => p.Id == _pair.Id);
         BeginReview(true);
@@ -367,16 +420,24 @@ public sealed partial class SyncDialog : ContentDialog
 
     private void EnableRun()
     {
-        if (_work is not null || _paging is not null) return;
+        if (_closed || _work is not null || _pages.Busy) return;
+        if (_stale || ((_versions || _plan is not null) && !_pages.HasPage))
+        {
+            IsPrimaryButtonEnabled = OpenVersionFolder.IsEnabled = false;
+            return;
+        }
         if (Difference.Content is not null) { IsPrimaryButtonEnabled = false; return; }
         OpenVersionFolder.IsEnabled = _versions && VersionList.SelectedIndex >= 0;
         IsPrimaryButtonEnabled = _versions ? VersionList.SelectedIndex >= 0 :
             _plan is null || (_plan.Summary.Conflicts == 0 && (Approve.Visibility != Visibility.Visible || Approve.IsChecked == true));
     }
 
-    private async void OnOpenVersionFolder(object sender, RoutedEventArgs e)
+    private async void OnOpenVersionFolder(object sender, RoutedEventArgs e) =>
+        await _uiActions.RunAsync("Open version folder", OpenVersionFolderAsync);
+
+    private async Task OpenVersionFolderAsync()
     {
-        if (_paging is not null || !_versions || VersionList.SelectedItem is not SyncVersion version) return;
+        if (_pages.Busy || !_pages.HasPage || !_versions || VersionList.SelectedItem is not SyncVersion version) return;
         await WorkAsync(async token =>
         {
             var folder = await SyncPlan.VersionFolderAsync(_pair, version, token: token);
@@ -401,7 +462,13 @@ public sealed partial class SyncDialog : ContentDialog
     private async void OnPrimary(ContentDialog sender, ContentDialogButtonClickEventArgs args)
     {
         args.Cancel = true;
-        if (_paging is not null) return;
+        await _uiActions.RunAsync("Preview or run sync", PrimaryAsync);
+    }
+
+    private async Task PrimaryAsync()
+    {
+        if (_closed || _work is not null) return;
+        if (_pages.Busy || _stale || !IsPrimaryButtonEnabled) return;
         if (_plan is { Summary.Actions: 0, Summary.Conflicts: 0 } && !Saved)
         {
             Hide();
@@ -409,21 +476,32 @@ public sealed partial class SyncDialog : ContentDialog
         }
         if (_versions && VersionList.SelectedItem is SyncVersion version)
         {
-            await WorkAsync(async _ =>
+            await WorkAsync(async token =>
             {
                 var restored = await SyncPlan.RestoreAsync(_pair, version.Id, expectedStored: version.Stored);
                 Restored = true;
                 RestoredRoots.Add(version.Root);
+                token.ThrowIfCancellationRequested();
                 Status.Text = $"Restored {restored}";
-                await PageAsync();
+                await PageAsync(_pages.Offset);
             });
         }
+        else if (_versions) return;
         else if (_plan is null) await WorkAsync(t => PreviewAsync(false, t));
         else if (!_confirmation && (_plan.Summary.DeletionWarning || _pair.Permanent && _plan.Summary.Replacements + _plan.Summary.Deletes > 0))
         {
             _confirmation = true;
             PrimaryButtonText = "Confirm and run";
             Status.Text = $"Confirm {_plan.Summary.Deletes:N0} deletions and {_plan.Summary.Replacements:N0} replacements.";
+        }
+        else if (_pages.ReadersFinished is { IsCompleted: false } pending)
+        {
+            await WorkAsync(async token =>
+            {
+                await pending.WaitAsync(token);
+                token.ThrowIfCancellationRequested();
+                Accept();
+            });
         }
         else Accept();
     }
@@ -439,6 +517,12 @@ public sealed partial class SyncDialog : ContentDialog
     private async void OnSecondary(ContentDialog sender, ContentDialogButtonClickEventArgs args)
     {
         args.Cancel = true;
+        await _uiActions.RunAsync("Back or run sync", SecondaryAsync);
+    }
+
+    private async Task SecondaryAsync()
+    {
+        if (_closed || _work is not null) return;
         if (CloseComparison()) return;
         if (_versions || _plan is not null) Back();
         else await WorkAsync(t => PreviewAsync(true, t));

@@ -238,3 +238,69 @@ impl CopyContext<'_> {
         self.policy.buffer_bytes(self.network)
     }
 }
+
+/// One path-free line per affected pass. In particular, do not log from the
+/// worker or emit one warning per file on a slow provider.
+pub(super) fn report_slow_io(progress: &ProgressContext<'_>, mounted_cloud: bool) {
+    if let Some(line) = slow_io_summary(progress.task, progress.operation_id, mounted_cloud) {
+        log::warn!("{line}");
+    }
+}
+
+fn slow_io_summary(
+    task: &sumafile_transfer::task::Task,
+    operation_id: &str,
+    mounted_cloud: bool,
+) -> Option<String> {
+    use std::fmt::Write;
+    let mut waits = task.slow_io().peekable();
+    waits.peek()?;
+    // Only echo the desktop's numeric operation IDs. Other IPC clients can
+    // choose arbitrary identifiers, including paths and control characters.
+    let id = match operation_id
+        .strip_prefix("op_")
+        .and_then(|s| s.split_once('_'))
+    {
+        Some((time, counter))
+            if [time, counter]
+                .iter()
+                .all(|s| (1..=20).contains(&s.len()) && s.bytes().all(|b| b.is_ascii_digit())) =>
+        {
+            operation_id
+        }
+        _ => "-",
+    };
+    let threshold = sumafile_transfer::task::SLOW_CALL.as_millis();
+    let mut line = format!(
+        "Slow transfer calls id={id} mounted_cloud={mounted_cloud} threshold_ms={threshold}"
+    );
+    for (phase, count, longest_ms) in waits {
+        let _ = write!(line, " {phase:?}(count={count},max_ms={longest_ms})");
+    }
+    Some(line)
+}
+
+#[cfg(test)]
+mod slow_io_tests {
+    use super::*;
+    use sumafile_transfer::task::{IoPhase, Task, SLOW_CALL};
+
+    #[test]
+    fn report_only_slow_phases_and_omit_untrusted_ids() {
+        let task = Task::default();
+        assert_eq!(slow_io_summary(&task, "op_1_2", false), None);
+        task.record_io(IoPhase::Read, Duration::from_millis(8));
+        task.record_io(IoPhase::Publish, SLOW_CALL);
+        task.record_io(IoPhase::Publish, Duration::from_secs(17));
+        task.take_io_sample();
+        let line = slow_io_summary(&task, "op_123_456", true).unwrap();
+        assert!(line.contains("id=op_123_456 mounted_cloud=true"));
+        assert!(line.ends_with("Publish(count=2,max_ms=17000)"));
+        assert!(!line.contains("Read"));
+        for id in ["op_123_456\nother", "op_1_2_3", "op_12_", r"V:\private"] {
+            let line = slow_io_summary(&task, id, false).unwrap();
+            assert!(line.contains("id=- mounted_cloud=false"));
+            assert!(!line.contains(id));
+        }
+    }
+}

@@ -18,7 +18,8 @@ public static class BundledPluginList
     // Setup owns these copies. Marketplace installs continue to live at
     // plugins/<id> and win even if setup later adds the same plugin.
     internal const string SetupFolder = ".sumafile-setup";
-    private static readonly string[] SetupIds = ["com.sumafile.textinspector", "com.sumafile.filemix"];
+    private static readonly string[] SetupIds =
+        ["com.sumafile.textinspector", "com.sumafile.filemix", "com.sumafile.intelligentautotagger"];
 
     // Far above any real list; a larger file is not one the release build wrote.
     private const long MaxFileBytes = 1_048_576;

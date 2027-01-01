@@ -8,7 +8,7 @@
 
 <div align="center">
 
-[![Source version](https://img.shields.io/badge/version-0.8.5-2563eb)](docs/RELEASE_0.8.5.md)
+[![Source version](https://img.shields.io/badge/version-0.8.6-2563eb)](docs/RELEASE_0.8.6.md)
 [![CI](https://github.com/conniecombs/SumaFile/actions/workflows/ci.yml/badge.svg)](https://github.com/conniecombs/SumaFile/actions/workflows/ci.yml)
 [![Installer checks](https://github.com/conniecombs/SumaFile/actions/workflows/installer-smoke.yml/badge.svg)](https://github.com/conniecombs/SumaFile/actions/workflows/installer-smoke.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-2563eb)](LICENSE)
@@ -16,7 +16,7 @@
 </div>
 
 <p align="center">
-  <strong>SumaFile 0.8.5 Public Beta</strong><br>
+  <strong>SumaFile 0.8.6 Public Beta</strong><br>
   A dual-pane file manager for Windows 10 and 11
 </p>
 
@@ -79,6 +79,13 @@ Finish transfers, back up your [profile and plugins](#settings-and-data-location
 and use the same package type. Close SumaFile for a manual upgrade.
 Check **Settings → About** and your plugin choices when you reopen it.
 
+Checked in-app updates need signed file lists for both versions and
+matching paths for your selected components. If either check fails,
+use the verified Setup package manually. During a checked update,
+Setup can [restore the previous version](docs/development/UPDATER_RELEASE.md#automatic-rollback-during-checked-setup)
+if the new app exits with an error before it is ready and the previous
+version can read your latest settings and transfers.
+
 ### Switching from 1.x
 
 The original 1.x project is now legacy. Its updater cannot switch to
@@ -94,8 +101,10 @@ the beta. Keep the old installer or ZIP if you might want to go back.
 ### Plugins
 
 Both installers offer 7-Zip, Remote and Git by default. The portable ZIP
-includes those three. Git requires Git for Windows on `PATH`. Text Inspector
-and File Mix are optional. Plugins run with your Windows permissions.
+includes those three. Git requires Git for Windows on `PATH`. Text Inspector,
+File Mix and [Intelligent Auto-Tagger](docs/REFERENCE.md#intelligent-auto-tagger) are optional.
+Auto-Tagger suggests labels locally with a separate SigLIP 2 model. Automatic tagging
+is off by default. Plugins run with your Windows permissions.
 [Choose trusted plugins](docs/REFERENCE.md#plugins) or [write one](docs/PLUGINS.md).
 
 ## Settings and data locations
@@ -116,10 +125,10 @@ first or remove the `SumaFile.Remote.*` entries in Credential Manager.
 
 ## Release notes
 
-[Notes for this source version](docs/RELEASE_0.8.5.md) · [Changelog](docs/CHANGELOG.md) ·
+[Notes for this source version](docs/RELEASE_0.8.6.md) · [Changelog](docs/CHANGELOG.md) ·
 [Roadmap](docs/ROADMAP.md)
 
-The Setup filename for this revision is `SumaFile_0.8.5_x64-winui-setup.exe`.
+The Setup filename for this revision is `SumaFile_0.8.6_x64-winui-setup.exe`.
 The latest published build can differ from this checkout.
 
 <details>
@@ -159,12 +168,16 @@ Remove private paths and credentials from logs and screenshots.
 ## Security
 
 Report vulnerabilities privately through the [security policy](docs/SECURITY.md).
-The updater verifies a separate signature on Setup. To check a release
-file’s build attestation, run `gh attestation verify <file> --repo conniecombs/SumaFile`.
+The [release workflow](docs/SECURITY.md#setup-upgrades) uses the updater to
+verify a separate signature on Setup before publishing. To check a release file’s build
+attestation, run `gh attestation verify <file> --repo conniecombs/SumaFile`.
 
 ## Development
 
 The WinUI 3 app talks to a Rust file service over a Windows named pipe.
+The six first-party plugins and the starter template live in
+[sumafile-plugins](https://github.com/conniecombs/sumafile-plugins). Windows builds use the
+[verified plugin archives and source revisions](plugins.lock.json) selected by SumaFile.
 See the [build instructions](docs/development/README.md#build-from-source),
 [architecture](docs/development/ARCHITECTURE.md) and [contributor guide](docs/CONTRIBUTING.md).
 
@@ -180,7 +193,7 @@ has been tested and where more testing is needed.
 
 Copyright © 2024–2026 conniecombs. SumaFile is distributed under the
 [MIT License](LICENSE). Third-party components keep their own licenses,
-including [7-Zip](third_party/7zip/win-x64/License.txt). Open **Settings → About →
+including [7-Zip](https://github.com/conniecombs/sumafile-plugins/blob/main/third_party/7zip/win-x64/License.txt). Open **Settings → About →
 Third-party notices** for the package inventory and available license texts.
 
 [paired-folders]: docs/assets/screenshots/paired-folders.png

@@ -83,10 +83,57 @@ public class DialogVisibilityTests
         Assert.Null(DialogVisibility.TextCutOff("Close", 40, 0));
     }
 
+    // Normal timer ticks are 250 ms apart. Use a deterministic clock even on a busy desktop.
+    private static DialogVisibility.Looks SpacedLooks()
+    {
+        long now = 0;
+        return new(() => now += 250);
+    }
+
+    [Fact]
+    public void TimerAndDialogOpenSeeingTheSameAnimationFrameCountAsOneLook()
+    {
+        long now = 0;
+        var looks = new DialogVisibility.Looks(() => now);
+        var dialog = new object();
+        var opening = DialogVisibility.CutOff("LocationScroll", new(0, -44, 500, 202), new(0, 0, 564, 410))!;
+        looks.Look(dialog, "Search everywhere", [opening], controls: 10);
+        looks.Look(dialog, "Search everywhere", [opening], controls: 10);
+        Assert.Empty(looks.Findings);
+        Assert.Equal(0, looks.DialogsLookedAtTwice);
+        Assert.Equal(0, looks.Controls);
+
+        now = 16;
+        looks.Look(dialog, "Search everywhere", []);
+        now = 150;
+        looks.Look(dialog, "Search everywhere", [opening], controls: 12);
+        Assert.Empty(looks.Findings);
+        Assert.Equal(1, looks.DialogsLookedAtTwice);
+        Assert.Equal(12, looks.Controls);
+    }
+
+    [Fact]
+    public void FrequentLooksStillReportPersistentClippingAndTrackEachControlSeparately()
+    {
+        long now = 0;
+        var looks = new DialogVisibility.Looks(() => now);
+        var dialog = new object();
+        looks.Look(dialog, "Search", ["list"]);
+        for (now = 10; now < 100; now += 10)
+            looks.Look(dialog, "Search", ["list", "field"]);
+        Assert.Empty(looks.Findings);
+
+        looks.Look(dialog, "Search", ["list", "field"]);
+        Assert.Equal(["Search: list"], looks.Findings);
+        now = 150;
+        looks.Look(dialog, "Search", ["list", "field"]);
+        Assert.Equal(["Search: list", "Search: field"], looks.Findings);
+    }
+
     [Fact]
     public void AFindingCountsOnceItIsSeenInTwoLooksInARow()
     {
-        var looks = new DialogVisibility.Looks();
+        var looks = SpacedLooks();
         var dialog = new object();
         looks.Look(dialog, "Copy conflict", ["the check box reaches 14 units below what the dialog shows"]);
         Assert.Empty(looks.Findings);
@@ -105,7 +152,7 @@ public class DialogVisibilityTests
     {
         // A dialog opens with its card a little larger than it stays, and a section slides open: each look sees
         // another place, and none of them twice.
-        var looks = new DialogVisibility.Looks();
+        var looks = SpacedLooks();
         var dialog = new object();
         looks.Look(dialog, "Options", ["the box reaches 30 units below what the dialog shows"]);
         looks.Look(dialog, "Options", ["the box reaches 12 units below what the dialog shows"]);
@@ -117,7 +164,7 @@ public class DialogVisibilityTests
     [Fact]
     public void TwoDialogsAreToldApartAlsoUnderOneTitle()
     {
-        var looks = new DialogVisibility.Looks();
+        var looks = SpacedLooks();
         var (first, second) = (new object(), new object());
         looks.Look(first, "Options", ["a"]);
         looks.Look(second, "Options", ["a"]);
@@ -132,7 +179,7 @@ public class DialogVisibilityTests
     [Fact]
     public void TheSameFindingInTwoDialogsOfOneTitleIsToldOnce()
     {
-        var looks = new DialogVisibility.Looks();
+        var looks = SpacedLooks();
         foreach (var dialog in new[] { new object(), new object() })
         {
             looks.Look(dialog, "Options", ["a"]);
@@ -145,7 +192,7 @@ public class DialogVisibilityTests
     [Fact]
     public void TheLooksSayWhatWasLookedAt()
     {
-        var looks = new DialogVisibility.Looks();
+        var looks = SpacedLooks();
         var (conflict, options, brief) = (new object(), new object(), new object());
         looks.Look(conflict, "Copy conflict", [], controls: 9);
         looks.Look(conflict, "Copy conflict", [], controls: 11);
@@ -165,7 +212,7 @@ public class DialogVisibilityTests
     [Fact]
     public void ADialogWithoutATitleIsNamedByWhatItIs()
     {
-        var looks = new DialogVisibility.Looks();
+        var looks = SpacedLooks();
         var dialog = new object();
         looks.Look(dialog, "", ["a"]);
         looks.Look(dialog, "  ", ["a"]);

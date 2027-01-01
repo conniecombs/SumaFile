@@ -14,8 +14,12 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
 pub(super) fn install_update(request: &JsonRpcRequest) -> Dispatch {
-    Dispatch::InstallUpdate {
-        id: request.id.clone(),
+    match parse_params(request) {
+        Ok(offer) => Dispatch::InstallUpdate {
+            id: request.id.clone(),
+            offer,
+        },
+        Err(response) => Dispatch::Reply(response),
     }
 }
 

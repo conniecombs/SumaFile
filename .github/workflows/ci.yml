@@ -2,9 +2,8 @@ name: CI
 
 on:
   push:
-    # WorkingBranch is tested in full on every push, with the installer verification: the nightly takes a passing
-    # push run as its gate (scripts/lib/nightly.mjs, FULLY_TESTED_ON_PUSH). A newer push cancels the run before it.
-    branches: [main, WorkingBranch]
+    # working-branch.yml dispatches CI for standalone development pushes.
+    branches: [main]
   pull_request:
     branches: [main]
   # A run started by hand has options. A push has none, and neither has a run the maintenance automation starts
@@ -50,9 +49,24 @@ jobs:
   quality:
     name: Rust quality gate
     runs-on: windows-2025
+    defaults:
+      run:
+        shell: pwsh
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Setup Node
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .node-version
+
+      - name: Setup .NET
+        uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          global-json-file: global.json
 
       - name: Setup Rust
         id: rust
@@ -71,7 +85,6 @@ jobs:
 
       - name: Generate formatting repair patch
         if: failure() && steps.format.outcome == 'failure'
-        shell: pwsh
         run: |
           cargo fmt --all
           git diff --binary --output=rustfmt.patch
@@ -94,6 +107,10 @@ jobs:
         if: ${{ !cancelled() && steps.rust.outcome == 'success' }}
         uses: ./.github/actions/setup-media-foundation
 
+      - name: Test and stage the pinned plugins for host integration
+        if: ${{ !cancelled() && steps.rust.outcome == 'success' }}
+        run: npm run build:plugins -- -Test
+
       # --no-fail-fast: every test binary runs even after one has failed, so one run shows every failure.
       - name: Run tests
         if: ${{ !cancelled() && steps.rust.outcome == 'success' }}
@@ -107,7 +124,6 @@ jobs:
           # The hosted runner has EFS: a test that cannot encrypt fails rather than passing untested. On a PC the EFS
           # tests run only when asked this way, as the first encryption makes a certificate for the user.
           SUMAFILE_EFS: required
-        shell: pwsh
         run: |
           cargo test --locked --all-features --no-fail-fast
           $code = $LASTEXITCODE
@@ -190,10 +206,15 @@ jobs:
       - name: Audit Rust dependencies
         run: node scripts/cargo-audit-release.mjs
 
+      - name: Audit pinned plugin dependencies
+        run: node scripts/cargo-audit-release.mjs --plugins
 
   build:
     name: Build (${{ matrix.name }})
     runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: pwsh
     needs: [quality, repo-checks, security]
     # After the three gates have passed, as before; after one of them failed only when "Run every job even after an
     # earlier one failed" was chosen, so that one run shows every failure. The run fails all the same (job required).
@@ -227,6 +248,9 @@ jobs:
   winui:
     name: WinUI host
     runs-on: windows-2025
+    defaults:
+      run:
+        shell: pwsh
     needs: [quality]
     # After the Rust gate has passed, as before; after it failed only when "Run every job even after an earlier one
     # failed" was chosen: a Rust failure then no longer hides what the app's tests and the UI smoke would have said.
@@ -265,13 +289,13 @@ jobs:
         run: cargo build -p simplefile-service --locked --release
 
       - name: Build the Hello fixture plugin
-        run: powershell -NoProfile -ExecutionPolicy Bypass -File scripts/build-fixture-plugin.ps1
+        run: pwsh -NoProfile -ExecutionPolicy Bypass -File scripts/build-fixture-plugin.ps1
 
-      - name: Build and stage the bundled plugins
-        run: powershell -NoProfile -ExecutionPolicy Bypass -File scripts/build-plugins.ps1
+      - name: Build and stage the pinned plugins
+        run: pwsh -NoProfile -ExecutionPolicy Bypass -File scripts/build-plugins.ps1
 
       - name: Test plugin staging
-        run: powershell -NoProfile -ExecutionPolicy Bypass -File scripts/test-plugin-staging.ps1
+        run: pwsh -NoProfile -ExecutionPolicy Bypass -File scripts/test-plugin-staging.ps1
 
       - name: Run WinUI tests
         env:
@@ -294,7 +318,7 @@ jobs:
 
       - name: Verify release artifact hashing
         if: ${{ !cancelled() && (success() || inputs.keep_going) }}
-        run: powershell -NoProfile -ExecutionPolicy Bypass -File scripts/check-winui-release-hash.ps1
+        run: pwsh -NoProfile -ExecutionPolicy Bypass -File scripts/check-winui-release-hash.ps1
 
       - name: Smoke WinUI rendering, layout, cancellation, and the Hello plugin
         id: smoke_plugins
@@ -323,6 +347,10 @@ jobs:
         if: ${{ !cancelled() && (success() || inputs.keep_going) }}
         run: npm run smoke:winui-ui -- -Counts 10000 -SkipBuild -NoPlugins
 
+      - name: Verify each Windows plugin alone and alongside its peers
+        if: ${{ !cancelled() && (success() || inputs.keep_going) }}
+        run: ./scripts/smoke-desktop.ps1 -Scenario Marketplace -SkipBuild -TimeoutSeconds 480
+
       - name: Upload WinUI runtime reports
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -338,6 +366,8 @@ jobs:
             test-results/ui-smoke/**/workspace-polish.png
             test-results/ui-smoke/**/conflict-polish.png
             test-results/ui-smoke/**/rename-polish.png
+            test-results/desktop/**/Marketplace/report.json
+            test-results/desktop/**/marketplace/progress.json
           if-no-files-found: warn
           retention-days: 14
 
@@ -351,7 +381,7 @@ jobs:
     needs: [quality, repo-checks, security, build]
     if: >-
       github.event_name == 'workflow_dispatch' ||
-      (github.event_name == 'push' && github.ref_name == 'WorkingBranch') ||
+      (github.head_ref == 'WorkingBranch' && github.event.pull_request.head.repo.full_name == github.repository) ||
       github.event.pull_request.user.login == 'dependabot[bot]' ||
       startsWith(github.head_ref, 'connie/maintenance/')
     uses: ./.github/workflows/installer-smoke.yml
@@ -418,7 +448,7 @@ jobs:
           RESULTS: ${{ toJSON(needs) }}
           REQUIRE_INSTALLER: >-
             ${{ github.event_name == 'workflow_dispatch' ||
-            (github.event_name == 'push' && github.ref_name == 'WorkingBranch') ||
+            (github.head_ref == 'WorkingBranch' && github.event.pull_request.head.repo.full_name == github.repository) ||
             github.event.pull_request.user.login == 'dependabot[bot]' || startsWith(github.head_ref, 'connie/maintenance/') }}
         run: |
           node -e 'const r = JSON.parse(process.env.RESULTS); for (const [name, job] of Object.entries(r)) { if (name === "installer" && process.env.REQUIRE_INSTALLER === "false" && job.result === "skipped") continue; if (job.result !== "success") throw new Error(`${name}: ${job.result}`); }'

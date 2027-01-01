@@ -49,6 +49,7 @@ public sealed partial class MainWindow
 
     private bool PopulateFileDragData(IEnumerable<FileRow> rows, DataPackage data)
     {
+        if (_engineRoute is not null) return false;
         var selection = rows.ToArray();
         if (selection.Any(row => row.IsPending || _rangeLoads.ContainsKey(row.Pane))) return false;
         _dragPaths = selection.Select(row => row.Path).ToArray();
@@ -196,7 +197,7 @@ public sealed partial class MainWindow
     private async Task HandleFileDropAsync(DragEventArgs e, PaneId pane)
     {
         ClearPaneDragHighlights();
-        if (_workspace?.FileOps is null)
+        if (_engineRoute is not null || _workspace?.FileOps is null)
         {
             return;
         }
@@ -473,6 +474,11 @@ public sealed partial class MainWindow
             return TransferRunStatus.NoOp;
         }
 
+        // An engine-owned copy must never also create a legacy queue ticket.
+        if (_engineRoute is { } engine)
+            return await CopyWithEngineAsync(engine, workspace, _transfer, sources, destination, move, chosen,
+                startItems is null && kept is null && decidedAction is null && restored is null && retryPolicy is null);
+
         // Queue immediately so the row is available to Pause/Cancel. Commit its
         // source list off the UI thread before permitting any filesystem change.
         chosen ??= restored?.Header.ChosenFolder;
@@ -630,6 +636,12 @@ public sealed partial class MainWindow
             return;
         }
 
+        if (_engineRoute is not null && (move || !workspace.DualPaneEnabled || workspace.ActivePane != PaneId.Primary))
+        {
+            SetStatusText(EngineCommandUnavailable);
+            return;
+        }
+
         if (!move && !workspace.DualPaneEnabled && ActiveProvider is { } remote)
         {
             await remote.UploadSelectedAsync();
@@ -654,6 +666,8 @@ public sealed partial class MainWindow
         // pane" would then be the pane the files came from.
         var destinationPane = workspace.OtherPane().Id;
         await TransferWithConflictAsync(paths, destination, move);
+        // The engine route refreshes its pinned panes on completion.
+        if (_engineRoute is not null) return;
         if (!ReferenceEquals(_workspace, workspace)
             || !PathRules.PathsEqual(workspace.Pane(destinationPane).Path, destination))
         {
@@ -673,21 +687,8 @@ public sealed partial class MainWindow
             return;
         }
 
-        var input = new TextBox { PlaceholderText = "Folder name" };
-        var dialog = new ContentDialog
-        {
-            Title = "Pack into Folder",
-            Content = input,
-            PrimaryButtonText = "Pack",
-            CloseButtonText = "Cancel",
-            DefaultButton = ContentDialogButton.Primary,
-            XamlRoot = Content.XamlRoot,
-        };
-        if (await DialogHost.ShowAsync(dialog) != ContentDialogResult.Primary || string.IsNullOrWhiteSpace(input.Text))
-        {
-            return;
-        }
-        if (!ReferenceEquals(_workspace, workspace))
+        var name = await FolderTransferDialogs.AskForPackNameAsync(Content.XamlRoot);
+        if (name is null || !ReferenceEquals(_workspace, workspace))
         {
             return;
         }
@@ -695,7 +696,7 @@ public sealed partial class MainWindow
         var utilityCts = BeginUtilityOperation("PromptPackIntoFolderAsync");
         try
         {
-            await workspace.PackIntoFolderAsync(paths, input.Text.Trim(), utilityCts.Token);
+            await workspace.PackIntoFolderAsync(paths, name, utilityCts.Token);
         }
         catch (OperationCanceledException)
         {
@@ -767,75 +768,8 @@ public sealed partial class MainWindow
         }
     }
 
-    /// <summary>
-    /// Asks what to do with the items whose names are taken: the folder's name in front, a number, or leaving
-    /// them where they are. Null when the dialog is closed any other way than with Unpack.
-    /// </summary>
-    private async Task<UnpackCollisionAnswer?> AskAboutUnpackCollisionsAsync(int folders, UnpackCollisions collisions)
-    {
-        var (dialog, answers) = BuildUnpackQuestion(folders, collisions);
-        if (await DialogHost.ShowAsync(dialog) != ContentDialogResult.Primary)
-        {
-            return null;
-        }
-
-        return UnpackAnswerOf(answers);
-    }
-
-    /// <summary>The question, with the three answers and the first of them selected. The UI smoke shows it too.</summary>
-    private (ContentDialog Dialog, RadioButtons Answers) BuildUnpackQuestion(int folders, UnpackCollisions collisions)
-    {
-        var options = new RadioButtons();
-        // The group is read with the question, and each answer with its words and its example: a radio button
-        // whose content is a panel has no name of its own for a screen reader.
-        AutomationProperties.SetName(options, UnpackText.Question(collisions));
-        foreach (var answer in Enum.GetValues<UnpackCollisionAnswer>())
-        {
-            // The example goes below the words, so a long name is cut at the dialog's edge, not pushed past it.
-            var label = new StackPanel { Orientation = Orientation.Vertical, Spacing = 2 };
-            label.Children.Add(new TextBlock { Text = UnpackText.OptionLabel(answer) });
-            var example = UnpackText.OptionExample(answer, collisions);
-            if (example.Length > 0)
-            {
-                label.Children.Add(new TextBlock
-                {
-                    Text = example,
-                    Opacity = 0.7,
-                    TextWrapping = TextWrapping.NoWrap,
-                    TextTrimming = TextTrimming.CharacterEllipsis,
-                });
-            }
-
-            var option = new RadioButton { Content = label };
-            AutomationProperties.SetName(option, UnpackText.OptionSpoken(answer, collisions));
-            ToolTipService.SetToolTip(option, UnpackText.OptionSpoken(answer, collisions));
-            options.Items.Add(option);
-        }
-
-        // The first answer, the folder's name in front, is the one the question exists for.
-        options.SelectedIndex = 0;
-        var content = new StackPanel { Spacing = 12 };
-        content.Children.Add(new TextBlock { Text = UnpackText.Question(collisions), TextWrapping = TextWrapping.Wrap });
-        content.Children.Add(options);
-        var dialog = new ContentDialog
-        {
-            Title = UnpackText.Title(folders),
-            Content = content,
-            PrimaryButtonText = "Unpack",
-            CloseButtonText = "Cancel",
-            DefaultButton = ContentDialogButton.Primary,
-            XamlRoot = Content.XamlRoot,
-        };
-        return (dialog, options);
-    }
-
-    /// <summary>The answer that is selected, in the order the answers are shown.</summary>
-    private static UnpackCollisionAnswer? UnpackAnswerOf(RadioButtons answers)
-    {
-        var all = Enum.GetValues<UnpackCollisionAnswer>();
-        var chosen = answers.SelectedIndex;
-        return chosen >= 0 && chosen < all.Length ? all[chosen] : null;
-    }
+    private Task<UnpackCollisionAnswer?> AskAboutUnpackCollisionsAsync(int folders, UnpackCollisions collisions) =>
+        FolderTransferDialogs.AskAboutUnpackCollisionsAsync(Content.XamlRoot, folders, collisions);
 
     private async Task ExtractSelectedArchiveAsync(string mode)
     {

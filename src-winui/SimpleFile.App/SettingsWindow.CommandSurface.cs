@@ -22,8 +22,10 @@ public sealed class ToolbarEditorRow
         var action = ToolbarActionCatalog.Find(ActionId);
         Label = action?.Label ?? ActionId;
         // A saved item of a disabled, failed or missing plugin stays in the layout, hidden; listed so it can be removed.
-        Detail = action is not null ? action.Group
-            : CommandSurfaceLayout.IsPluginItemId(ActionId) ? "Plugin not loaded"
+        Detail = action?.PluginId is not null ? (string.IsNullOrWhiteSpace(action.Group)
+                ? "Pinned in Plugins" : $"{action.Group} · Pinned in Plugins")
+            : action is not null ? action.Group
+            : CommandSurfaceLayout.IsPluginItemId(ActionId) ? "Saved pin · plugin not loaded"
             : "Custom";
         IconGlyph = action?.IconGlyph ?? ContextMenuIconCatalog.Document;
     }

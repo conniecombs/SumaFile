@@ -96,9 +96,19 @@ test('F57, F64: an import and its undo ask before unsaved changes go, and the Un
 
 test('F44: Paste settles its destination before it waits for the clipboard', () => {
   const paste = method(read(`${app}/MainWindow.FileOperations.cs`), 'private async Task PasteFromClipboard(');
-  const destination = paste.indexOf('var destination = destinationOverride ?? _workspace.Active.Path;');
+  // Managed copies use the internal clipboard and return without reading Windows.
+  // Check that path separately so its transfer await cannot mask a clipboard race.
+  const managed = method(paste, 'if (_engineRoute is not null)');
+  const transfer = 'await TransferWithConflictAsync(paths, _workspace.Secondary.Path, move: false)';
+  assert.ok(managed.includes(transfer));
+  assert.equal(managed.indexOf('await '), managed.indexOf(transfer));
+  assert.match(managed, /return;\s*$/u);
+
+  const ordinary = paste.replace(managed, '');
+  const destination = ordinary.indexOf('var destination = destinationOverride ?? _workspace.Active.Path;');
   assert.ok(destination >= 0, 'the destination is read');
-  assert.ok(destination < paste.indexOf('await '), 'before the first await');
+  assert.ok(destination < ordinary.indexOf('await '), 'before the first await on the Windows clipboard path');
+  assert.match(ordinary, /await TransferWithConflictAsync\(\s*payload\.SourcePaths,\s*destination,/u);
 });
 
 test('F58: a change of the previewed file loads the preview again, once the file is left alone', () => {

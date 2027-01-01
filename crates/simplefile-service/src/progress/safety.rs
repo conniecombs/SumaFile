@@ -138,6 +138,141 @@ fn names_in(folder: &std::path::Path) -> Vec<String> {
     names
 }
 
+#[test]
+fn a_whole_folder_rename_cannot_relocate_a_nested_recovery_sibling() {
+    let root = unique_root("recovery_whole_folder");
+    let source = root.join("album");
+    let destination = root.join("out");
+    let kept = source.join("nested/.sumafile-0123456789abcdef0123456789ABCDEF.original");
+    fs::create_dir_all(kept.parent().unwrap()).unwrap();
+    fs::create_dir_all(&destination).unwrap();
+    fs::write(&kept, b"retained").unwrap();
+    fs::write(source.join("picture.ready"), b"ordinary").unwrap();
+    let result = super::bench::transfer(
+        "move",
+        vec![source.clone()],
+        &destination,
+        "error",
+        one_at_a_time(),
+    );
+    assert!(result.is_err());
+    assert_eq!(fs::read(kept).unwrap(), b"retained");
+    assert_eq!(fs::read(source.join("picture.ready")).unwrap(), b"ordinary");
+    assert!(!destination.join("album").exists());
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn recovery_names_are_left_in_place_during_folder_copy_and_merge_move() {
+    let root = unique_root("recovery_names");
+    let source = root.join("album");
+    let destination = root.join("out");
+    let album = destination.join("album");
+    let name = ".sumafile-0123456789abcdef0123456789ABCDEF.original";
+    fs::create_dir_all(&source).unwrap();
+    fs::create_dir_all(&album).unwrap();
+    fs::write(source.join(name), b"left").unwrap();
+    fs::write(album.join(name), b"right").unwrap();
+    fs::write(source.join("picture.ready"), b"photo").unwrap();
+    let run = |op| {
+        super::bench::transfer(
+            op,
+            vec![source.clone()],
+            &destination,
+            "replace",
+            one_at_a_time(),
+        )
+    };
+    run("copy").unwrap();
+    assert_eq!(fs::read(album.join("picture.ready")).unwrap(), b"photo");
+    assert_eq!(fs::read(album.join(name)).unwrap(), b"right");
+    // The presence of a retained file must not be reported as a complete move.
+    assert!(run("move").is_err());
+    assert_eq!(fs::read(source.join(name)).unwrap(), b"left");
+    assert_eq!(fs::read(album.join(name)).unwrap(), b"right");
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+#[cfg(windows)]
+fn recovery_names_also_reserve_win32_aliases_and_streams() {
+    use std::ffi::OsString;
+    use std::os::windows::ffi::OsStringExt;
+
+    let base = ".sumafile-0123456789abcdef0123456789ABCDEF.undo";
+    for suffix in [".", ". ", " ", "::$DATA", ":metadata"] {
+        let alias = PathBuf::from(format!("{base}{suffix}"));
+        assert!(super::plan::require_ordinary_name(&alias).is_err());
+    }
+    let mut stream: Vec<_> = format!("{base}:stream").encode_utf16().collect();
+    stream.push(0xd800);
+    let alias = PathBuf::from(OsString::from_wide(&stream));
+    assert!(super::plan::require_ordinary_name(&alias).is_err());
+    assert!(super::plan::require_ordinary_name(Path::new("photo.undo")).is_ok());
+}
+
+#[test]
+fn create_only_retry_cannot_claim_a_vacant_replacement_stage() {
+    let root = unique_root("recovery_vacant");
+    let source = root.join("photo.jpg");
+    let target = root.join(".sumafile-0123456789abcdef0123456789abcdef.ready");
+    fs::create_dir_all(&root).unwrap();
+    fs::write(&source, b"photo").unwrap();
+    let result = super::transfer_items_with_tuning_blocking(
+        "copy",
+        vec![super::TransferItem {
+            source: source.to_string_lossy().into_owned(),
+            destination: target.to_string_lossy().into_owned(),
+            action: "create-only".into(),
+            allow_stream_loss: false,
+        }],
+        root.to_string_lossy().into_owned(),
+        super::generate_transfer_operation_id(),
+        Default::default(),
+        &|_| {},
+        &|_| {},
+    );
+    assert!(result.is_err());
+    assert!(!target.exists());
+    assert_eq!(fs::read(&source).unwrap(), b"photo");
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn recovery_names_cannot_be_adopted_by_ordinary_requests_or_targeted_retries() {
+    let root = unique_root("recovery_retry");
+    let destination = root.join("out");
+    let source = root.join("photo.jpg");
+    let name = ".SUMAFILE-0123456789abcdef0123456789abcdef.READY";
+    let kept = destination.join(name);
+    fs::create_dir_all(&destination).unwrap();
+    fs::write(&source, b"photo").unwrap();
+    fs::write(&kept, b"staged").unwrap();
+    let retry = super::transfer_items_with_tuning_blocking(
+        "move",
+        vec![super::TransferItem {
+            source: source.to_string_lossy().into_owned(),
+            destination: kept.to_string_lossy().into_owned(),
+            action: "replace".into(),
+            allow_stream_loss: false,
+        }],
+        destination.to_string_lossy().into_owned(),
+        super::generate_transfer_operation_id(),
+        Default::default(),
+        &|_| {},
+        &|_| {},
+    );
+    assert!(retry.is_err());
+    assert!(
+        super::bench::transfer("copy", vec![kept.clone()], &root, "error", one_at_a_time())
+            .is_err()
+    );
+    assert_eq!(fs::read(&kept).unwrap(), b"staged");
+    assert_eq!(fs::read(&source).unwrap(), b"photo");
+    assert!(!root.join(name).exists());
+    fs::remove_dir_all(root).unwrap();
+}
+
 /// A FAT32 stick holds no file of 4 GiB or more. Such a file used to be
 /// copied until the drive refused the byte past the limit; it is refused
 /// before its first byte, with the reason, and the other files are copied.

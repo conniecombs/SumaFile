@@ -1,5 +1,6 @@
 import { parseWorkflow } from './workflow-policy.mjs';
 import { maintenanceMetadata, validateRepairFiles } from './maintenance-policy.mjs';
+import { isNugetLockPath } from './release-version.mjs';
 
 export const requiredJobs = ['Rust quality gate', 'Repo checks', 'Security checks', 'Build (Windows x64)', 'WinUI host', 'Installer verification / Windows NSIS and MSI smoke', 'CI required'];
 
@@ -17,8 +18,7 @@ export function dependencyUpdateType(message) {
 
 export function safeDependencyFile(file) {
   if (file.status !== 'modified' || !file.patch) return false;
-  if (['Cargo.lock', 'package-lock.json'].includes(file.filename) || /^(?:src-winui|plugins\/(?:git|remote)\/ui|templates\/sumafile-plugin\/ui)\/[^/]+\/packages\.lock\.json$/.test(file.filename)
-      || file.filename === 'src-winui/SimpleFile.Tests/Fixtures/HelloPlugin/packages.lock.json') return true;
+  if (['Cargo.lock', 'package-lock.json'].includes(file.filename) || isNugetLockPath(file.filename)) return true;
   const changes = file.patch.split('\n').filter(line => /^[+-](?![+-])/.test(line)).map(line => line.slice(1));
   if (!changes.length) return false;
   const sameApartFromVersions = normalize => {
@@ -33,7 +33,7 @@ export function safeDependencyFile(file) {
       .map(line => line.slice(1).trim().replace(/@[^\s]+(?:\s+#\s*v[\d.]+\s*$)?/, '@VERSION')).sort();
     return JSON.stringify(normalized('+')) === JSON.stringify(normalized('-'));
   }
-  if (/^(?:src-winui|plugins\/(?:git|remote)\/ui|templates\/sumafile-plugin\/ui)\/[^/]+\/[^/]+\.csproj$/.test(file.filename)) {
+  if (/^src-winui\/[\w-][\w.-]*\/[\w-][\w.-]*\.csproj$/.test(file.filename)) {
     return changes.every(line => /^\s*<PackageReference\s+Include="[\w.]+"\s+Version="[\d.]+"\s*(?:\/>|>)\s*$/.test(line))
       && sameApartFromVersions(line => line.replace(/Version="[\d.]+"/, 'Version="VERSION"'));
   }

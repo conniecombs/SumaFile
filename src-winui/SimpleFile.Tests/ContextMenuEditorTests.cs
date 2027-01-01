@@ -32,11 +32,11 @@ public sealed class ContextMenuEditorTests
         Assert.True(editor.IsDefault);
         Assert.Equal("Open", editor.Rows[0].Label);
         Assert.Contains(">Open terminal here", Labels(editor));
-        // The plugin's group is shown where the builder puts it: after Archive and what is in it.
+        // The plugin's group follows the built-in task groups and the dynamic workflows slot.
         var git = Row(editor, "Git");
         Assert.Equal(0, editor.Rows[git].Depth);
-        Assert.True(Row(editor, "Archive") < git);
-        Assert.All(editor.Rows.Skip(Row(editor, "Archive") + 1).Take(git - Row(editor, "Archive") - 1), row => Assert.Equal(1, row.Depth));
+        Assert.True(Row(editor, "Archive") < Row(editor, "More actions"));
+        Assert.Equal(Row(editor, "Workflows") + 1, git);
         Assert.Equal("Plugin menu", editor.Rows[Row(editor, "Git")].Detail);
 
         var saved = Saved(editor);
@@ -53,6 +53,62 @@ public sealed class ContextMenuEditorTests
         editor.SelectMenu("no such menu");
         Assert.Equal(ContextMenuLayout.RecycleBin, editor.Menu);
         Assert.DoesNotContain("Git", Labels(editor));
+    }
+
+    [Fact]
+    public void OlderToolsLayoutsKeepTheirOrderAndRemovalsUntilReset()
+    {
+        const string menu = ContextMenuLayout.File;
+        var request = ContextMenuLayout.Sample(menu);
+        var original = CommandSurfaceLayout.CreateDefault();
+        original.ContextMenus[menu] =
+        [
+            ContextMenuLayoutEntry.Command("ctx-go-to-target"),
+            ContextMenuLayoutEntry.Command("ctx-open"),
+            ContextMenuLayoutEntry.Submenu("ctx-tools-menu", null,
+                [ContextMenuLayoutEntry.Command("ctx-cleanup"), ContextMenuLayoutEntry.Command("ctx-marketplace")]),
+            ContextMenuLayoutEntry.Command("ctx-paste"),
+            ContextMenuLayoutEntry.Command("ctx-delete-permanent"),
+        ];
+        // The old version had not offered Quick Look or Open terminal here yet. Copy was removed.
+        original.OfferedMenuItems = ContextMenuBuilder.BuildAll(request)
+            .SelectMany(entry => entry.Children.Prepend(entry))
+            .Where(entry => entry.Id is not ("" or "ctx-preview" or "ctx-terminal"))
+            .Select(entry => ContextMenuLayout.OfferKey(menu, entry.Id)).ToList();
+        var editor = new ContextMenuEditor(CommandSurfaceLayout.FromJson(original.ToJson()));
+        Assert.Equal(["Go to link target", "Quick Look", "Open", "Tools", ">Large files and duplicates here...",
+            ">Plugin marketplace…", ">Open terminal here", "Paste", "Delete permanently"], Labels(editor));
+        editor.Remove(Row(editor, "Quick Look"));
+        var saved = Saved(editor);
+        var rendered = ContextMenuBuilder.Build(request, saved);
+        Assert.Equal(["ctx-open", "ctx-tools-menu", "ctx-paste", "ctx-delete-permanent"], rendered.Select(item => item.Id));
+        Assert.True(rendered[2].Disabled);
+        Assert.Equal(["ctx-cleanup", "ctx-marketplace", "ctx-terminal"], rendered[1].Children.Select(child => child.Id));
+        Assert.Equal(Labels(editor), Labels(new ContextMenuEditor(saved)));
+
+        editor.Reset();
+        Assert.True(editor.IsDefault);
+        Assert.Contains("Clipboard", Labels(editor));
+        Assert.Contains("More actions", Labels(editor));
+        Assert.Contains(editor.Choices(), choice => choice.Label == "Plugin marketplace…" && choice.Group == "Menu item");
+        Assert.Empty(Saved(editor).ContextMenus);
+        Assert.NotEmpty(original.ContextMenus);
+    }
+
+    [Fact]
+    public void RemovingTaskGroupsDoesNotBringBackTheOldToolsMenu()
+    {
+        var editor = new ContextMenuEditor(CommandSurfaceLayout.CreateDefault());
+        foreach (var label in new[] { "Clipboard", "Organize", "More actions", "Workflows" })
+        {
+            editor.Remove(Row(editor, label));
+        }
+        var saved = Saved(editor);
+        var reopened = new ContextMenuEditor(saved);
+        Assert.DoesNotContain("Tools", Labels(reopened));
+        Assert.DoesNotContain("Clipboard", Labels(reopened));
+        Assert.DoesNotContain("Delete permanently", Labels(reopened));
+        Assert.Contains(reopened.Choices(), choice => choice.Label == "Delete permanently");
     }
 
     [Fact]
@@ -212,8 +268,11 @@ public sealed class ContextMenuEditorTests
 
         Assert.Equal("As it shows for a .txt file", editor.PreviewCaption);
         Assert.Equal("Open", preview[0]);
-        Assert.Contains("Paste  (greyed out)", preview);
-        Assert.Contains("Tools  ›", preview);
+        Assert.DoesNotContain("Paste  (greyed out)", preview);
+        Assert.Contains("Clipboard  ›", preview);
+        Assert.Contains("    Paste as file…", preview);
+        Assert.Contains("Organize  ›", preview);
+        Assert.Contains("More actions  ›", preview);
         Assert.Contains("    Open terminal here", preview);
         Assert.Contains("────────", preview);
         // Go to link target is hidden for a file that is no link.
@@ -303,9 +362,9 @@ public sealed class ContextMenuSettingsPageShapeTests
     public void TheRightClickMenuIsBuiltWithTheSavedLayoutAndThePageGetsThePluginGroups()
     {
         Assert.Contains(
-            "ContextMenuBuilder.Build(BuildContextMenuRequest(selected), _workspace?.Settings.CommandSurface)",
+            "ContextMenuBuilder.Build(request, _workspace?.Settings.CommandSurface)",
             Read("MainWindow.Commands.cs"));
-        Assert.Contains("_fileOperationDialogs.PluginContextMenus = () => _pluginIntegration.Menus;", Read("MainWindow.xaml.cs"));
-        Assert.Contains("settingsWindow.PluginContextMenus = PluginContextMenus?.Invoke() ?? [];", Read("FileOperationDialogService.cs"));
+        Assert.Contains("_settingsHost.PluginContextMenus = () => _pluginIntegration.Menus;", Read("MainWindow.xaml.cs"));
+        Assert.Contains("settingsWindow.PluginContextMenus = PluginContextMenus?.Invoke() ?? [];", Read("SettingsWindowHost.cs"));
     }
 }

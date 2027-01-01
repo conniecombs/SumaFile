@@ -614,15 +614,23 @@
 
                         <StackPanel x:Name="ToolbarPanel" Spacing="12" Visibility="Collapsed">
                             <TextBlock Text="Toolbar" FontSize="18" FontWeight="SemiBold" />
+                            <TextBlock
+                                Text="Use the magic box for paths, searches, filters and commands. Second pane and View appear beside it when space allows."
+                                TextWrapping="Wrap" />
                             <ComboBox
                                 x:Name="ToolbarDisplayModeComboBox"
-                                Header="Button labels"
+                                Header="Button labels for Second pane and View"
                                 HorizontalAlignment="Stretch">
                                 <ComboBoxItem Content="Icons only" Tag="icons" />
                                 <ComboBoxItem Content="Icons and labels" Tag="labels" />
                             </ComboBox>
+                            <TextBlock Text="Saved toolbar arrangement" FontWeight="SemiBold" />
+                            <TextBlock
+                                Foreground="{ThemeResource SfTextMutedBrush}"
+                                Text="SumaFile keeps your command order and separators. Find the commands in the classic menus and your plugin pins under Plugins → Pinned. Editing this list leaves the navigation buttons in place."
+                                TextWrapping="Wrap" />
                             <ListView
-                                x:Name="ToolbarLayoutList" AutomationProperties.Name="Toolbar items"
+                                x:Name="ToolbarLayoutList" AutomationProperties.Name="Saved toolbar items"
                                 MinHeight="250"
                                 SelectionMode="Single">
                                 <ListView.ItemTemplate>
@@ -722,7 +730,7 @@
                             <TextBlock Text="Context menus" FontSize="18" FontWeight="SemiBold" />
                             <TextBlock
                                 Foreground="{ThemeResource SfTextMutedBrush}"
-                                Text="Choose which commands appear when you right-click. Removing one here keeps its toolbar button and shortcut. Unavailable commands may be hidden or disabled."
+                                Text="Choose which commands appear when you right-click. Removing one here keeps its classic menu entry and shortcut. Unavailable commands may be hidden or disabled."
                                 TextWrapping="Wrap" />
                             <ComboBox
                                 x:Name="ContextMenuPickerComboBox"

@@ -17,7 +17,7 @@ public class PluginContributionAdapterTests
     {
         var contributions = new PluginContributions(
             [new PluginCommandSpec("greet", "Say hello", "Hello", "Ctrl+G")],
-            [new PluginContextMenuSpec("Hello", [new PluginContextMenuItemSpec("greet", "Greet", "singleFile")])],
+            [new PluginContextMenuSpec("Inspect", [new PluginContextMenuItemSpec("greet", "Greet", "singleFile")])],
             [
                 new PluginToolbarSpec("greet", "Greet", "", "primary"),
                 new PluginToolbarSpec("other", "Other", "", "overflow"),
@@ -40,7 +40,8 @@ public class PluginContributionAdapterTests
 
         var group = Assert.Single(PluginContributionAdapter.ContextMenus([Record()]));
         Assert.Equal(Id, group.PluginId);
-        Assert.Equal("Hello", group.Label);
+        Assert.Equal("Hello", group.PluginName);
+        Assert.Equal("Inspect", group.Label);
         var item = Assert.Single(group.Items);
         Assert.Equal("plugin:com.sumafile.hello:greet", item.HostCommandId);
         Assert.Equal("singleFile", item.When);

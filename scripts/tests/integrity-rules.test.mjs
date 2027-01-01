@@ -2,14 +2,18 @@ import assert from 'node:assert/strict';
 import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import path from 'node:path';
 import test from 'node:test';
-import { fileURLToPath } from 'node:url';
+import { checkoutPlugins, root } from '../lib/plugin-inputs.mjs';
 
 // docs/INTEGRITY_RULES.md lists what SumaFile must never do to a user's files, and for each rule the tests that
 // hold it. This holds the list to the tests: a test that is renamed, removed or switched off fails here until the
 // rule names what holds it now. The tests themselves run in CI's Rust and WinUI jobs; this runs with the repo checks.
-const root = fileURLToPath(new URL('../..', import.meta.url));
+let plugins;
+function resolveFile(relative) {
+  if (relative.startsWith('plugins/')) plugins ??= checkoutPlugins();
+  return path.join(relative.startsWith('plugins/') ? plugins : root, relative);
+}
 // Windows checks text files out with CRLF line endings; the patterns below are written with \n.
-const read = relative => readFileSync(path.join(root, relative), 'utf8').replace(/\r\n/gu, '\n');
+const read = relative => readFileSync(resolveFile(relative), 'utf8').replace(/\r\n/gu, '\n');
 const rulesFile = 'docs/INTEGRITY_RULES.md';
 
 // A rule: "## 3. A move never destroys the only copy of a file", some text, and "Held by:" with one line for each
@@ -41,7 +45,7 @@ function above(source, at, lines) {
   return source.slice(0, at).split('\n').slice(-lines - 1).join('\n');
 }
 
-test('every rule is numbered, says what it protects, and is held by a test that runs', () => {
+test('every rule is numbered, describes its protection and references active host tests or plugins', () => {
   const all = rules();
   assert.ok(all.length >= 10, `${all.length} rules`);
   assert.deepEqual(all.map(rule => rule.number), all.map((_, index) => index + 1), 'numbered from 1, in order');
@@ -65,27 +69,42 @@ test('every rule is numbered, says what it protects, and is held by a test that 
         assert.ok(verification.includes(`\`${held.name}\``), `${where}: ${held.name} is described in WINUI_RUNTIME_VERIFICATION.md`);
         continue;
       }
-      assert.ok(existsSync(path.join(root, held.file)), `${where}: ${held.file} is there`);
-      const source = read(held.file);
-      if (held.kind === 'rust') {
-        const at = source.search(new RegExp(`^\\s*(?:async )?fn ${held.name}\\(\\)`, 'mu'));
-        assert.ok(at >= 0, `${where}: ${held.file} has the test ${held.name}`);
-        // What stands between the end of the item before and this declaration: the test's own attributes.
-        const attributes = above(source, at, 6).split(/^\s*\}\s*$/mu).at(-1);
-        assert.match(attributes, /^\s*#\[(?:test|tokio::test(?:\([^)\n]*\))?)\]\s*$/mu, `${where}: ${held.name} is a test`);
-        assert.doesNotMatch(attributes, /#\[ignore/u, `${where}: ${held.name} is not switched off`);
-      } else {
-        const at = source.search(new RegExp(`^\\s*public (?:async Task|void) ${held.name}\\(`, 'mu'));
-        assert.ok(at >= 0, `${where}: ${held.file} has the test ${held.name}`);
-        // As for Rust: what stands between the end of the member before and this declaration. A theory has a
-        // line for each of its cases there, so a fixed few lines above is not enough.
-        const attributes = above(source, at, 40).split(/^\s*\}\s*$/mu).at(-1);
-        assert.match(attributes, /\[(?:Fact|Theory)[\](]/u, `${where}: ${held.name} is a test`);
-        assert.doesNotMatch(attributes, /Skip\s*=/u, `${where}: ${held.name} is not switched off`);
-      }
+      if (!isPluginTest(held)) assertTestRuns(held, where);
     }
   }
 });
+
+// The pinned checkout is required for the full suite. Keep this test separate
+// so a missing checkout cannot prevent verification of the remaining host rules.
+const isPluginTest = held => held.file?.startsWith('plugins/');
+test('pinned plugin sources contain the integrity tests listed for them', () => {
+  for (const rule of rules()) {
+    for (const held of rule.tests.filter(isPluginTest)) {
+      assertTestRuns(held, `rule ${rule.number} (${rule.title})`);
+    }
+  }
+});
+
+function assertTestRuns(held, where) {
+  assert.ok(existsSync(resolveFile(held.file)), `${where}: ${held.file} is there`);
+  const source = read(held.file);
+  if (held.kind === 'rust') {
+    const at = source.search(new RegExp(`^\\s*(?:async )?fn ${held.name}\\(\\)`, 'mu'));
+    assert.ok(at >= 0, `${where}: ${held.file} has the test ${held.name}`);
+    // What stands between the end of the item before and this declaration: the test's own attributes.
+    const attributes = above(source, at, 6).split(/^\s*\}\s*$/mu).at(-1);
+    assert.match(attributes, /^\s*#\[(?:test|tokio::test(?:\([^)\n]*\))?)\]\s*$/mu, `${where}: ${held.name} is a test`);
+    assert.doesNotMatch(attributes, /#\[ignore/u, `${where}: ${held.name} is not switched off`);
+  } else {
+    const at = source.search(new RegExp(`^\\s*public (?:async Task|void) ${held.name}\\(`, 'mu'));
+    assert.ok(at >= 0, `${where}: ${held.file} has the test ${held.name}`);
+    // As for Rust: what stands between the end of the member before and this declaration. A theory has a
+    // line for each of its cases there, so a fixed few lines above is not enough.
+    const attributes = above(source, at, 40).split(/^\s*\}\s*$/mu).at(-1);
+    assert.match(attributes, /\[(?:Fact|Theory)[\](]/u, `${where}: ${held.name} is a test`);
+    assert.doesNotMatch(attributes, /Skip\s*=/u, `${where}: ${held.name} is not switched off`);
+  }
+}
 
 test('each promise a rule makes is held by the test named for it', () => {
   // A sentence of a rule, and the test that holds it: the rule's own Held-by list must name that test, so that the

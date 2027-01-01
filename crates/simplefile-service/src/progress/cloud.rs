@@ -13,6 +13,7 @@ use std::io::{self, Read};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
+use sumafile_transfer::task::IoPhase;
 
 pub(super) fn matches(policy: &Policy, src: &Path, dst: &Path) -> bool {
     policy.is_mounted_cloud(src) || policy.is_mounted_cloud(dst)
@@ -171,7 +172,7 @@ fn missing(path: &Path) -> bool {
 /// consumed. A missing staging name, stable regular files, the original
 /// source version, both SHA-256 digests and any available fingerprint
 /// must agree. Retry visibility delays only, never the mutation itself.
-pub(super) fn settled(
+fn settled(
     src: &Path,
     staged: &Path,
     dst: &Path,
@@ -213,6 +214,21 @@ pub(super) fn settled(
     false
 }
 
+/// A rename refusal and the subsequent read-back can each take seconds.
+/// Include the media check in the same measurement on both copy routes.
+pub(super) fn confirm_new_copy(
+    src: &Path,
+    staged: &Path,
+    dst: &Path,
+    version: &SourceVersion,
+    ctx: &CopyContext<'_>,
+) -> bool {
+    let task = ctx.progress.task;
+    let _timer = task.time_io(IoPhase::Reconcile);
+    settled(src, staged, dst, version, ctx.progress.cancel)
+        && super::drives::check_media(task, src, dst).is_ok()
+}
+
 /// Copy to a fresh name only. The caller closed the verified writer first
 /// because some mounts defer rename until the last writer closes. A true
 /// result proves the contents but not ownership, so do not issue an undo
@@ -234,7 +250,10 @@ pub(super) fn publish_new_copy(
         if let Err(reason) = lease.check_staged() {
             return Err(lease.uncertain_destination(format!("Before mounted rename: {reason}")));
         }
-        let result = rename_exclusive(staged, dst);
+        let result = ctx
+            .progress
+            .task
+            .measure_io(IoPhase::CloudRename, || rename_exclusive(staged, dst));
         #[cfg(test)]
         let result = result.and_then(|()| {
             if super::execute::test_faults::reply_lost(dst) {
@@ -250,9 +269,7 @@ pub(super) fn publish_new_copy(
             || reliability::transient_io(&error)
             || lease.check_staged().is_err()
         {
-            if settled(src, staged, dst, version, ctx.progress.cancel)
-                && super::drives::check_media(ctx.progress.task, src, dst).is_ok()
-            {
+            if confirm_new_copy(src, staged, dst, version, ctx) {
                 return Ok(true);
             }
             return Err(lease.uncertain_destination(format!(
@@ -278,12 +295,16 @@ pub(super) fn publish_new_copy(
 }
 
 #[cfg(all(test, windows))]
+mod local_tests;
+
+#[cfg(all(test, windows))]
 mod tests {
     use super::*;
     use crate::progress::{bench, execute::test_faults, kept::Copying};
     use sumafile_transfer::interrupted::recover_interrupted;
 
     fn mounted(job: &Copying) -> Policy {
+        test_faults::lists_under(&job.out(), &job.root.join("lists"));
         Policy {
             mounted_cloud_folders: job.out().to_string_lossy().into_owned(),
             inplace: true,
@@ -395,17 +416,27 @@ mod tests {
 
             // This pass ended and already reported the file. Consume its
             // actual startup list without discarding the supporting record.
-            assert_eq!(fs::read_dir(lists).unwrap().count(), 1);
-            let record = fs::read_dir(to)
+            let local = policy.is_mounted_cloud(to);
+            let cloud = lists.join(format!("{}.cloud", batch.operation_id));
+            assert_eq!(fs::read_dir(lists).unwrap().count(), 1 + usize::from(local));
+            if local {
+                assert_eq!(fs::read_dir(to).unwrap().count(), 2);
+            }
+            let suffix = if local {
+                ".jsonl"
+            } else {
+                ".sumafile-partial.state"
+            };
+            let record = fs::read_dir(if local { &cloud } else { to })
                 .unwrap()
                 .map(|entry| entry.unwrap().path())
-                .find(|path| path.to_string_lossy().ends_with(".sumafile-partial.state"))
+                .find(|path| path.to_string_lossy().ends_with(suffix))
                 .unwrap();
             let evidence = fs::read(&record).unwrap();
             for _ in 0..2 {
                 let report = recover_interrupted(lists);
                 assert!(report.is_empty(), "{report:?}");
-                assert_eq!(fs::read_dir(lists).unwrap().count(), 0);
+                assert_eq!(fs::read_dir(lists).unwrap().count(), usize::from(local));
                 assert_eq!(fs::read(&record).unwrap(), evidence);
                 assert_eq!(fs::read(&failed.source).unwrap(), b"edited");
                 assert_eq!(fs::read(&failed.destination).unwrap(), b"before");
@@ -470,7 +501,6 @@ mod tests {
     #[test]
     fn a_lost_cloud_move_reply_keeps_the_source_and_review_record() {
         let job = Copying::new("cloud_move");
-        test_faults::lists_under(&job.out(), &job.root.join("lists"));
         let source = job.source("incoming.bin", 4096);
         let original = fs::read(&source).unwrap();
         test_faults::lose_first_rename_reply(&job.out());

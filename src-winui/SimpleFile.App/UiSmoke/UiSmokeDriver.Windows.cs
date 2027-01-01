@@ -11,6 +11,13 @@ using SimpleFile.Core;
 
 namespace SimpleFile.App;
 
+public sealed partial class FolderBranchPicker
+{
+    // Replay a selection already dispatched by the picker, even after the popup was retired.
+    internal Action<string, BranchTarget> QueuedSelection => _choose;
+    internal bool ReadingEnabled => _active;
+}
+
 internal sealed partial class UiSmokeDriver
 {
     private void SmokeRowSnapshots(string folder, List<object> results)
@@ -34,9 +41,12 @@ internal sealed partial class UiSmokeDriver
             var original = Cells(item);
             var pending = FileRow.From(directory);
             var folderCells = Cells(directory);
+            SmokeAssert(before.CanReuseInFolder(PaneId.Primary) && before.StillRepresents(item)
+                && !before.CanReuseInFolder(PaneId.Secondary), "A plain row can only be reused in its own pane");
 
             // All four values change before the presenter reads any of the old cells.
             EntryPresentation.Configure("binary", "system");
+            SmokeAssert(!before.CanReuseInFolder(PaneId.Primary), "A row retained its old date and size formats");
             item.Facts = new Dictionary<string, EntryFact>
             {
                 [LazyColumns.Dimensions] = new() { State = EntryFact.Ready, Text = "2400 × 1600" },
@@ -56,7 +66,21 @@ internal sealed partial class UiSmokeDriver
                 && !before.SameLazyCells(after) && !pending.SameLazyCells(empty)
                 && !before.StillRepresents(item) && !pending.StillRepresents(directory)
                 && _panes.SameFileRow(after, FileRow.From(item)), "The virtual view missed a metadata update.");
-            results.Add(new { scenario = "row-snapshots", cells = 4 * columns.Count });
+            void CheckChangedRow(Action<FileRow> change)
+            {
+                var changed = FileRow.From(item);
+                change(changed);
+                SmokeAssert(!changed.CanReuseInFolder(PaneId.Primary), "A folder refresh kept stale row state");
+            }
+            CheckChangedRow(row => row.IsResult = true);
+            CheckChangedRow(row => row.Difference = PaneDifference.OnlyHere);
+            CheckChangedRow(row => row.DecorationText = "Modified");
+            CheckChangedRow(row => row.DecorationPlugins = new HashSet<string> { "test" });
+            item.Labels = [new Tag { Name = "Projects" }];
+            SmokeAssert(!FileRow.From(item).CanReuseInFolder(PaneId.Primary), "A label could survive removal");
+            item.Annotation = new FileAnnotation { Rating = 3 };
+            SmokeAssert(!after.StillRepresents(item), "A new rating could be hidden");
+            results.Add(new { scenario = "row-snapshots", cells = 4 * columns.Count, folderRefresh = true });
         }
         finally { EntryPresentation.Configure(oldSize, oldDate); }
     }
@@ -156,7 +180,7 @@ internal sealed partial class UiSmokeDriver
         await workspace.ApplyLayoutAsync(linked);
         SmokeAssert(workspace.PairedLocations, "Workspace restore lost the link.");
         SmokeAssert(_navigation.OmnibarInput.Text == "Unfinished draft", "Workspace updates erased an address edit.");
-        _commands.PrimaryMoreButton.Focus(Microsoft.UI.Xaml.FocusState.Programmatic);
+        _commands.PrimaryToolbarPanel.SidebarToggleButton.Focus(Microsoft.UI.Xaml.FocusState.Programmatic);
         await SmokeWaitAsync(() => !_navigation.OmnibarFocused && _navigation.OmnibarInput.Text == l, "reset unfinished address after blur");
         workspace.SwapFilePanes();
         SmokeAssert(workspace.PairedLocations && workspace.Primary.Path == r, "Swapping panes did not swap the roots.");
@@ -170,6 +194,37 @@ internal sealed partial class UiSmokeDriver
 
     [DllImport("user32.dll", EntryPoint = "MonitorFromWindow")]
     private static extern nint SmokeDisplay(nint hwnd, uint flags);
+
+    private async Task SmokeClosePickerAsync(ExplorerPane pane, string child)
+    {
+        var view = new PaneView();
+        var host = new Microsoft.UI.Xaml.Window { Content = view };
+        var opened = 0;
+        var presenter = new BreadcrumbPresenter(view, new PaneView(),
+            _ => new BreadcrumbSource(pane, PaneId.Primary, false, true),
+            (_, _, _) => { opened++; return Task.CompletedTask; }, _ => { },
+            _ => new Microsoft.UI.Xaml.Media.SolidColorBrush(Microsoft.UI.Colors.Black),
+            null, new UiActionRunner((_, _) => { }));
+        var closed = false;
+        host.Closed += (_, _) => { presenter.Close(); closed = true; };
+        try
+        {
+            host.Activate();
+            presenter.Render(PaneId.Primary);
+            await SmokeWaitAsync(() => view.BreadcrumbHost.IsLoaded && view.BreadcrumbHost.ActualWidth > 0, "picker host");
+            SmokeInvoke(view.BreadcrumbHost.Children.OfType<Button>().Single(b => _navigation.BranchFolder(b.Tag) == pane.Path));
+            await SmokeWaitAsync(() => presenter.FolderPicker is { IsOpen: true, Content: FolderBranchPicker { ReadingEnabled: true } },
+                "active picker before closing its window");
+            var picker = (FolderBranchPicker)presenter.FolderPicker!.Content;
+            var queued = picker.QueuedSelection;
+            host.Close();
+            await SmokeWaitAsync(() => closed, "picker window close");
+            queued(child, BranchTarget.Same);
+            SmokeAssert(presenter.FolderPicker is null && !picker.ReadingEnabled && opened == 0,
+                "A closed window retained its folder picker or accepted a late selection.");
+        }
+        finally { if (!closed) host.Close(); }
+    }
 
     private async Task SmokeVisitedTabAsync(string root, string path, string tab, List<object> results)
     {
@@ -209,9 +264,9 @@ internal sealed partial class UiSmokeDriver
         await SmokeWaitAsync(() => choices.Items.Count == 1, "one matching subfolder");
         SmokeInvoke((Button)branch.FindName("Go"));
         await SmokeWaitAsync(() => pane.Path == sibling && !pane.ListingInProgress &&
-            _navigation.BreadcrumbPath(_navigation.PrimaryBreadcrumbHost.Children.OfType<Button>().Last(b => _navigation.BreadcrumbPath(b.Tag) is not null).Tag) == sibling,
+            _navigation.PrimaryBreadcrumbPath(_navigation.PrimaryBreadcrumbHost.Children.OfType<Button>().Last(b => _navigation.PrimaryBreadcrumbPath(b.Tag) is not null).Tag) == sibling,
             "updated sibling address");
-        var final = _navigation.PrimaryBreadcrumbHost.Children.OfType<Button>().Last(b => _navigation.BreadcrumbPath(b.Tag) is not null);
+        var final = _navigation.PrimaryBreadcrumbHost.Children.OfType<Button>().Last(b => _navigation.PrimaryBreadcrumbPath(b.Tag) is not null);
         SmokeAssert(ReferenceEquals(select, CurrentTab()) && AutomationProperties.GetName(select) == "Pinned tab Draft photos"
             && Equals(ToolTipService.GetToolTip(select), $"Pinned · {sibling}") && _navigation.DropPathOf(select.Tag) == sibling,
             "The pinned tab failed to follow its current folder.");
@@ -221,6 +276,30 @@ internal sealed partial class UiSmokeDriver
             "Breadcrumb actions still targeted the previous folder.");
         var child = Directory.CreateDirectory(Path.Combine(sibling, "Proofs")).FullName;
         await SmokeWaitAsync(() => _navigation.FolderBranch is null, "the previous folder picker to close");
+        var tabCount = pane.Tabs.Count;
+        var retired = await OpenPickerAsync(sibling, 1);
+        var late = retired.QueuedSelection;
+        await workspace.NavigatePaneAsync(PaneId.Primary, path);
+        await SmokeWaitAsync(() => _navigation.FolderBranch is null && !retired.ReadingEnabled, "picker retirement after navigation");
+        await workspace.NavigatePaneAsync(PaneId.Primary, sibling);
+        await SmokeWaitAsync(() => pane.Path == sibling && !pane.ListingInProgress, "new visit to the same path");
+        var dual = workspace.DualPaneEnabled;
+        if (!dual) await workspace.ToggleDualPaneAsync();
+        workspace.ActivatePane(PaneId.Primary);
+        var switching = await OpenPickerAsync(sibling, 1);
+        late(child, BranchTarget.Tab);
+        SmokeAssert(switching.ReadingEnabled && pane.Tabs.Count == tabCount, "An earlier visit displaced a newer picker.");
+        workspace.ActivatePane(PaneId.Secondary);
+        switching.QueuedSelection(child, BranchTarget.Tab);
+        await SmokeWaitAsync(() => _navigation.FolderBranch is null && !switching.ReadingEnabled, "picker retirement on pane change");
+        SmokeAssert(workspace.ActivePane == PaneId.Secondary && pane.ActiveTabId == tab && pane.Path == sibling && pane.Tabs.Count == tabCount,
+            "A late folder choice navigated after the active pane changed.");
+        workspace.ActivatePane(PaneId.Primary);
+        if (!dual) await workspace.ToggleDualPaneAsync();
+        await SmokeClosePickerAsync(pane, child);
+        _window.Activate();
+        results.Add(new { scenario = "breadcrumb-lifetime", navigation = true, paneSwitch = true, close = true });
+
         var second = await OpenPickerAsync(sibling, 1);
         SmokeInvoke((Button)second.FindName("NewTab"));
         await SmokeWaitAsync(() => pane.ActiveTabId != tab && !pane.ListingInProgress && pane.Path == child, "folder branch in new tab");
@@ -260,11 +339,23 @@ internal sealed partial class UiSmokeDriver
         SmokeAssert(workspace.Primary.ActiveTabId == tab && workspace.Primary.Tabs[0].Id == tab, "Closed a pinned tab.");
         await Task.Delay(220);
         var crumbs = _navigation.PrimaryBreadcrumbHost.Children.OfType<Button>().ToArray();
-        SmokeAssert(_navigation.BreadcrumbPath(crumbs.First().Tag) is { } start && PathRules.PathsEqual(start, Path.GetPathRoot(path)!)
-            && _navigation.BreadcrumbPath(crumbs.Last(b => _navigation.BreadcrumbPath(b.Tag) is not null).Tag) is { } end && PathRules.PathsEqual(end, path)
+        SmokeAssert(_navigation.PrimaryBreadcrumbPath(crumbs.First().Tag) is { } start && PathRules.PathsEqual(start, Path.GetPathRoot(path)!)
+            && _navigation.PrimaryBreadcrumbPath(crumbs.Last(b => _navigation.PrimaryBreadcrumbPath(b.Tag) is not null).Tag) is { } end && PathRules.PathsEqual(end, path)
             && crumbs.Any(b => b.Flyout is MenuFlyout { Items.Count: > 0 })
             && _navigation.PrimaryBreadcrumbScroller.ScrollableWidth < 2, "The breadcrumb endpoints did not fit.");
         await SmokeCaptureAsync(_layout.RootGrid, Path.Combine(root, "windows-tabs.png"));
+        var parents = crumbs.Single(b => b.Flyout is MenuFlyout);
+        var menu = (MenuFlyout)parents.Flyout;
+        SmokeInvoke(parents);
+        await SmokeWaitAsync(() => menu.IsOpen, "open the hidden breadcrumb parents");
+        var entry = menu.Items.OfType<MenuFlyoutItem>().Last();
+        var ancestor = _navigation.PrimaryBreadcrumbPath(entry.Tag);
+        ((IInvokeProvider)new MenuFlyoutItemAutomationPeer(entry).GetPattern(PatternInterface.Invoke)).Invoke();
+        await SmokeWaitAsync(() => workspace.Primary.Path == ancestor && !workspace.Primary.ListingInProgress,
+            "select a hidden parent folder");
+        await workspace.NavigatePaneAsync(PaneId.Primary, path);
+        await SmokeWaitAsync(() => _navigation.PrimaryBreadcrumbHost.Children.OfType<Button>()
+            .Any(b => _navigation.BranchFolder(b.Tag) == path), "return from a hidden parent folder");
         await SmokeVisitedTabAsync(root, path, tab, results);
         workspace.SetTabPinned(tab, PaneId.Primary, false);
         Process? child = null;

@@ -43,6 +43,7 @@ public sealed partial class MainWindow
 
     private void ApplyPreviewVisibility()
     {
+        if (_engineRoute is not null) return;
         var visible = _workspace?.Settings.PreviewVisible != false;
         var collapsed = _workspace is not null && SimpleFile.Core.PreviewLayoutPolicy.ShouldCollapse(
             _workspace.Settings, PreviewHasContent(), _workspace.DualPaneEnabled,
@@ -125,15 +126,17 @@ public sealed partial class MainWindow
 
     private void RefreshGeneratedThemeResources()
     {
-        PrimaryBreadcrumbHost.Tag = null;
-        SecondaryBreadcrumbHost.Tag = null;
+        if (_engineRoute is not null)
+        {
+            HighlightActivePane();
+            return;
+        }
+        _breadcrumbs.RefreshTheme();
         PrimaryTabHost.Tag = null;
         SecondaryTabHost.Tag = null;
 
         if (_workspace is not null)
         {
-            RebuildBreadcrumbs(PrimaryBreadcrumbHost, _workspace.Primary.Breadcrumbs, PaneId.Primary);
-            RebuildBreadcrumbs(SecondaryBreadcrumbHost, _workspace.Secondary.Breadcrumbs, PaneId.Secondary);
             RebuildTabs(PrimaryTabHost, PaneId.Primary);
             RebuildTabs(SecondaryTabHost, PaneId.Secondary);
             HighlightSidebarTarget();
@@ -718,9 +721,16 @@ public sealed partial class MainWindow
 
         var targetPane = ActivatePaneForMenu(pane);
         var selected = SelectedRowsForPane(targetPane);
+        PopulateContextItems(flyout, targetPane, BuildContextMenuRequest(selected));
+    }
 
-        PopulateMenuFlyout(flyout, ContextMenuBuilder.Build(BuildContextMenuRequest(selected), _workspace?.Settings.CommandSurface));
-        AppendColumnsMenu(flyout, targetPane);
+    private void PopulateContextItems(MenuFlyout flyout, PaneId targetPane, ContextMenuRequest request)
+    {
+        PopulateMenuFlyout(flyout, ContextMenuBuilder.Build(request, _workspace?.Settings.CommandSurface));
+        if (request.SelectionCount == 0 || request.InRecycleBin)
+        {
+            AppendColumnsMenu(flyout, targetPane);
+        }
     }
 
     private async void PopulatePaneMoreMenu(MenuFlyout? flyout, PaneId pane)
@@ -806,11 +816,14 @@ public sealed partial class MainWindow
     private ContextMenuRequest BuildContextMenuRequest(
         IReadOnlyList<FileRow> selected,
         IReadOnlyCollection<string>? overflowedToolbarIds = null,
-        bool forWhenOnly = false)
+        bool forWhenOnly = false, bool classicMenu = false)
     {
         var selectedFile = selected.Count == 1 && !selected[0].IsDir ? selected[0] : null;
         var otherPanePath = _workspace?.OtherPanePath();
         var decorations = _workspace?.Active.Decorations ?? PaneDecorations.Empty;
+        // Classic Paste as targets the open folder. Only the context menu
+        // can redirect link creation to the directory under the pointer.
+        IReadOnlyList<FileRow> pasteTarget = classicMenu ? [] : selected;
         return new ContextMenuRequest
         {
             SelectionCount = selected.Count,
@@ -832,8 +845,10 @@ public sealed partial class MainWindow
             HasFolderSelection = selected.Any(row => row.IsDir),
             FolderSelectionCount = selected.Count(row => row.IsDir),
             AllSelectedAreFiles = selected.Count > 0 && selected.All(row => !row.IsDir),
-            // Only several folders are refused inside an archive, and the check looks at the disk: asked then only.
-            SelectionInsideArchive = selected.Count > 1 && selected.All(row => row.IsDir) && ArchivePaths.IsInsideArchivePath(selected[0].Path),
+            SelectionInsideArchive = classicMenu
+                ? ActiveProvider is null && _workspace is { } current &&
+                    ArchivePaths.IsArchiveMenuPath(current.Active.Path, current.Active.PathIsNetwork)
+                : selected.Count > 1 && selected.All(row => row.IsDir) && ArchivePaths.IsInsideArchivePath(selected[0].Path),
             // Search results can hold items of different folders.
             SelectionInSeveralFolders = selected
                 .Select(row => PathRules.GetParentPath(row.Path) ?? "")
@@ -843,7 +858,7 @@ public sealed partial class MainWindow
             SelectedIsArchive = selected.Count == 1 && !selected[0].IsDir && ArchivePaths.IsArchiveFile(selected[0].Path),
             ArchiveExtractFolderName = selected.Count == 1 ? ArchivePaths.ExtractFolderName(selected[0].Name) : null,
             SelectedExtension = selectedFile?.Extension,
-            OpenWithApplications = selectedFile is null || forWhenOnly ? [] : OpenWithApplicationsForPath(selectedFile.Path),
+            OpenWithApplications = selectedFile is null || forWhenOnly || classicMenu ? [] : OpenWithApplicationsForPath(selectedFile.Path),
             OverflowedToolbarIds = overflowedToolbarIds ?? [],
             ToolbarActionOrder = CurrentPrimaryToolbarActionOrder(),
             ToolbarDisplayMode = (_workspace?.Settings.CommandSurface ?? CommandSurfaceLayout.CreateDefault()).ToolbarDisplayMode,
@@ -851,9 +866,9 @@ public sealed partial class MainWindow
             SelectedLinkKind = selected.Count == 1 ? selected[0].LinkKind : null,
             SelectedLinkState = selected.Count == 1 ? selected[0].LinkState : null,
             ClipboardIsCopy = _workspace?.Clipboard is not { HasItems: true } own || own.Operation == ClipboardOperation.Copy,
-            PasteAsHardLinkReason = PasteAsReason("hard", selected, forWhenOnly),
-            PasteAsSymbolicLinkReason = PasteAsReason("symbolic", selected, forWhenOnly),
-            PasteAsJunctionReason = PasteAsReason("junction", selected, forWhenOnly),
+            PasteAsHardLinkReason = PasteAsReason("hard", pasteTarget, forWhenOnly),
+            PasteAsSymbolicLinkReason = PasteAsReason("symbolic", pasteTarget, forWhenOnly),
+            PasteAsJunctionReason = PasteAsReason("junction", pasteTarget, forWhenOnly),
             PluginMenus = _pluginMenus,
             FolderFlags = decorations.FolderFlags,
             SelectionDecorationPlugins = decorations.PluginsFor(selected.Select(row => row.Path)),
@@ -957,6 +972,12 @@ public sealed partial class MainWindow
 
     private async Task RunContextCommandAsync(string id, string? commandParameter = null)
     {
+        if (_engineRoute is not null)
+        {
+            // A target from another surface must never override the displayed folder.
+            await RunEngineCommandAsync(commandParameter is null ? CommandAliasCatalog.Normalize(id) : "");
+            return;
+        }
         if (id == "ctx-paste-as-file" && !string.IsNullOrWhiteSpace(commandParameter))
         {
             await PasteAsFileAsync(commandParameter);
@@ -1044,6 +1065,11 @@ public sealed partial class MainWindow
 
     private async Task HandleRootPreviewKeyAsync(KeyRoutedEventArgs e)
     {
+        if (_engineRoute is not null)
+        {
+            await HandleEngineKeyAsync(e);
+            return;
+        }
         if (_workspace is null || DialogHost.IsDialogOpen)
         {
             return;

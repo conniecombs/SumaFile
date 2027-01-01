@@ -1,6 +1,7 @@
 import { readFileSync, writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { safeDependencyFile } from './merge-policy.mjs';
+import { allowedRepairPath } from './maintenance-policy.mjs';
 
 // Dependabot regenerates the lock file of the project whose package it bumps, but a lock file also records the
 // dependencies of every project it references, so the referencing projects fail CI's locked restore with NU1004.
@@ -47,7 +48,7 @@ export function dependabotProposal({ api, repository, number, sha }) {
 export function applyProposal(root, proposal) {
   const written = [];
   for (const { path, content } of proposal.csproj) {
-    if (typeof path !== 'string' || path.includes('..') || path.startsWith('/') || path.includes('\\') || !path.endsWith('.csproj')) {
+    if (!allowedRepairPath('nuget-locks', path) || !path.endsWith('.csproj')) {
       throw new Error(`Refusing to write ${path}`);
     }
     const target = resolve(root, path);

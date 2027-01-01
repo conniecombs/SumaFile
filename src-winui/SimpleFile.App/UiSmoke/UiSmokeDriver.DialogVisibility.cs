@@ -11,7 +11,7 @@ namespace SimpleFile.App;
 internal sealed partial class UiSmokeDriver
 {
     // Every dialog the smoke has open is looked at, whichever scenario opened it: SimpleFile.Core's
-    // DialogVisibility has the rules and counts a finding once two looks in a row made it.
+    // DialogVisibility requires the finding to persist across separate observations.
     private static readonly DialogVisibility.Looks SmokeDialogLooks = new();
     private static readonly List<XamlRoot> SmokeDialogRoots = [];
     private static int _smokeDialogLookErrors;
@@ -31,8 +31,7 @@ internal sealed partial class UiSmokeDriver
     /// </summary>
     private void SmokeLookAtOpenDialogs()
     {
-        // Each dialog once in a look, also when two of the roots are one window's: a finding counts when two
-        // looks in a row made it, and they have to be two looks at two moments.
+        // Each dialog once per tick, even if two roots belong to the same window.
         var open = new List<ContentDialog>();
         var roots = new List<XamlRoot>(SmokeDialogRoots);
         try
@@ -358,7 +357,9 @@ internal sealed partial class UiSmokeDriver
         // The two queue halves have different surfaces. Only the restart half
         // opens dialogs (review and collision). Scrolling opens none.
         var queue = Environment.GetEnvironmentVariable("SUMAFILE_SMOKE_QUEUE");
-        var applicable = queue != "start" && Environment.GetEnvironmentVariable("SUMAFILE_SMOKE_WATCH") != "1" && Environment.GetEnvironmentVariable("SUMAFILE_SMOKE_PERFORMANCE") != "1";
+        var applicable = queue != "start" && Environment.GetEnvironmentVariable("SUMAFILE_SMOKE_WATCH") != "1"
+            && Environment.GetEnvironmentVariable("SUMAFILE_SMOKE_PERFORMANCE") != "1"
+            && Environment.GetEnvironmentVariable("SUMAFILE_SMOKE_MENU") != "1";
         var covered = Environment.GetEnvironmentVariable("SUMAFILE_SMOKE_HELP") == "1"
             ? looks.DialogsLookedAtTwice >= 3 && looks.Controls >= 15
             : queue == "resume"

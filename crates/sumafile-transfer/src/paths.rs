@@ -2,7 +2,47 @@
 
 use crate::path_conflict::{path_collision_key, path_exists_no_follow};
 use std::collections::HashSet;
+use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
+
+/// Reserved siblings of staged or retired transfers, including Windows case
+/// aliases. Match TransferArtifacts.IsRecoveryName without decoding an entire
+/// listing or assuming that every OS name is valid UTF-8.
+pub fn is_recovery_name(name: &OsStr) -> bool {
+    recovery_bytes(name.as_encoded_bytes())
+}
+
+/// A user-supplied path can name the same file through a Win32 suffix or
+/// alternate data stream. Directory listings already supply the actual name.
+pub fn is_recovery_path(path: &Path) -> bool {
+    let Some(name) = path.file_name() else {
+        return false;
+    };
+    let bytes = name.as_encoded_bytes();
+    #[cfg(windows)]
+    let bytes = {
+        // Do not require a stream name to be valid UTF-8 to check the base.
+        let mut base = bytes.split(|&b| b == b':').next().unwrap_or_default();
+        while let [rest @ .., b'.' | b' '] = base {
+            base = rest;
+        }
+        base
+    };
+    recovery_bytes(bytes)
+}
+
+fn recovery_bytes(name: &[u8]) -> bool {
+    const PREFIX: &[u8] = b".sumafile-";
+    const END: usize = PREFIX.len() + 32;
+    if name.len() <= END || !name[..PREFIX.len()].eq_ignore_ascii_case(PREFIX) {
+        return false;
+    }
+    let suffix = &name[END..];
+    (suffix.eq_ignore_ascii_case(b".ready")
+        || suffix.eq_ignore_ascii_case(b".undo")
+        || suffix.eq_ignore_ascii_case(b".original"))
+        && name[PREFIX.len()..END].iter().all(u8::is_ascii_hexdigit)
+}
 
 /// The first `name (n).ext` beside `file_name` in `dest_dir` that neither
 /// exists nor is already planned (`planned_destinations` holds collision keys).

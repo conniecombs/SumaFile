@@ -1,0 +1,48 @@
+name: WorkingBranch CI selection
+
+# A PR into main already tests the merge with installer verification. Otherwise
+# request full CI on the branch itself, just as the nightly workflow does.
+on:
+  push:
+    branches: [WorkingBranch]
+
+permissions:
+  actions: write
+  contents: read
+  pull-requests: read
+
+concurrency:
+  group: working-branch-ci-selection
+  cancel-in-progress: true
+
+jobs:
+  select:
+    name: Select CI for WorkingBranch
+    if: github.event.deleted == false
+    runs-on: ubuntu-22.04
+    timeout-minutes: 5
+    steps:
+      - name: Dispatch full CI only without a PR into main
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $repo = $env:GITHUB_REPOSITORY
+          $json = gh api "repos/$repo/pulls?state=open&base=main&head=$($env:GITHUB_REPOSITORY_OWNER):WorkingBranch"
+          if ($LASTEXITCODE -ne 0) { throw 'Could not determine whether WorkingBranch has an open PR.' }
+          foreach ($pr in ($json | ConvertFrom-Json)) {
+            if ($pr.head.repo.full_name -eq $repo -and $pr.head.ref -ceq 'WorkingBranch') {
+              Write-Host "Full CI runs on PR #$($pr.number)."
+              exit 0
+            }
+          }
+
+          # A dispatch takes a ref. Avoid testing a newer tip on behalf of this push.
+          $tip = gh api "repos/$repo/git/ref/heads/WorkingBranch" --jq '.object.sha'
+          if ($LASTEXITCODE -ne 0 -or !$tip) { throw 'Could not read the WorkingBranch tip.' }
+          if ($tip -ne $env:GITHUB_SHA) {
+            Write-Host 'A newer push superseded this commit.'
+            exit 0
+          }
+          gh workflow run ci.yml --repo $repo --ref WorkingBranch
+          if ($LASTEXITCODE -ne 0) { throw 'Could not start full CI on WorkingBranch.' }

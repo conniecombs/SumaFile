@@ -2,6 +2,7 @@ import { mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import assert from 'node:assert/strict';
 import { engine, reset, success, windows } from './engine.mjs';
+import { crashCoverageCases } from './filesystem.mjs';
 import { compare, manifest, verifyCopy } from './manifest.mjs';
 
 export function random(seed) {
@@ -51,6 +52,9 @@ export async function faults(c) {
   }
   await c.service('disk full, refused names, verification and rollback', [
     'progress::safety::',
+    'progress::safety::recovery_names_are_left_in_place_during_folder_copy_and_merge_move',
+    'progress::safety::recovery_names_cannot_be_adopted_by_ordinary_requests_or_targeted_retries',
+    'progress::comparing::tests::recovery_names_are_omitted_from_both_sides_of_automatic_comparisons',
     'progress::execute::verify_failure_tests::',
     'progress::kept::a_damaged_block',
     'progress::tests::a_checksum',
@@ -61,6 +65,9 @@ export async function faults(c) {
 }
 
 export async function crash(c) {
+  await c.cargo('crash point coverage for filesystem mutations', [
+    '-p', 'sumafile-transfer', '--test', 'crash_point_coverage',
+  ], crashCoverageCases);
   await c.service('process termination and loss of unflushed writes', ['progress::crash::'], {
     SUMAFILE_CRASH_SWEEPS: String(c.options.sweeps),
   });
@@ -68,17 +75,10 @@ export async function crash(c) {
     'progress::kept::',
     'progress::copied_again::',
   ]);
+  const recovery = ['journal::', 'interrupted::', 'open_list::', 'resume::', 'saved_scan::'];
   await c.cargo('recovery journal and interrupted-record parsers', [
-    '-p',
-    'sumafile-transfer',
-    '--lib',
-    '--',
-    'journal::',
-    'interrupted::',
-    'open_list::',
-    'resume::',
-    'saved_scan::',
-  ]);
+    '-p', 'sumafile-transfer', '--lib', '--', ...recovery,
+  ], recovery);
 }
 
 export async function concurrency(c) {
