@@ -2,9 +2,8 @@ name: CI
 
 on:
   push:
-    # WorkingBranch is tested in full on every push, with the installer verification: the nightly takes a passing
-    # push run as its gate (scripts/lib/nightly.mjs, FULLY_TESTED_ON_PUSH). A newer push cancels the run before it.
-    branches: [main, WorkingBranch]
+    # working-branch.yml dispatches CI for standalone development pushes.
+    branches: [main]
   pull_request:
     branches: [main]
   # A run started by hand has options. A push has none, and neither has a run the maintenance automation starts
@@ -382,7 +381,7 @@ jobs:
     needs: [quality, repo-checks, security, build]
     if: >-
       github.event_name == 'workflow_dispatch' ||
-      (github.event_name == 'push' && github.ref_name == 'WorkingBranch') ||
+      (github.head_ref == 'WorkingBranch' && github.event.pull_request.head.repo.full_name == github.repository) ||
       github.event.pull_request.user.login == 'dependabot[bot]' ||
       startsWith(github.head_ref, 'connie/maintenance/')
     uses: ./.github/workflows/installer-smoke.yml
@@ -449,7 +448,7 @@ jobs:
           RESULTS: ${{ toJSON(needs) }}
           REQUIRE_INSTALLER: >-
             ${{ github.event_name == 'workflow_dispatch' ||
-            (github.event_name == 'push' && github.ref_name == 'WorkingBranch') ||
+            (github.head_ref == 'WorkingBranch' && github.event.pull_request.head.repo.full_name == github.repository) ||
             github.event.pull_request.user.login == 'dependabot[bot]' || startsWith(github.head_ref, 'connie/maintenance/') }}
         run: |
           node -e 'const r = JSON.parse(process.env.RESULTS); for (const [name, job] of Object.entries(r)) { if (name === "installer" && process.env.REQUIRE_INSTALLER === "false" && job.result === "skipped") continue; if (job.result !== "success") throw new Error(`${name}: ${job.result}`); }'

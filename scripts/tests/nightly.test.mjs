@@ -6,7 +6,7 @@ import { join, resolve } from 'node:path';
 import test from 'node:test';
 import { pathToFileURL } from 'node:url';
 import {
-  FULLY_TESTED_ON_PUSH, NIGHTLY_TAG, gateState, nightlyDate, nightlyNotes, nightlyVersion, planNightly, publishSteps, publishedNames,
+  NIGHTLY_TAG, gateState, nightlyDate, nightlyNotes, nightlyVersion, planNightly, publishSteps, publishedNames,
   releaseTitle,
 } from '../lib/nightly.mjs';
 import { parseVersion } from '../lib/release-version.mjs';
@@ -77,20 +77,19 @@ test('the gate is the branch\'s own complete CI run for exactly this commit', ()
 
 test('a run for another commit, or one without the installer smokes, is not this commit\'s CI', () => {
   assert.equal(gateState([run(1, 'success', { head_sha: older })], sha).state, 'dispatch');
-  // A run started by hand or by the nightly runs the installer verification, and so does a push to a branch that is
-  // tested in full on every push. A push to another branch does not.
-  assert.equal(gateState([run(1, 'success', { event: 'pull_request' })], sha).state, 'dispatch');
-  assert.equal(gateState([run(1, 'success', { event: 'push', head_branch: 'main' })], sha).state, 'dispatch');
+  for (const event of ['pull_request', 'push']) {
+    for (const head_branch of ['main', 'WorkingBranch']) {
+      assert.equal(gateState([run(1, 'success', { event, head_branch })], sha).state, 'dispatch');
+    }
+  }
 });
 
-test('a push to WorkingBranch is CI in full, and the nightly takes it instead of starting another', () => {
-  assert.deepEqual(FULLY_TESTED_ON_PUSH, ['WorkingBranch']);
-  const push = (id, conclusion) => run(id, conclusion, { event: 'push', head_branch: 'WorkingBranch' });
-  assert.equal(gateState([push(1, 'success')], sha).state, 'passed');
-  assert.equal(gateState([push(1, null)], sha).state, 'wait');
-  assert.equal(gateState([push(1, 'failure')], sha).state, 'failed');
-  // A push run that a newer push cancelled decides nothing.
-  assert.equal(gateState([push(1, 'cancelled')], sha).state, 'dispatch');
+test('a standalone WorkingBranch dispatch qualifies only the exact commit for nightly', () => {
+  const standalone = (id, conclusion) => run(id, conclusion, { head_branch: 'WorkingBranch' });
+  assert.equal(gateState([standalone(1, 'success')], sha).state, 'passed');
+  assert.equal(gateState([standalone(1, 'success')], older).state, 'dispatch');
+  assert.equal(gateState([standalone(1, null)], sha).state, 'wait');
+  assert.equal(gateState([standalone(1, 'failure')], sha).state, 'failed');
 });
 
 test('one passing run is enough, and a cancelled run decides nothing', () => {

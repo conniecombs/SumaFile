@@ -8,12 +8,18 @@ without a person. The release flow is in
 
 ## CI
 
-`.github/workflows/ci.yml` (**CI**) runs on a push or pull request to `main`,
-on every push to the development branch (`WorkingBranch`), and on
-manual dispatch. A push to `WorkingBranch` runs all of it, the installer
-verification included, as a manual dispatch does, so a regression shows on
-the commit that made it. A newer push to a branch cancels the run of the one
-before it.
+The **CI** workflow runs for pushes to `main`, pull requests into `main` and
+manual dispatches. On a push to `WorkingBranch`, the small
+[`working-branch.yml`](../../.github/workflows/working-branch.yml) job checks
+for an open PR from this repository's `WorkingBranch` into `main`.
+
+- With an open PR, the PR run tests the proposed merge and verifies the installers.
+- Without one, the job checks that the pushed commit is still the branch tip and
+  dispatches full CI on `WorkingBranch`, including installer verification.
+
+The selector has no checkout. A failed lookup or dispatch fails the job.
+A newer run for the same ref cancels its predecessor. Transfer Engine Validation
+runs separately on PRs into `main` and pushes to `main`.
 
 | Job | What it runs |
 | --- | --- |
@@ -22,7 +28,7 @@ before it.
 | Security checks | `npm run check:security` audits both the host and pinned plugin dependency graphs |
 | Build (Windows x64) | A locked release build of `simplefile-service` |
 | WinUI host | Builds the service and Hello fixture, stages the six plugins from the pinned Debug archive, tests plugin staging, then runs `npm run check:winui`, `npm run pack:sdk`, `npm run build:winui`, the release-hash check, the 10,000-entry UI smoke with the Hello fixture, the startup budget check, the same UI smoke with `-NoPlugins`, the Marketplace checks with each plugin alone and with its peers, and the packaging check. It uploads the reports and screenshots as the `sumafile-winui-runtime` artifact |
-| Installer verification | Calls `installer-smoke.yml` after Rust, repo checks, security and the x64 build pass. It can overlap WinUI. The aggregate requires both when the installer is scheduled. It runs only for a manual dispatch, a push to `WorkingBranch`, a Dependabot pull request, or a branch whose name starts with `connie/maintenance/` |
+| Installer verification | Calls `installer-smoke.yml` after Rust, repo checks, security and the x64 build pass. It can overlap WinUI. The aggregate requires both when the installer is scheduled. It runs for CI dispatches, this repository's `WorkingBranch` PR into `main`, Dependabot PRs and `connie/maintenance/` PRs |
 | Transfer benchmark kit | Calls `transfer-benchmark.yml`. Only in a run started by hand with that option; see [Options of a run started by hand](#options-of-a-run-started-by-hand) |
 | Guide pictures as a pull request | Opens a pull request with the pictures this run's UI smoke took for the transfer guide. Only in a run started by hand with that option, after a passing WinUI host job. It is the one job of CI that can write to the repository |
 | CI required | Always runs. It fails unless each of the six jobs from Rust quality gate to Installer verification succeeded; a skipped Installer verification is accepted only on a run that does not require it. It does not wait for the two optional jobs, whose failure fails the run all the same |
@@ -159,7 +165,7 @@ workflow turns this one on again.
 | Job | What it does |
 | --- | --- |
 | Plan the nightly | Reads the branch's commit and version. When the `nightly` tag is already at that commit, the branch has not changed and nothing else runs |
-| CI passed for this commit | The gate. Takes a CI run of exactly this commit that was started by hand, by a nightly, or by a push to `WorkingBranch` (those include the installer verification) and passed. With none, it starts CI on the branch and waits for it. A failed run stops the nightly: that commit is not published |
+| CI passed for this commit | Reuses a passing full CI dispatch for the exact commit. Without a qualifying run, the nightly dispatches CI on the branch and waits. A failed gate stops publication. |
 | Build the installers | Checks the commit out, writes the nightly version into it with the branch's own `scripts/release-version.mjs` (nothing is committed) and runs `scripts/build-winui-release.ps1 -SkipChecks -RequireInstaller`, with the script's start-up, file-operation and MSI smokes |
 | Publish the Nightly prerelease | Renames the three files, uploads them over the old ones, rewrites the release page, publishes the release again so that it is dated that day, and moves the `nightly` tag to the commit. Then it reads the release back and fails unless it is a prerelease, is not the latest release, was published by this run, holds exactly the three files and is tagged at the commit |
 
@@ -171,10 +177,9 @@ jobs run are in `scripts/nightly.mjs`.
   is part of the gate at once. A commit whose CI failed is tried again only
   after a new commit, or after a CI run of that commit passes: start one from
   Actions -> CI -> Run workflow, then run the nightly.
-- **A push run is taken as the gate** once `main` has the nightly tools that
-  know it (`FULLY_TESTED_ON_PUSH` in `scripts/lib/nightly.mjs`): the
-  scheduled nightly runs `main`'s tools. Until then it starts a CI run of its
-  own for the commit, as it always did.
+- **Which result counts.** A full dispatch from the branch selector, the nightly
+  or a manual run qualifies. PRs test the prospective merge. A direct push to
+  `main` omits installer verification. The nightly excludes both kinds of run.
 - **Whose code runs where.** Plan, gate and publish run the tools of the commit
   the workflow itself is at. Only the build job runs the development branch's
   code, and its token can read the repository and nothing else. The gate may

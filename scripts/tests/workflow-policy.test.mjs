@@ -60,20 +60,13 @@ test('every option a workflow offers is used by it', () => {
   assert.ok(validateWorkflows(script.workflows, script.dependabot, () => '')
     .some(error => error.includes('maintenance.yml: option recipe is offered and never used')));
 });
-test('a push to WorkingBranch runs CI in full, as the nightly expects of it', () => {
-  // The nightly takes a passing push run of WorkingBranch as its gate (FULLY_TESTED_ON_PUSH), so such a run must run
-  // the installer verification too, as a run started by hand does.
+test('a WorkingBranch update cannot start CI both directly and through its PR', () => {
   const { workflows, dependabot } = source();
-  assert.ok(workflows['ci.yml'].on.push.branches.includes('WorkingBranch'));
-  assert.match(workflows['ci.yml'].jobs.installer.if, /github\.event_name == 'push' && github\.ref_name == 'WorkingBranch'/);
-  const narrow = source();
-  narrow.workflows['ci.yml'].on.push.branches = ['main'];
-  assert.ok(validateWorkflows(narrow.workflows, narrow.dependabot, readScript).some(error => error.includes('CI push: missing WorkingBranch')));
-  const partial = source();
-  partial.workflows['ci.yml'].jobs.installer.if = "github.event_name == 'workflow_dispatch'";
-  assert.ok(validateWorkflows(partial.workflows, partial.dependabot, readScript)
-    .some(error => error.includes('installer verification must run on a push to WorkingBranch')));
-  assert.deepEqual(validateWorkflows(workflows, dependabot, readScript), []);
+  const ci = workflows['ci.yml'];
+  assert.deepEqual(ci.on.push.branches, ['main']);
+  ci.on.push.branches.push('WorkingBranch');
+  assert.ok(validateWorkflows(workflows, dependabot, readScript)
+    .some(error => error.includes('CI push: unexpected branch WorkingBranch')));
 });
 // Exercise the workflow's PowerShell and the build's own smoke block. Record the commands without launching installers.
 for (const basic of [false, true]) for (const full of [false, true]) {
@@ -241,13 +234,13 @@ test('YAML semantics accept quoting and reject duplicate keys', () => {
 test('CI is triggered only for the branches the repository works on', () => {
   // ci.yml was also triggered for a 'C#' branch that no longer exists.
   const { workflows, dependabot } = source();
-  assert.deepEqual(workflows['ci.yml'].on.push.branches, ['main', 'WorkingBranch']);
+  assert.deepEqual(workflows['ci.yml'].on.push.branches, ['main']);
   assert.deepEqual(workflows['ci.yml'].on.pull_request.branches, ['main']);
   for (const event of ['push', 'pull_request']) {
     const stale = source();
     stale.workflows['ci.yml'].on[event].branches.push('C#');
     assert.ok(validateWorkflows(stale.workflows, stale.dependabot, readScript)
-      .some(error => error.includes(`CI ${event}: C# is not a branch this repository works on`)), event);
+      .some(error => error.includes(`CI ${event}: unexpected branch C#`)), event);
   }
   assert.deepEqual(validateWorkflows(workflows, dependabot, readScript), []);
 });
@@ -297,7 +290,7 @@ test('the release workflows carry nothing of the retired app or of one past vers
     .push({ name: 'Install cargo-audit', uses: 'taiki-e/install-action@6b1983e84476c97f6b18dcdbcd440e2c7b9cb579', with: { tool: 'cargo-audit' } });
   assert.ok(validateWorkflows(audit.workflows, audit.dependabot, readScript)
     .some(error => error.includes('release-build.yml/windows-release-build: installs cargo-audit and runs no audit')));
-  // The baseline upgrade is run by every installer smoke run (nightly, WorkingBranch pushes, Dependabot and
+  // The baseline upgrade is run by every installer smoke run (nightly, WorkingBranch PRs, Dependabot and
   // maintenance pull requests), with no condition.
   const baseline = source();
   baseline.workflows['installer-smoke.yml'].jobs['windows-installer-smoke'].steps

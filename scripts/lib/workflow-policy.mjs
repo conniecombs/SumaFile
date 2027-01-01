@@ -1,5 +1,4 @@
 import { parseDocument } from 'yaml';
-import { FULLY_TESTED_ON_PUSH } from './nightly.mjs';
 
 export function parseWorkflow(source) {
   const document = parseDocument(source, { uniqueKeys: true, version: '1.2' });
@@ -131,25 +130,20 @@ export function validateWorkflows(workflows, dependabot, readScript = () => '') 
 
   const ci = workflows['ci.yml'];
   const condition = value => String(value ?? '').replace(/\s+/g, ' ').trim();
-  // CI runs for main and the branches whose pushes the nightly takes for CI in full, and for no branch that is gone.
-  const worked = ['main', ...FULLY_TESTED_ON_PUSH];
+  // WorkingBranch selects either the PR or a full dispatch. A direct push trigger would run both.
   for (const event of ['push', 'pull_request']) {
     check(list(ci?.on?.[event]?.branches).includes('main'), `CI ${event}: missing main`);
     for (const branch of list(ci?.on?.[event]?.branches)) {
-      check(worked.includes(branch), `CI ${event}: ${branch} is not a branch this repository works on`);
+      check(branch === 'main', `CI ${event}: unexpected branch ${branch}, expected main`);
     }
   }
   check(Object.hasOwn(ci?.on ?? {}, 'workflow_dispatch'), 'CI: manual dispatch is required');
-  // The nightly takes a passing push run of these branches as CI in full, so their pushes run all of it.
-  for (const branch of FULLY_TESTED_ON_PUSH) {
-    check(list(ci?.on?.push?.branches).includes(branch), `CI push: missing ${branch}`);
-    check(String(ci?.jobs?.installer?.if ?? '').replace(/\s+/g, ' ')
-      .includes(`(github.event_name == 'push' && github.ref_name == '${branch}')`),
-    `CI: installer verification must run on a push to ${branch}`);
-  }
+  const selector = workflows['working-branch.yml'];
+  check(list(selector?.on?.push?.branches).join(',') === 'WorkingBranch',
+    'CI: standalone pushes to WorkingBranch must select a full CI run');
   const installerCondition = [
     "github.event_name == 'workflow_dispatch'",
-    ...FULLY_TESTED_ON_PUSH.map(branch => `(github.event_name == 'push' && github.ref_name == '${branch}')`),
+    "(github.head_ref == 'WorkingBranch' && github.event.pull_request.head.repo.full_name == github.repository)",
     "github.event.pull_request.user.login == 'dependabot[bot]'",
     "startsWith(github.head_ref, 'connie/maintenance/')",
   ].join(' || ');
