@@ -60,8 +60,10 @@ function git(cwd, ...args) {
 
 function verifyCheckout(dir, commit) {
   assert(lstatSync(dir).isDirectory() && lstatSync(join(dir, '.git')).isDirectory(), 'Expected a private checkout');
-  assert.equal(git(dir, 'rev-parse', 'HEAD'), commit, 'Unpinned checkout at ' + dir);
-  assert.equal(git(dir, 'status', '--porcelain', '--untracked-files=all'), '', 'Modified checkout at ' + dir);
+  // Never let Git walk up to the host if a nested checkout is incomplete.
+  const local = ['--git-dir=.git', '--work-tree=.'];
+  assert.equal(git(dir, ...local, 'rev-parse', 'HEAD'), commit, 'Unpinned checkout at ' + dir);
+  assert.equal(git(dir, ...local, 'status', '--porcelain', '--untracked-files=all'), '', 'Modified checkout at ' + dir);
 }
 
 // A local mirror is only an object store. Never load its scripts, SDK, build output or working files.
@@ -84,11 +86,20 @@ function checkout(dir, repository, commit) {
   verifyCheckout(dir, commit);
 }
 
+// Rust caches can restore the host target tree without complete nested
+// Git metadata. Keep the two pinned repositories local to the Actions job.
+export function pluginSourceDirectory(env = process.env) {
+  const revision = pin.commit.slice(0, 12);
+  if (env.GITHUB_ACTIONS !== 'true') return join(root, 'target', 'plugin-source', revision);
+  assert(env.RUNNER_TEMP && isAbsolute(env.RUNNER_TEMP), 'Expected an absolute Actions runner temp directory');
+  return join(env.RUNNER_TEMP, 'sumafile-plugin-source', revision);
+}
+
 export function checkoutPlugins(source, sdkSource) {
   assert.equal(pin.repository, 'https://github.com/conniecombs/sumafile-plugins.git');
   assert.match(pin.commit, /^[a-f0-9]{40}$/);
   assert.match(pin.sdkCommit, /^[a-f0-9]{40}$/);
-  const dir = join(root, 'target', 'plugin-source', pin.commit.slice(0, 12));
+  const dir = pluginSourceDirectory();
   checkout(dir, source ? resolve(source) : pin.repository, pin.commit);
   const sdk = readJson(join(dir, 'sdk.lock.json'));
   assert.equal(sdk.repository, 'https://github.com/conniecombs/SumaFile.git');

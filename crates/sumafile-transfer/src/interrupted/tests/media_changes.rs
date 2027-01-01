@@ -8,7 +8,15 @@ fn a_changed_volume_blocks_cleanup_and_reuse_until_the_original_returns() {
     fs::create_dir(&folder).unwrap();
     let task = crate::ids::generate_transfer_operation_id();
     let partial = abandoned_partial(&folder, "payload", &task);
-    let path = dead_list(&root, &task, TaskKind::Copy, &[&folder]);
+    // The VHD suite deliberately writes via a volume GUID. A GUID alone
+    // has no reusable letter to bind, so include a drive-qualified source
+    // in that case. Only its drive identity is read. All writes stay in root.
+    let path = if cfg!(windows) && root.to_string_lossy().starts_with(r"\\?\Volume{") {
+        let source = std::env::current_exe().unwrap();
+        dead_list_of(&root, &task, TaskKind::Copy, &root, &[&source], &[&folder])
+    } else {
+        dead_list(&root, &task, TaskKind::Copy, &[&folder])
+    };
     let original = fs::read_to_string(&path).unwrap();
     let (first, body) = original.split_once('\n').unwrap();
     let mut first: serde_json::Value = serde_json::from_str(first).unwrap();

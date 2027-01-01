@@ -25,8 +25,17 @@ mod skip_tests;
 const FIRST: &str = "1234567890abcdef1234567890abcdef";
 const SECOND: &str = "abcdef1234567890abcdef1234567890";
 
+// Windows can supply TEMP through a short name or a redirected folder.
+// Record the real spelling up front, just like a reviewed Explorer ticket.
+fn fixture_temp() -> std::path::PathBuf {
+    let resolved = fs::canonicalize(std::env::temp_dir()).unwrap();
+    let path = resolved.to_str().unwrap().strip_prefix(r"\\?\").unwrap();
+    assert!(Path::new(path).is_absolute());
+    Path::new(path).to_owned()
+}
+
 fn fixture(check: impl FnOnce(&Path, Shared)) {
-    let root = std::env::temp_dir().join(format!(
+    let root = fixture_temp().join(format!(
         "sumafile-shared-{}",
         crate::progress::generate_transfer_operation_id()
     ));
@@ -40,7 +49,7 @@ fn fixture(check: impl FnOnce(&Path, Shared)) {
 }
 
 fn single_ticket(check: impl FnOnce(&Path, &Path, &Path)) {
-    let root = std::env::temp_dir().join(format!(
+    let root = fixture_temp().join(format!(
         "sumafile-migration-{}",
         crate::progress::generate_transfer_operation_id()
     ));

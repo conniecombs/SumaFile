@@ -44,8 +44,10 @@ dotnet build src-winui\SimpleFile.sln -c Debug
 
 Build the solution directly to keep the source-built stage. `npm run build:winui`
 and `npm run dev:winui` both restage the pinned Debug archive. The [bootstrap](../../scripts/lib/plugin-inputs.mjs)
-keeps the plugin checkout in `target/plugin-source/<first 12 characters of commit>`
-with the SDK in `.sdk/SumaFile`. Keep that checkout clean.
+keeps the local plugin checkout in `target/plugin-source/<first 12 characters of commit>`.
+GitHub Actions uses `RUNNER_TEMP/sumafile-plugin-source/<first 12 characters of commit>`
+to keep the checkout outside the restored Rust cache. Both use `.sdk/SumaFile`
+inside that checkout for the SDK. Keep both repositories clean.
 
 The [importer](../../scripts/prepare-plugins.mjs) checks the configuration, revisions,
 SDK compatibility, IDs, versions, allowed paths, hashes, marketplace packages and

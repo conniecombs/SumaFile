@@ -14,10 +14,19 @@ import {
 } from '../lib/plugin-set.mjs';
 import { archiveUrl, metadataHash } from '../lib/plugin-archives.mjs';
 import { validateOptions } from '../prepare-plugins.mjs';
-import { buildEnvironment, checkPin } from '../lib/plugin-inputs.mjs';
+import { buildEnvironment, checkPin, pin as pluginPin, pluginSourceDirectory, root as hostRoot } from '../lib/plugin-inputs.mjs';
 
 const cli = fileURLToPath(new URL('../lib/plugin-set.mjs', import.meta.url));
 const root = mkdtempSync(join(tmpdir(), "SumaFile's plugin set "));
+test('Actions keeps pinned checkouts outside the Rust cache and requires an absolute runner directory', () => {
+  const revision = pluginPin.commit.slice(0, 12);
+  const env = { GITHUB_ACTIONS: 'true' };
+  assert.equal(pluginSourceDirectory({}), join(hostRoot, 'target', 'plugin-source', revision));
+  assert.equal(pluginSourceDirectory({ ...env, RUNNER_TEMP: root }), join(root, 'sumafile-plugin-source', revision));
+  assert.throws(() => pluginSourceDirectory(env), /absolute Actions runner/u);
+  assert.throws(() => pluginSourceDirectory({ ...env, RUNNER_TEMP: 'relative' }), /absolute Actions runner/u);
+});
+
 const fixture = join(root, 'build');
 const original = join(root, 'original');
 const sourceCommit = 'a'.repeat(40);

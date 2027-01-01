@@ -134,7 +134,8 @@ function Get-BackgroundBinaries([string] $Stage, $Sources) {
 
 function Read-BackgroundLoad([string] $Results, $Binaries) {
     $path = Join-Path $Results 'transfer-load.json'
-    $raw = & node "$PSScriptRoot\..\summarize-transfer-load.mjs" $path
+    $summaryScript = Join-Path (Split-Path -Parent $PSScriptRoot) 'summarize-transfer-load.mjs'
+    $raw = & node $summaryScript $path
     if ($LASTEXITCODE) { throw 'Invalid production transfer measurements.' }
     $summary = $raw | ConvertFrom-Json
     if ($summary.engine -cne $Binaries.'sumafile-engine.exe' -or

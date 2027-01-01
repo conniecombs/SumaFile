@@ -6,14 +6,31 @@ runs:
     - shell: pwsh
       run: |
         $ErrorActionPreference = 'Stop'
-        if ((Get-CimInstance Win32_OperatingSystem).ProductType -eq 1) {
-          Write-Host 'This is a desktop Windows: Media Foundation is part of it.'
+        function Test-MediaFoundation {
+          foreach ($library in 'mfplat.dll', 'mfreadwrite.dll', 'mf.dll') {
+            if (!(Test-Path -LiteralPath (Join-Path $env:SystemRoot 'System32' $library) -PathType Leaf)) {
+              return $false
+            }
+          }
+          return $true
+        }
+        if (Test-MediaFoundation) {
+          Write-Host 'Media Foundation is already installed.'
           exit 0
         }
-        # Use Windows servicing directly so the runner needs no legacy shell or ServerManager module.
-        & "$env:SystemRoot\System32\dism.exe" /Online /Enable-Feature /FeatureName:Server-Media-Foundation /All /NoRestart
-        if ($LASTEXITCODE -ne 0) { throw "Media Foundation requires a restart or failed to install (DISM $LASTEXITCODE)." }
-        # A feature that waits for a restart would fail the video tests later, with a less clear message.
-        if (-not (Test-Path -LiteralPath (Join-Path $env:SystemRoot 'System32\mfplat.dll'))) {
-          throw 'Media Foundation was installed, and System32\mfplat.dll is still missing.'
+        if ((Get-CimInstance Win32_OperatingSystem).ProductType -eq 1) {
+          throw 'This Windows desktop needs the Media Feature Pack.'
         }
+
+        # DISM uses the optional feature ID, which can differ from the
+        # Server Manager display name. Ask this image before enabling it.
+        $dism = Join-Path $env:SystemRoot 'System32' 'dism.exe'
+        $catalog = & $dism /Online /English /Get-Features /Format:Table
+        if ($LASTEXITCODE -ne 0) { throw "Cannot list Windows features (DISM $LASTEXITCODE)." }
+        $features = @(foreach ($row in $catalog) {
+          if ($row -match '^\s*((?:Server-?)?Media-?Foundation)\s*\|') { $Matches[1] }
+        })
+        if ($features.Count -ne 1) { throw 'Could not identify one Media Foundation feature on this server.' }
+        & $dism /Online /Enable-Feature "/FeatureName:$($features[0])" /All /NoRestart
+        if ($LASTEXITCODE -ne 0) { throw "Media Foundation requires a restart or failed to install (DISM $LASTEXITCODE)." }
+        if (!(Test-MediaFoundation)) { throw 'Media Foundation libraries are still missing after installation.' }
