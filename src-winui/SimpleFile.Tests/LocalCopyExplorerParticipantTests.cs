@@ -109,9 +109,21 @@ public sealed partial class LocalCopyPilotTests
         {
             participant.Dispose();
             Assert.Throws<ObjectDisposedException>(() => participant.Hold());
+            // Closing the window must leave a queued worker's original
+            // measurements pinned, without permitting a different runtime.
+            using (var reopened = window.Reopen(f.Profile))
+                Assert.Same(window.Digest, reopened.Digest);
+            var other = Path.Combine(f.Root, BackgroundTransfers.Workspace, "profile");
+            Assert.Throws<InvalidOperationException>(() => window.Reopen(other));
+            await using (var attached = await PilotRuntime.ConnectPinnedAsync(window, f.Profile, ct))
+            {
+                Assert.Equal(endpoint.Pid, attached.EngineId);
+                Assert.Equal(endpoint.Epoch, attached.Epoch);
+            }
             Assert.Single(Directory.GetFiles(f.Profile, PilotExplorerParticipant.Pattern));
             Assert.Null(await PilotMaintenance.TryAcquireAsync(build, f.Profile, ct));
         }
+        Assert.Throws<ObjectDisposedException>(() => window.Reopen(f.Profile));
         Assert.Empty(Directory.GetFiles(f.Profile, PilotExplorerParticipant.Pattern));
         if (scenario != "open")
         {

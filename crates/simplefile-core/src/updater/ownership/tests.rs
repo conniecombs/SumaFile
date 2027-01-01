@@ -7,6 +7,7 @@ use inventory::{COMPONENTS, MANIFEST, REQUIRED};
 use sha2::{Digest, Sha256};
 use std::fs;
 
+mod rollback;
 mod transition;
 
 fn with_fixture(run: impl FnOnce(&Path, &SigningKey, &str)) {

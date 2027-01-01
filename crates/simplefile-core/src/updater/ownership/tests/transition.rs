@@ -18,7 +18,9 @@ fn readiness_requires_the_same_owner_and_inventory_after_the_first_writes() {
             inventory::Installation::open(root, NEW, MIXED, public, Admission::Current).unwrap();
         let current = || Some(registration(root, NEW, MIXED));
         let settings = root.join("plugins-data");
-        assert!(checked_startup(&owner, &installed, || None, || panic!("lost owner")).is_err());
+        assert!(
+            checked_startup::<()>(&owner, &installed, || None, || panic!("lost owner")).is_err()
+        );
         checked_startup(&owner, &installed, current, || fs::create_dir(&settings)).unwrap();
 
         let changed = std::cell::Cell::new(false);
@@ -63,8 +65,7 @@ fn activation_binds_the_checked_target_across_registration() {
         let activation = old
             .transition(&trial, public, Replaced, &proof)
             .unwrap()
-            .installed
-            .activation_proof()
+            .activation()
             .unwrap();
         let host = inventory::Trial::open(&trial, public).unwrap();
         let active = |owner: &Registration, proof| {
@@ -146,21 +147,32 @@ fn retired_host_files_and_mutable_path_claims_stop_the_original_check() {
 }
 
 #[test]
-fn component_refresh_allows_retired_plugin_files_but_requires_exact_installed_selection() {
+fn component_refresh_requires_a_reversible_selected_layout() {
     with_fixture(|root, signer, public| {
         let installed = root.join("installed");
         let trial = root.join("private");
-        let added = ["lib/new.dll"];
+        let added = ["lib/new.dll", "plugins/com.sumafile.git/selected.dll"];
         write_release(&trial, signer, NEW, [false; 6], &added);
-        write_release(
-            &installed,
-            signer,
-            OLD,
-            MIXED,
-            &["plugins/com.sumafile.git/retired.dll"],
-        );
+        write_release(&installed, signer, OLD, MIXED, &added);
         let mut reg = register(&installed, OLD, MIXED);
         let source = reg.verify(None, public).unwrap().proof;
+        for (i, changed) in [
+            &["lib/new.dll"][..],
+            &[
+                "lib/new.dll",
+                "plugins/com.sumafile.git/selected.dll",
+                "lib/extra.dll",
+            ],
+            &["lib/new.dll", "plugins/com.sumafile.git/renamed.dll"],
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let other = root.join(format!("incompatible-{i}"));
+            write_release(&other, signer, NEW, [false; 6], changed);
+            assert!(reg.transition(&other, public, Original, &source).is_none());
+            assert!(!root.join("previous").exists());
+        }
         assert!(reg
             .transition(&trial, public, Original, &"0".repeat(64))
             .is_none());

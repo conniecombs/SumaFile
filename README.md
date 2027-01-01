@@ -79,6 +79,13 @@ Finish transfers, back up your [profile and plugins](#settings-and-data-location
 and use the same package type. Close SumaFile for a manual upgrade.
 Check **Settings → About** and your plugin choices when you reopen it.
 
+Checked in-app updates need signed file lists for both versions and
+matching paths for your selected components. If either check fails,
+use the verified Setup package manually. During a checked update,
+Setup can [restore the previous version](docs/development/UPDATER_RELEASE.md#automatic-rollback-during-checked-setup)
+if the new app exits with an error before it is ready and the previous
+version can read your latest settings and transfers.
+
 ### Switching from 1.x
 
 The original 1.x project is now legacy. Its updater cannot switch to

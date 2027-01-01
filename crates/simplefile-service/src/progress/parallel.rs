@@ -1126,7 +1126,13 @@ pub(crate) fn copy_selection(
     let tries = (ctx.policy.low_level_retry_limit(), ctx.policy.retry_sleep());
     let limiter = session.limiter.clone();
     let checker_count = session.scanners_at_most();
-    let channel_cap = ctx.policy.backlog_limit().clamp(64, 8192);
+    // No checker can send when the selection contains only files. A
+    // sync_channel reserves all its slots as soon as it is created.
+    let channel_cap = if roots.is_empty() {
+        1
+    } else {
+        ctx.policy.backlog_limit().clamp(64, 8192)
+    };
 
     let march_state = Mutex::new(MarchState::default());
     // What making each selected folder ready told. The scanners make them
@@ -1171,7 +1177,8 @@ pub(crate) fn copy_selection(
     let (task_tx, task_rx) = mpsc::sync_channel::<Result<FileTask, String>>(channel_cap);
     let task_rx = Mutex::new(Some(task_rx));
     let roots_ref = roots;
-    let mut pending_files: VecDeque<FileTask> = files.into_iter().collect();
+    let mut pending_files = VecDeque::from(files);
+    let initial = preplanned_files(&mut pending_files, !roots.is_empty());
 
     let root_errors = &root_errors;
     let (sides, limiter) = (&*sides, &*limiter);
@@ -1843,6 +1850,7 @@ pub(crate) fn copy_selection(
             Scanned {
                 settled,
                 scans: Some(scans),
+                initial,
             },
         );
 
@@ -2389,14 +2397,24 @@ fn open_lanes(
     }
 }
 
+/// A selection that already fits in the first dispatch window needs no
+/// producer thread. Even one directory can add an unknown number of files.
+fn preplanned_files(
+    pending: &mut VecDeque<FileTask>,
+    walks_directories: bool,
+) -> Option<VecDeque<FileTask>> {
+    (!walks_directories && pending.len() <= PRIME_COUNT).then(|| std::mem::take(pending))
+}
+
 /// What the scan of a pass shares with the loop that hands out its files.
-#[derive(Clone, Copy)]
 struct Scanned<'a> {
     /// The bytes of the files the scan settled without a worker, as it
     /// goes: they are done as a skipped file is done.
     settled: &'a AtomicU64,
     /// The pass's saved scans, which are told each file's outcome.
     scans: Option<&'a Scans>,
+    /// The entire selection when no scan or further input is needed.
+    initial: Option<VecDeque<FileTask>>,
 }
 
 impl Scanned<'_> {
@@ -2407,6 +2425,7 @@ impl Scanned<'_> {
         Scanned {
             settled: &NONE,
             scans: None,
+            initial: None,
         }
     }
 }
@@ -2420,7 +2439,11 @@ fn copy_files_streaming_with_sink(
     mut completed_sink: Option<&mut CompletionSink<'_>>,
     scanned: Scanned<'_>,
 ) -> CopyResult {
-    let Scanned { settled, scans } = scanned;
+    let Scanned {
+        settled,
+        scans,
+        initial,
+    } = scanned;
     session.begin();
     // Small and large files are queued and limited separately ("lanes") when
     // the policy leaves the order to the scheduler; otherwise everything is
@@ -2428,16 +2451,30 @@ fn copy_files_streaming_with_sink(
     let two_lanes = session.two_lanes();
     let backlog_limit = session.policy().backlog_limit();
     let order_by = session.policy().order_by;
-    let channel_cap = backlog_limit.clamp(64, 4096);
+    // Keep the normal event queue floor for workers even on a one-file
+    // pass, without allocating both full streaming queues for that file.
+    let channel_cap = if initial.is_some() {
+        PRIME_COUNT
+    } else {
+        backlog_limit.clamp(64, 4096)
+    };
     let max_hl_attempts = session.policy().high_level_retry_limit().max(1) as usize;
     let worker_cancel = Arc::new(AtomicBool::new(false));
     let retry_counts = [RetryCounts::default(), RetryCounts::default()];
     let mut result = CopyResult::new();
     let mut tasks = BTreeMap::<usize, FileTask>::new();
     let mut next_index = 0usize;
+    let mut admit =
+        |task: FileTask, tasks: &mut BTreeMap<usize, FileTask>, ready: &mut [ReadyQueue; 2]| {
+            let idx = next_index;
+            next_index += 1;
+            let lane = lane_index(two_lanes, task.size);
+            tasks.insert(idx, task);
+            enqueue_ready(&mut ready[lane], tasks, order_by, idx);
+        };
     let mut ready = [ReadyQueue::default(), ReadyQueue::default()];
     let mut readout = WorkerProgress::new(offset, two_lanes);
-    let mut producer_done = false;
+    let mut producer_done = initial.is_some();
     let (scan_tx, scan_rx) = mpsc::sync_channel::<Result<FileTask, String>>(channel_cap);
     let (event_tx, event_rx) = mpsc::sync_channel::<Message>(channel_cap);
     let need_scan_wake = Arc::new(AtomicBool::new(false));
@@ -2461,7 +2498,12 @@ fn copy_files_streaming_with_sink(
     let records = &records;
 
     std::thread::scope(|scope| {
-        {
+        if let Some(files) = initial {
+            drop(scan_tx);
+            for task in files {
+                admit(task, &mut tasks, &mut ready);
+            }
+        } else {
             let cancel = &worker_cancel;
             let wake_tx = event_tx.clone();
             let need_wake = &need_scan_wake;
@@ -2505,13 +2547,7 @@ fn copy_files_streaming_with_sink(
                 break;
             }
             match scan_rx.recv_timeout(timeout) {
-                Ok(Ok(task)) => {
-                    let idx = next_index;
-                    next_index += 1;
-                    let lane = lane_index(two_lanes, task.size);
-                    tasks.insert(idx, task);
-                    enqueue_ready(&mut ready[lane], &tasks, order_by, idx);
-                }
+                Ok(Ok(task)) => admit(task, &mut tasks, &mut ready),
                 Ok(Err(error)) => {
                     result.scan_error = Some(error);
                     producer_done = true;
@@ -2931,13 +2967,7 @@ fn copy_files_streaming_with_sink(
                     < backlog_limit
             {
                 match scan_rx.try_recv() {
-                    Ok(Ok(task)) => {
-                        let idx = next_index;
-                        next_index += 1;
-                        let lane = lane_index(two_lanes, task.size);
-                        tasks.insert(idx, task);
-                        enqueue_ready(&mut ready[lane], &tasks, order_by, idx);
-                    }
+                    Ok(Ok(task)) => admit(task, &mut tasks, &mut ready),
                     Ok(Err(error)) => {
                         result.scan_error = Some(error);
                         worker_cancel.store(true, Ordering::Relaxed);
@@ -3065,11 +3095,7 @@ fn copy_files_streaming_with_sink(
                     need_scan_wake.store(false, Ordering::Release);
                     match scanned {
                         Ok(task) => {
-                            let idx = next_index;
-                            next_index += 1;
-                            let lane = lane_index(two_lanes, task.size);
-                            tasks.insert(idx, task);
-                            enqueue_ready(&mut ready[lane], &tasks, order_by, idx);
+                            admit(task, &mut tasks, &mut ready);
                             continue;
                         }
                         Err(error) => {
@@ -3497,10 +3523,30 @@ mod tests {
         fs::remove_dir_all(root).unwrap();
     }
 
+    #[test]
+    fn only_complete_file_selections_fit_the_initial_dispatch_window() {
+        for (count, walking, direct) in [
+            (1, false, true),
+            (PRIME_COUNT, false, true),
+            (PRIME_COUNT + 1, false, false),
+            (1, true, false),
+            (0, true, false),
+        ] {
+            let mut pending: VecDeque<_> = (0..count)
+                .map(|index| queued_task(&index.to_string(), index as u64))
+                .collect();
+            let initial = preplanned_files(&mut pending, walking);
+            assert_eq!(initial.is_some(), direct);
+            assert_eq!(pending.len(), if direct { 0 } else { count });
+            let tasks = initial.unwrap_or(pending);
+            assert!(tasks.iter().map(|task| task.size).eq(0..count as u64));
+        }
+    }
+
     /// The threads a pass starts follow the files it runs at once.
     #[test]
     fn a_pass_starts_only_the_worker_threads_it_uses() {
-        for (limit, files) in [(1usize, 120usize), (3, 120)] {
+        for (limit, files) in [(1usize, 1usize), (3, PRIME_COUNT), (1, 120), (3, 120)] {
             let root = std::env::temp_dir().join(crate::progress::generate_transfer_operation_id());
             fs::create_dir(&root).unwrap();
             let template = root.join("source");
@@ -3540,27 +3586,17 @@ mod tests {
                 &policy,
                 &|_| {},
             );
-            let mut index = 0;
-            let mut next = || {
-                if index == files {
-                    return Ok(None);
-                }
-                index += 1;
-                Ok(Some(FileTask {
+            let mut pending = (1..=files)
+                .map(|index| FileTask {
                     source: root.join(index.to_string()),
                     destination: root.join(format!("dest-{index}")),
-                    size: 1,
-                    network: false,
-                    conflict: ConflictAction::Error,
-                    symlink: false,
-                    top_level: false,
-                    merge_root: None,
-                    delete_source: false,
-                    retry: false,
-                    in_new_folder: false,
-                    absent: false,
-                    scan: None,
-                }))
+                    ..queued_task("file", 1)
+                })
+                .collect();
+            let initial = preplanned_files(&mut pending, false);
+            let mut next = || {
+                assert!(files > PRIME_COUNT, "preplanned input started a producer");
+                Ok(pending.pop_front())
             };
             let threads = Mutex::new(std::collections::HashSet::new());
             let copy = |task: &FileTask, _: &CopyContext<'_>, _: &mut u64| {
@@ -3584,7 +3620,10 @@ mod tests {
                 0,
                 &copy,
                 None,
-                Scanned::nothing(),
+                Scanned {
+                    initial,
+                    ..Scanned::nothing()
+                },
             );
 
             assert!(result.failed.is_empty(), "{:?}", result.failed);

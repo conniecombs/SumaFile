@@ -26,8 +26,23 @@ one batch at a time.
 minimum score and a limit of one to five labels per photo. Each run asks
 for confirmation. Try a small selection first, since suggestions can be wrong.
 
+### Keep local transfers running after closing the monitor
+
+Choose **Transfer → Background transfers…** and select two separate
+local NTFS folders. Use **Open Explorer** to copy or move files between
+them. Once SumaFile accepts a job, you can close the monitor and reopen
+SumaFile later to check progress, review interruptions or undo eligible
+operations. Keep both drives connected.
+
+Background Explorer avoids rereading unchanged application files on each
+connection. Small file selections need less preparation, and verified
+copies can calculate checksums while writing. SumaFile still checks the
+staged copy before putting it in place.
+
 ### Other changes
 
+- The main menu, right-click menus and column header menu group commands
+  by task. Plugin inspection commands share one **Inspect** submenu.
 - **Unpack folder here** keeps the original selection while you decide
   what to do with duplicate names. Redo leaves folders you recreated
   before Undo in place, even when they end up empty.
@@ -60,8 +75,19 @@ individually without downloading a separate plugin bundle.
 | `SumaFile_0.8.6_x64-winui-portable.zip` | Extract the entire ZIP into a fresh folder. Keep the old folder until you have checked your data and plugins. |
 
 The updater verifies Setup using the signature in `latest-winui.json`.
-Windows may still show an unknown publisher warning. For a legacy 1.x
-installation, follow the [manual migration steps](https://github.com/conniecombs/SumaFile/blob/v0.8.6/README.md#switching-from-1x).
+Windows may still show an unknown publisher warning. Checked in-app updates
+require signed file lists for both versions and matching file layouts for
+the selected components. If your installation lacks a signed list or the
+layout changes, close SumaFile and run the signed Setup manually.
+
+During a checked update, Setup keeps the previous version for that session
+only. It can restore that version automatically if the new app exits with
+an error before its window is ready and the previous version can read the
+latest settings and saved transfers. A timeout alone never triggers rollback.
+Your current settings and transfer records stay in place.
+
+For a legacy 1.x installation, follow the
+[manual migration steps](https://github.com/conniecombs/SumaFile/blob/v0.8.6/README.md#switching-from-1x).
 
 ## Known limitations
 

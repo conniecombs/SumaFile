@@ -50,7 +50,11 @@ pub(super) fn run(mode: &OsStr, mut args: impl Iterator<Item = OsString>) -> Res
         (Some("--activate-setup"), Some(checkpoint), Some(proof)) => updater::activate_setup(
             checkpoint.to_str().ok_or("Invalid Setup checkpoint.")?,
             proof.to_str().ok_or("Invalid Setup activation proof.")?,
-        ),
+        )
+        .and_then(|outcome| match outcome {
+            updater::Activation::Started => Ok(()),
+            updater::Activation::Restored => send_proof("restored".into()),
+        }),
         (Some("--verify-setup-inventory"), None, None) => updater::verify_setup_inventory(),
         _ => Err("Invalid Setup verification arguments.".into()),
     }

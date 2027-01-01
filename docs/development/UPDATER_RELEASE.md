@@ -106,7 +106,7 @@ the target to support the post-exit handoff. A new format needs a
 reader review and a release compatibility test. The manifest writer
 continues to supply the detached Setup signature for older clients.
 This declaration covers the ordinary Setup handoff only. The managed
-pilot's generation selection, rollback and rescue remain separate.
+pilot's persistent generation store and rescue tools remain separate.
 
 The release workflow passes `-RequireUpdaterSignature`. The build then fails
 when the private or public key is missing, when they do not match, or when the
@@ -287,11 +287,18 @@ Before a checked replacement, the private service pins the stopped
 transfers again, verifies the original installation and all six choices,
 then rechecks the workspace and queue membership. This catches a change
 during the source scan even if the earlier reader trial passed.
-Setup overlays the host files,
-so an update that would leave obsolete host files behind stops here.
-The service returns a digest binding the registration, installation
-directory identity, choices, original uninstaller and signed target
-inventory. Failure at this stage exits before Setup replaces files.
+The selected files must have the same paths in both signed inventories.
+This lets Setup reverse the overlay without adding or deleting payload
+paths. Layout changes require manual installation. Changes confined to
+unselected plugins are allowed.
+
+The service copies the pinned predecessor beside the extracted candidate.
+It retains only selected files, the signed inventory and the generated
+uninstaller. It excludes user plugins, approvals, logs and profile data.
+Budget temporary disk space for both generations. The service reopens
+the copy, rejects extra entries and binds its contents and file identities
+to the registration, installation directory, choices, original uninstaller
+and signed target. Failure stops Setup before replacement.
 
 ### Interrupted replacement and repair
 
@@ -325,7 +332,8 @@ For a checked V2 handoff, Setup carries a separate digest across the
 registration write. It binds the installation directory, signed manifest,
 selected components and physical identities of the verified files. The
 generated uninstaller changes during registration and the temporary
-directory disappears at commit. Both are excluded from this digest.
+directory disappears at commit. Both are excluded from the candidate
+digest. The retained generation remains bound across registration.
 Setup checks each component flag, the uninstaller write,
 the registration strings and ownership before publishing the new version.
 While maintenance still excludes launches, the private service reopens
@@ -357,15 +365,36 @@ requires the installed service connection, an initialized workspace and
 the first UI synchronization. Deferred folder navigation can still be
 pending. The helper verifies the registration and pinned file membership
 again after readiness. It allows subsequent user writes to the profile.
-Early exit, startup failure, a changed installation or a missing
+An unconfirmed startup, a changed installation or a missing
 response within 150 seconds of launch returns code 10. This includes a
 60-second cancellation budget for the desktop checkpoint. Check for a running
 desktop before starting another copy. Setup leaves a slow process alone,
 never retries the launch and never restores an earlier workspace.
 
-The portable `-TestLauncher` check also requires this startup response.
-Legacy silent updates keep their existing launch behavior. The managed
-pilot still owns the experiments for version selection, rollback and rescue.
+### Automatic rollback during checked Setup
+
+Only a nonzero exit of the launched process before readiness can select
+the [retained version](../../crates/simplefile-core/src/updater/ownership/rollback.rs).
+A normal close, timeout, live error window or exit after readiness
+cannot authorize a write. Setup keeps the registration gate, reacquires
+exclusive access to the installation and requires the previous desktop
+to read a fresh checkpoint of the **latest** settings and transfers.
+The earlier consent checkpoint cannot establish compatibility after
+the candidate has run.
+
+The service checks registration and both signed generations again.
+It opens changed files exclusively, verifies their identities and
+contents, and creates the pending marker before rewriting any bytes.
+It verifies the restored selection and uninstaller, publishes the prior
+display version, checks ownership and the current workspace, and removes
+only the same empty marker. An interruption after marker creation
+requires signed repair. Exit code 11 means Setup restored the previous
+version. Reopen it manually. Setup never starts a second desktop.
+
+Both generations coexist only during this Setup invocation. Shortcuts
+still target the registered folder. There is no persistent version picker
+or automatic rescue after Setup exits. The portable `-TestLauncher` check
+still requires readiness. Legacy silent updates keep their existing behavior.
 See the [managed bridge preflight](MANAGED_BRIDGE_PREFLIGHT.md) for the
 remaining ownership and shutdown checks.
 

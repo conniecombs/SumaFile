@@ -80,6 +80,41 @@ pub(super) fn verify_installed_readers(app: &Path, checkpoint: &str) -> Result<P
     Ok(database)
 }
 
+// A failed first session may have committed legitimate writes. A fallback
+// must understand the latest state. Never copy or rewind the database or
+// queue. Keep the new transfer pins until registration has been checked.
+pub(super) fn with_fallback_reader(
+    app: &Path,
+    database: &Path,
+    select: impl FnOnce(&StoppedWorkspace<'_>) -> Result<(), String>,
+) -> Result<(), String> {
+    let data = sumafile_transfer::app_data::desktop_data_dir().ok_or(INVALID)?;
+    if crate::settings_store::metadata_db_path().map_err(|_| INVALID)? != database {
+        return Err(INVALID.into());
+    }
+    with_current_workspace(database, &data, |checkpoint, workspace| {
+        run_reader(app, database, checkpoint).map_err(|_| INVALID)?;
+        workspace.verify()?;
+        select(workspace)
+    })
+}
+
+fn with_current_workspace(
+    database: &Path,
+    data: &Path,
+    read: impl FnOnce(&str, &StoppedWorkspace<'_>) -> Result<(), String>,
+) -> Result<(), String> {
+    let profile = saved(database).map_err(|_| INVALID)?;
+    let (digest, transfers) = PinnedTransfers::capture(data)?;
+    let workspace = StoppedWorkspace {
+        database: database.to_owned(),
+        profile: &profile,
+        transfers,
+    };
+    workspace.verify()?;
+    read(&format!("{profile}{digest}"), &workspace)
+}
+
 fn run_reader(app: &Path, database: &Path, checkpoint: &str) -> io::Result<()> {
     use std::process::{Command, Stdio};
     use std::time::{Duration, Instant};
@@ -178,6 +213,42 @@ fn saved(path: &Path) -> io::Result<String> {
 mod tests {
     use super::*;
     use std::fs;
+
+    #[test]
+    fn fallback_requires_the_latest_settings_and_transfer_membership() {
+        let mut nonce = [0; 12];
+        getrandom::fill(&mut nonce).unwrap();
+        let root =
+            std::env::temp_dir().join(format!("fallback-{}", crate::utils::hex_encode(nonce)));
+        fs::create_dir(&root).unwrap();
+        let path = root.join("metadata.db");
+        let db = Connection::open(&path).unwrap();
+        db.execute_batch("CREATE TABLE settings(key TEXT PRIMARY KEY, value TEXT);")
+            .unwrap();
+        let before = profile::digest(&db).unwrap();
+        db.execute("INSERT INTO settings VALUES ('lastPath','after')", [])
+            .unwrap();
+        let after = profile::digest(&db).unwrap();
+        drop(db);
+        assert_ne!(before, after);
+        let queue = root.join("transfer-queue");
+        fs::create_dir(&queue).unwrap();
+        with_current_workspace(&path, &root, |checkpoint, workspace| {
+            assert_eq!(checkpoint.len(), 128);
+            assert!(checkpoint.starts_with(&after));
+            workspace.verify()?;
+            fs::write(
+                queue.join("11111111111111111111111111111111.queue"),
+                "later",
+            )
+            .unwrap();
+            assert!(workspace.verify().is_err());
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(saved(&path).unwrap(), after);
+        fs::remove_dir_all(root).unwrap();
+    }
 
     #[test]
     fn a_ready_reader_cannot_approve_an_edited_profile_or_a_new_interrupted_job() {

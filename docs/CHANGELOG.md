@@ -23,9 +23,19 @@
 - Keep **Unpack folder here** tied to the original selection while you
   resolve conflicts. Redo preserves folders left after a partial move
   and folders you recreated before Undo.
-- Check transfer receipts and recovery across the app and file service.
-  Run each basic release check once and verify the signed Setup before
-  publishing.
+- Group main menu, right-click and column header commands by task. Collect
+  plugin inspection commands under one **Inspect** submenu.
+- Add optional [background transfers](development/BACKGROUND_TRANSFERS.md)
+  between local NTFS folders. Accepted work can continue after the monitor
+  closes. Review interrupted operations and use Undo or Redo when eligible.
+- Avoid rereading unchanged application files in background Explorer.
+  Reduce preparation for small selections and calculate checksums while
+  writing verified copies.
+- Check signed file lists for both versions before an in-app Setup update.
+  For matching layouts, keep the previous version during the update so
+  Setup can restore it if the new app exits with an error before the
+  window is ready. The previous version must first pass a check against
+  the latest settings and saved transfers.
 - Add [photo examples](assets/screenshots/photo-sets/README.md) for browsing,
   previewing, renaming and finding duplicates. [Read the upgrade notes](RELEASE_0.8.6.md).
 

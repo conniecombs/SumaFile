@@ -2803,10 +2803,35 @@ pub(super) fn metadata_not_copied(
     }
 }
 
-/// Overlapped ring-buffered pipeline (`rclone` `AsyncReader` style): a dedicated
-/// scoped reader thread prefetches and hashes upcoming chunks into a 3-slot ring
-/// of `PooledBuffer`s while the caller simultaneously writes previous chunks to
-/// the destination file.
+/// The writer and checksum see the same immutable source bytes. Only the
+/// write itself is timed for tuning. A failed write cannot advance a
+/// checkpoint, even if hashing finished first.
+fn write_buffer(
+    writer: &mut dyn Write,
+    dst: &Path,
+    ctx: &CopyContext<'_>,
+    bytes: &[u8],
+    hasher: Option<&mut ContentHasher>,
+) -> Result<(), Failure> {
+    let mut write = || {
+        let started = ctx.progress.write_started(bytes.len());
+        count(Op::Write, dst);
+        crash_point(Op::Write, dst);
+        ctx.progress
+            .task
+            .measure_io(IoPhase::Write, || measured!(Write, writer.write_all(bytes)))
+            .map_err(|e| Failure::io("Write temporary destination", dst, e).restart_file())?;
+        ctx.progress.write_finished(started, bytes.len());
+        Ok(())
+    };
+    match hasher {
+        Some(hasher) => hasher.update_while(bytes, write),
+        None => write(),
+    }
+}
+
+/// The scoped reader fills a three-slot ring while the caller writes and
+/// hashes the previous piece. The reader never waits on a checksum.
 #[allow(clippy::too_many_arguments)]
 fn copy_file_overlapped_with_hash(
     src_file: &mut fs::File,
@@ -2861,9 +2886,6 @@ fn copy_file_overlapped_with_hash(
                         break;
                     }
                     Ok(read) => {
-                        if let Some(hasher) = hasher.as_deref_mut() {
-                            hasher.update(&buf[..read]);
-                        }
                         remaining = remaining.saturating_sub(read as u64);
                         if full_tx.send(Ok((buf, read))).is_err() {
                             break;
@@ -2899,21 +2921,16 @@ fn copy_file_overlapped_with_hash(
                             break;
                         }
                     }
-                    let write_started = ctx.progress.write_started(read);
-                    count(Op::Write, dst);
-                    crash_point(Op::Write, dst);
-                    if let Err(error) = task.measure_io(IoPhase::Write, || {
-                        measured!(Write, dst_file.write_all(&buf[..read]))
-                    }) {
-                        write_result =
-                            Err(Failure::io("Write temporary destination", dst, error)
-                                .restart_file());
+                    let bytes = &buf[..read];
+                    if let Err(failure) =
+                        write_buffer(dst_file, dst, ctx, bytes, hasher.as_deref_mut())
+                    {
+                        write_result = Err(failure);
                         break;
                     }
-                    ctx.progress.write_finished(write_started, read);
                     copied = copied.saturating_add(read as u64);
                     let noted = checkpoints.as_deref_mut().map_or(Ok(()), |checkpoints| {
-                        checkpoints.wrote(&buf[..read], copied)
+                        checkpoints.wrote(bytes, copied, hasher.as_deref())
                     });
                     let _ = free_tx.send(buf);
                     if let Err(failure) = noted {
@@ -3408,7 +3425,8 @@ fn copy_file_past_the_cache(
                     ctx.progress.write_finished(write_started, read);
                     copied = copied.saturating_add(read as u64);
                     let noted = checkpoints.as_deref_mut().map_or(Ok(()), |checkpoints| {
-                        checkpoints.wrote(&buf.as_slice()[..read], copied)
+                        // The direct reader's hash may be ahead of this write.
+                        checkpoints.wrote(&buf.as_slice()[..read], copied, None)
                     });
                     let _ = free_tx.send(buf);
                     if let Err(failure) = noted {
@@ -4158,20 +4176,11 @@ fn copy_file_stream_with_hash(
                 false,
             ));
         }
-        if let Some(hasher) = hasher.as_deref_mut() {
-            hasher.update(&buffer[..read]);
-        }
-        let write_started = ctx.progress.write_started(read);
-        count(Op::Write, dst);
-        crash_point(Op::Write, dst);
-        ctx.progress
-            .task
-            .measure_io(IoPhase::Write, || writer.write_all(&buffer[..read]))
-            .map_err(|e| Failure::io("Write temporary destination", dst, e).restart_file())?;
-        ctx.progress.write_finished(write_started, read);
+        let bytes = &buffer[..read];
+        write_buffer(writer, dst, ctx, bytes, hasher.as_deref_mut())?;
         copied += read as u64;
         if let Some(checkpoints) = checkpoints.as_deref_mut() {
-            checkpoints.wrote(&buffer[..read], copied)?;
+            checkpoints.wrote(bytes, copied, hasher.as_deref())?;
         }
         if copied >= next_emit_at || emitted_at.elapsed() >= PROGRESS_TIME_STEP {
             ctx.progress.emit(

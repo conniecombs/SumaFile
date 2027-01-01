@@ -8,9 +8,11 @@ mod tests;
 #[cfg(windows)]
 mod activation;
 #[cfg(windows)]
+mod rollback;
+#[cfg(windows)]
 pub(super) use activation::ACTIVATION_ENV;
 #[cfg(windows)]
-pub use activation::{activate_setup, verify_setup_registration, verify_setup_repair};
+pub use activation::{activate_setup, verify_setup_registration, verify_setup_repair, Activation};
 
 #[cfg(windows)]
 use super::{configured_public_key, inventory, inventory::Admission, InstalledSetup};
@@ -19,7 +21,7 @@ use super::{configured_public_key, inventory, inventory::Admission, InstalledSet
 const SETUP: &str = r"Software\Microsoft\Windows\CurrentVersion\Uninstall\SumaFile-WinUI";
 
 #[cfg(windows)]
-#[derive(PartialEq, Eq, serde::Serialize)]
+#[derive(Clone, PartialEq, Eq, serde::Serialize)]
 struct Registration {
     location: String,
     command: String,
@@ -34,6 +36,27 @@ struct Registration {
 struct CheckedTransition<'a> {
     installed: inventory::Installation<'a>,
     proof: String,
+    previous: String,
+}
+
+#[cfg(windows)]
+fn bind_selection(candidate: &str, previous: &str) -> String {
+    use sha2::{Digest, Sha256};
+    let mut digest = Sha256::new();
+    digest.update(b"SumaFile.Setup.Selection.v1\0");
+    digest.update(candidate);
+    digest.update(previous);
+    crate::utils::hex_encode(digest.finalize())
+}
+
+#[cfg(windows)]
+impl CheckedTransition<'_> {
+    fn activation(&self) -> Option<String> {
+        Some(bind_selection(
+            &self.installed.activation_proof().ok()?,
+            &self.previous,
+        ))
+    }
 }
 
 #[cfg(windows)]
@@ -111,13 +134,28 @@ impl Registration {
             return None;
         }
         let registration = serde_json::to_vec(self).ok()?;
-        let proof = installed
+        let continuity = installed
             .continuity(trial, key, &registration, phase)
             .ok()?;
+        let path = inventory::previous_root(trial).ok()?;
+        let previous = match phase {
+            inventory::Phase::Original => installed.retain(&path, &self.version, key),
+            inventory::Phase::Replaced => {
+                inventory::Installation::retained(&path, &self.version, self.choices, key)
+            }
+        }
+        .ok()?
+        .source_proof()
+        .ok()?;
+        let proof = bind_selection(&continuity, &previous);
         if matches!(phase, inventory::Phase::Replaced) && proof != expected {
             return None;
         }
-        Some(CheckedTransition { installed, proof })
+        Some(CheckedTransition {
+            installed,
+            proof,
+            previous,
+        })
     }
 }
 
@@ -149,7 +187,7 @@ fn check_transition(
     }
     match phase {
         inventory::Phase::Original => Some(checked.proof),
-        inventory::Phase::Replaced => checked.installed.activation_proof().ok(),
+        inventory::Phase::Replaced => checked.activation(),
     }
 }
 

@@ -25,7 +25,7 @@ internal sealed partial class ExplorerEngineRoute
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(ct, _detached.Token);
         deadline.CancelAfter(TimeSpan.FromSeconds(30));
         var token = deadline.Token;
-        var session = await Task.Run(() => PilotRuntime.ConnectAsync(_build.Root, _profile, token), token);
+        var session = await Task.Run(() => PilotRuntime.ConnectPinnedAsync(_build, _profile, token), token);
         try
         {
             if (session.EngineId != _engine || session.Epoch != _epoch)

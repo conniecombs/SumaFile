@@ -60,7 +60,7 @@ internal sealed partial class ExplorerEngineRoute
         connect.CancelAfter(TimeSpan.FromSeconds(15));
         try
         {
-            await using var session = await PilotRuntime.ConnectAsync(_build.Root, _profile, connect.Token);
+            await using var session = await PilotRuntime.ConnectPinnedAsync(_build, _profile, connect.Token);
             // Ordinal source order visits each parent before any child. Each
             // creation is independently journaled. Never recursively undo a
             // partial result, since a new directory can already contain user data.

@@ -40,6 +40,20 @@ pub(super) const COMPONENTS: [(&str, &str); 6] = [
 
 type Entries = Vec<(String, u64, String)>;
 
+fn selected(name: &str, choices: [bool; 6]) -> io::Result<bool> {
+    if !name.to_ascii_lowercase().starts_with("plugins/") || REQUIRED.contains(&name) {
+        return Ok(true);
+    }
+    let index = COMPONENTS
+        .iter()
+        .position(|(_, root)| {
+            name.strip_prefix(root)
+                .is_some_and(|suffix| suffix.starts_with('/'))
+        })
+        .ok_or_else(invalid)?;
+    Ok(choices[index])
+}
+
 fn decode(bytes: &[u8], version: &str) -> io::Result<Entries> {
     let (scope, schema, platform, release, entries): (String, u32, String, String, Entries) =
         serde_json::from_slice(bytes).map_err(|_| invalid())?;
@@ -175,19 +189,8 @@ impl Pinned<'_> {
 
     fn verify(&mut self, entries: Entries, choices: [bool; 6]) -> io::Result<()> {
         for (name, len, hash) in entries {
-            if name.to_ascii_lowercase().starts_with("plugins/")
-                && !REQUIRED.contains(&name.as_str())
-            {
-                let index = COMPONENTS
-                    .iter()
-                    .position(|(_, root)| {
-                        name.strip_prefix(root)
-                            .is_some_and(|suffix| suffix.starts_with('/'))
-                    })
-                    .ok_or_else(invalid)?;
-                if !choices[index] {
-                    continue;
-                }
+            if !selected(&name, choices)? {
+                continue;
             }
             let file = self.file(&name)?;
             if file.metadata()?.len() != len || hex_encode(files::hash(file, len)?) != hash {
@@ -258,6 +261,7 @@ pub(super) struct Trial<'a> {
     _ancestors: Vec<File>,
     pins: Pinned<'a>,
     manifest: Vec<u8>,
+    pub(super) previous: PathBuf,
 }
 
 impl<'a> Trial<'a> {
@@ -269,12 +273,33 @@ impl<'a> Trial<'a> {
             _ancestors: ancestors,
             pins,
             manifest,
+            previous: previous_root(root)?,
         })
     }
 
     pub(super) fn verify_membership(&self) -> io::Result<()> {
         self.pins.check_members(Layout::Trial)
     }
+}
+
+// Both generations are private to this Setup invocation. No command line
+// or registry string selects the directory containing the fallback.
+pub(super) fn previous_root(trial: &Path) -> io::Result<PathBuf> {
+    Ok(trial.parent().ok_or_else(invalid)?.join("previous"))
+}
+
+// This is only a hint for reopening the signed inventory after registration
+// changes. The complete manifest and its prior physical binding are required.
+pub(super) fn previous_version(root: &Path) -> io::Result<String> {
+    use serde::de::IgnoredAny;
+    let _parents = files::hold_root(root)?;
+    let file = files::open_plain(&root.join(MANIFEST))?;
+    if file.metadata()?.len() > 1024 * 1024 {
+        return Err(invalid());
+    }
+    let (_, _, _, version, _): (IgnoredAny, IgnoredAny, IgnoredAny, String, IgnoredAny) =
+        serde_json::from_reader(io::BufReader::new(file)).map_err(|_| invalid())?;
+    Ok(version)
 }
 
 pub(super) fn verify_extracted(root: &Path, key: &str) -> io::Result<()> {

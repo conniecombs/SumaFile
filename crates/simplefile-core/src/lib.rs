@@ -27,6 +27,8 @@ pub mod entry_facts;
 pub mod fact_cache;
 pub mod file_attributes;
 pub mod file_ops;
+#[cfg(windows)]
+pub mod installation;
 pub mod links;
 mod listing_filter;
 pub mod listing_view;

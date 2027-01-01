@@ -29,15 +29,11 @@ impl<'a> CheckedTransfers<'a> {
     // A fresh pin at each boundary. The preflight pin is dropped before
     // downloading, and the launch pin is kept until process creation returns.
     pub(super) fn pin(&self) -> Result<PinnedTransfers, String> {
-        let members = Inventory::read(&self.root).map_err(|_| UNAVAILABLE)?;
-        let (digest, files) = members.hash_files().map_err(|_| UNAVAILABLE)?;
+        let (digest, pins) = PinnedTransfers::capture(&self.root)?;
         if digest != self.expected {
             return Err(CHANGED.into());
         }
-        Ok(PinnedTransfers {
-            members,
-            _files: files,
-        })
+        Ok(pins)
     }
 }
 
@@ -47,6 +43,18 @@ pub(super) struct PinnedTransfers {
 }
 
 impl PinnedTransfers {
+    pub(super) fn capture(root: &Path) -> Result<(String, Self), String> {
+        let members = Inventory::read(root).map_err(|_| UNAVAILABLE)?;
+        let (digest, files) = members.hash_files().map_err(|_| UNAVAILABLE)?;
+        Ok((
+            digest,
+            Self {
+                members,
+                _files: files,
+            },
+        ))
+    }
+
     // Read sharing protects existing files, but a new ticket, lease, sidecar
     // or archive can still appear. Re-enumerate immediately at the decision.
     pub(super) fn verify_membership(&self) -> Result<(), String> {

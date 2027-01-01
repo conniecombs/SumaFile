@@ -91,7 +91,7 @@ internal sealed partial class ExplorerEngineRoute : IDisposable
             {
                 using var participant = _participant.Hold();
                 RequireOwner();
-                await using var session = await PilotRuntime.ConnectAsync(_build.Root, _profile, ct);
+                await using var session = await PilotRuntime.ConnectPinnedAsync(_build, _profile, ct);
                 if (session.EngineId != _engine || session.Epoch != _epoch)
                     throw new IOException("The copy engine changed. Reopen Explorer.");
                 using var parents = LocalCopyScope.Hold(_profile, Path.GetDirectoryName(source)!, folder);

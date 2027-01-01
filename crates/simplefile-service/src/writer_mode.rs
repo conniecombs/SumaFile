@@ -64,10 +64,8 @@ fn join(mode: Mode) -> Result<(), String> {
 // when the same installation is reached through a different spelling.
 fn installation() -> std::io::Result<OwnedHandle> {
     use std::os::windows::fs::OpenOptionsExt;
-    use std::os::windows::io::AsRawHandle;
     use windows_sys::Win32::Storage::FileSystem::{
-        GetFileInformationByHandle, BY_HANDLE_FILE_INFORMATION, FILE_FLAG_BACKUP_SEMANTICS,
-        FILE_READ_ATTRIBUTES,
+        FILE_FLAG_BACKUP_SEMANTICS, FILE_READ_ATTRIBUTES,
     };
     let executable = std::env::current_exe()?;
     let path = executable.parent().ok_or(std::io::ErrorKind::InvalidData)?;
@@ -75,21 +73,7 @@ fn installation() -> std::io::Result<OwnedHandle> {
         .access_mode(FILE_READ_ATTRIBUTES)
         .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
         .open(path)?;
-    let mut info = BY_HANDLE_FILE_INFORMATION::default();
-    // SAFETY: the handle and the entire output structure are live for the call.
-    if unsafe { GetFileInformationByHandle(directory.as_raw_handle() as _, &mut info) } == 0 {
-        return Err(std::io::Error::last_os_error());
-    }
-    if info.nFileIndexHigh | info.nFileIndexLow == 0 {
-        return Err(std::io::ErrorKind::InvalidData.into());
-    }
-    let key: Vec<_> = format!(
-        r"Global\SumaFile.Install.v1.{:08X}.{:08X}.{:08X}",
-        info.dwVolumeSerialNumber, info.nFileIndexHigh, info.nFileIndexLow
-    )
-    .encode_utf16()
-    .chain([0])
-    .collect();
+    let key = simplefile_core::installation::gate_name(&directory)?;
     // SAFETY: terminated name, no inheritance. Setup uses a mutex so that
     // an exclusive maintenance session and any launcher exclude each other.
     let raw = unsafe { CreateEventExW(std::ptr::null(), key.as_ptr(), 0, 0x0010_0000) };

@@ -83,14 +83,21 @@
     ClearErrors
     SetOutPath "$PLUGINSDIR\checkpoint"
     IfErrors activationFailed
-    nsExec::ExecToStack /TIMEOUT=360000 '"$PLUGINSDIR\checkpoint\simplefile-service.exe" --activate-setup $UpdateCheckpoint $UpdateActivation'
+    ; Allow a second, read-only reader trial and selection of the retained
+    ; generation if the candidate exits unsuccessfully before readiness.
+    nsExec::ExecToStack /TIMEOUT=600000 '"$PLUGINSDIR\checkpoint\simplefile-service.exe" --activate-setup $UpdateCheckpoint $UpdateActivation'
     Pop $0
     Pop $1
-    StrCmp $0 "0" activationPassed
+    StrCmp $0 "0" 0 activationFailed
+    StrCmp $1 "" activationPassed
+    StrCmp $1 "restored" 0 activationFailed
+    SetErrorLevel 11
+    DetailPrint "SumaFile failed to start. The previous version was restored. Open SumaFile when ready."
+    Goto activationPassed
     activationFailed:
   !endif
   SetErrorLevel 10
-  DetailPrint "SumaFile was installed but startup was not confirmed. Check the desktop before reopening the app."
+  DetailPrint "SumaFile startup was not confirmed. Check the desktop. If launch is blocked, run Setup to repair it."
   !ifdef SETUP_INVENTORY
     activationPassed:
   !endif

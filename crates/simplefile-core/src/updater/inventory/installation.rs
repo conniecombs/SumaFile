@@ -1,11 +1,13 @@
 //! The old registration and generated uninstaller must survive the checked
 //! replacement intact until NSIS has verified the newly written files.
-use super::{files, hex_encode, invalid, signed, Layout, Pinned, Trial, COMPONENTS, PENDING};
+use super::{files, hex_encode, invalid, signed, Layout, Pinned, Trial, PENDING};
 use sha2::{Digest, Sha256};
 use std::fs::File;
 use std::io;
 use std::path::Path;
 use sumafile_transfer::staging::open_file_identity;
+
+mod retained;
 
 #[derive(Clone, Copy)]
 pub(in crate::updater) enum Phase {
@@ -119,7 +121,7 @@ impl<'a> Installation<'a> {
     ) -> io::Result<String> {
         let host = Trial::open(trial, key)?;
         match phase {
-            Phase::Original => self.require_supported_transition(&host.pins)?,
+            Phase::Original => self.require_supported_transition(&host)?,
             Phase::Replaced if !self.matches_trial(&host) => return Err(invalid()),
             Phase::Replaced => (),
         }
@@ -140,18 +142,23 @@ impl<'a> Installation<'a> {
         Ok(hex_encode(binding.finalize()))
     }
 
-    fn require_supported_transition(&self, host: &Pinned<'_>) -> io::Result<()> {
-        // NSIS clears the six bundled plugin trees. All other host paths are
-        // overlaid, so a retired or renamed file would remain in the install
-        // and make exact membership impossible after the first write.
-        for path in self.pins.files.keys() {
-            let name = path.strip_prefix(self.pins.root).map_err(|_| invalid())?;
-            if name != Path::new("uninstall.exe")
-                && !COMPONENTS.iter().any(|(_, root)| name.starts_with(root))
-                && !host.files.contains_key(&host.root.join(name))
-            {
+    fn require_supported_transition(&self, host: &Trial<'_>) -> io::Result<()> {
+        // A checked handoff must be reversible without adding or deleting
+        // paths. Include selected components even though the trial doesn't
+        // extract them. Unselected plugin layouts can change independently.
+        let mut remaining = self.pins.files.len();
+        for (name, _, _) in super::decode(&host.manifest, crate::APP_DISPLAY_VERSION)? {
+            if !super::selected(&name, self.choices)? {
+                continue;
+            }
+            if !self.pins.files.contains_key(&self.pins.root.join(name)) {
                 return Err(invalid());
             }
+            remaining = remaining.checked_sub(1).ok_or_else(invalid)?;
+        }
+        // Only the inventory, its signature and the generated uninstaller.
+        if remaining != 3 {
+            return Err(invalid());
         }
         Ok(())
     }

@@ -45,11 +45,16 @@ pub(in crate::updater) fn open_plain(path: &Path) -> io::Result<File> {
         .share_mode(FILE_SHARE_READ)
         .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
         .open(path)?;
-    check(&file, false)?;
-    if crate::file_ops::has_alternate_streams(&file)? {
+    check_plain(&file)?;
+    Ok(file)
+}
+
+pub(in crate::updater) fn check_plain(file: &File) -> io::Result<()> {
+    check(file, false)?;
+    if crate::file_ops::has_alternate_streams(file)? {
         return Err(invalid());
     }
-    Ok(file)
+    Ok(())
 }
 
 fn check(file: &File, folder: bool) -> io::Result<()> {

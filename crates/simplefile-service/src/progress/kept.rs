@@ -1084,6 +1084,34 @@ fn checksum_mode_notes_a_fingerprint_for_every_block() {
         .contains("\"hash\""));
 }
 
+/// A reader can be several buffers ahead when a write stops. The first
+/// checkpoint must describe only the prefix actually written, including
+/// when the ordinary checkpoint interval has not elapsed.
+#[test]
+fn a_verified_pipeline_keeps_the_written_prefix_on_early_stop() {
+    let copying = Copying::new("early-prefix");
+    let name = "kept-early-prefix.bin";
+    let at = 3 * MIB / 4;
+    let policy = Policy {
+        buffer_size_kib: 256,
+        ..Copying::verified()
+    };
+    let source = copying.stop_at_with(name, 3 * MIB, at, policy.clone());
+    let record = fs::read_to_string(copying.kept_pair().1).unwrap();
+    let kept = sumafile_transfer::resume::fold(record.lines().map(str::as_bytes));
+    let bytes = fs::read(&source).unwrap();
+    let mut expected = sumafile_transfer::staging::ContentHasher::new();
+    expected.update(&bytes[..at as usize]);
+    assert_eq!(kept.blocks.len(), 1);
+    assert_eq!(kept.blocks[0].end, at);
+    assert_eq!(kept.blocks[0].hash, Some(expected.finish()));
+
+    let (outcome, updates) = copying.retry(&[&source], policy);
+    outcome.unwrap();
+    assert_eq!(written(&updates), 3 * MIB - at);
+    assert_same(copying.there(name), &bytes);
+}
+
 /// The kept part is read back from the destination and compared with its
 /// fingerprints. From a cloud drive every byte of the source is a download:
 /// none of it is read a second time, to compare it or to hash it.

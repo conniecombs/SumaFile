@@ -7,7 +7,7 @@ use std::path::Path;
 #[cfg(windows)]
 mod windows;
 #[cfg(windows)]
-pub(super) use windows::{hold_folder, hold_root, open_plain};
+pub(super) use windows::{check_plain, hold_folder, hold_root, open_plain};
 
 pub(super) fn invalid() -> io::Error {
     io::ErrorKind::InvalidData.into()

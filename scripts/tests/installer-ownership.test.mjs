@@ -129,7 +129,7 @@ test('the compiled V2 gate requires a continuity proof and a verified target bef
     .replace(/nsExec::ExecToStack .*--verify-setup-target .*/u,
       'ReadEnvStr $0 SF_ACTIVATION_PROOF\nPush $0\nReadEnvStr $0 SF_TARGET\nPush $0')
     .replace(/nsExec::ExecToStack .*--activate-setup .*/u,
-      'Push "fixture"\nReadEnvStr $0 SF_STARTUP\nPush $0')
+      'ReadEnvStr $0 SF_RESULT\nPush $0\nReadEnvStr $0 SF_STARTUP\nPush $0')
     .replaceAll('SetOutPath "$PLUGINSDIR\\checkpoint"', 'ClearErrors');
   const probe = compileNsisProbe(t, `
     !define SETUP_INVENTORY fixture
@@ -162,6 +162,9 @@ test('the compiled V2 gate requires a continuity proof and a verified target bef
   const good = { SF_SOURCE: '0', SF_PROOF: 'b'.repeat(64), SF_OWNER: 'registered', SF_CHOICES: '1', SF_TARGET: '0',
     SF_ACTIVATION_PROOF: 'c'.repeat(64), SF_STARTUP: '0' };
   probe.check(0, good, args);
+  probe.check(11, { ...good, SF_RESULT: 'restored' }, args);
+  probe.check(10, { ...good, SF_RESULT: 'unexpected' }, args);
+  probe.check(10, { ...good, SF_STARTUP: 'timeout', SF_RESULT: 'restored' }, args);
   for (const proof of ['', 'a'.repeat(63), 'A'.repeat(64), good.SF_PROOF + ' ', 'a'.repeat(63) + '"']) {
     probe.check(6, { ...good, SF_PROOF: proof }, args);
     probe.check(8, { ...good, SF_ACTIVATION_PROOF: proof }, args);

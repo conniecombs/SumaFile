@@ -22,8 +22,12 @@ fn desktop_child() {
     if mode == "Exit" {
         return;
     }
+    if mode == "Crash" {
+        std::process::exit(9);
+    }
     if mode != "Stall" {
-        let name: Vec<_> = format!("Local\\SumaFile.SetupActivation.v1.{token}.{mode}\0")
+        let signal = if mode == "ReadyExit" { "Ready" } else { &mode };
+        let name: Vec<_> = format!("Local\\SumaFile.SetupActivation.v1.{token}.{signal}\0")
             .encode_utf16()
             .collect();
         // SAFETY: the name is NUL-terminated and the handle is used only
@@ -34,6 +38,9 @@ fn desktop_child() {
             let event = OwnedHandle::from_raw_handle(raw);
             assert_ne!(SetEvent(event.as_raw_handle()), 0);
         }
+    }
+    if mode == "ReadyExit" {
+        std::process::exit(9);
     }
     std::thread::sleep(std::time::Duration::from_secs(1));
 }
@@ -51,7 +58,19 @@ fn desktop(mode: &str) -> Command {
 
 #[test]
 fn only_explicit_readiness_from_a_running_process_confirms_startup() {
-    await_startup(&mut desktop("Ready"), &checkpoint(), 15_000).unwrap();
+    assert_eq!(
+        await_startup(&mut desktop("Ready"), &checkpoint(), 15_000).unwrap(),
+        Startup::Ready
+    );
+    assert_eq!(
+        await_startup(&mut desktop("Crash"), &checkpoint(), 15_000).unwrap(),
+        Startup::FailedExit
+    );
+    // A crash after reporting Ready never authorizes automatic replacement.
+    assert!(!matches!(
+        await_startup(&mut desktop("ReadyExit"), &checkpoint(), 15_000),
+        Ok(Startup::FailedExit)
+    ));
     for mode in ["Failed", "Exit"] {
         assert!(await_startup(&mut desktop(mode), &checkpoint(), 15_000).is_err());
     }

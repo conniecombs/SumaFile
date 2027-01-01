@@ -150,6 +150,14 @@ remains a rehearsal even when every check passes.
   against its inventory. Reopen twice and check the latest receipts,
   settings and plugin data. Record a missing owner or essential executable
   separately. A startup timeout after registration is a different case.
+- **Checked Setup rollback** — Use two signed versions with matching
+  selected paths. Force a nonzero exit before readiness after saving
+  compatible settings and a receipt. Expect exit 11, the previous install
+  and uninstaller, the prior registered version and the new user data.
+  Reopen manually. Repeat with a changed file, incompatible saved state,
+  a competing launcher, a normal close and a timeout. Require refusal
+  to roll back. Interrupt the restore before registration and verify the
+  pending marker requires signed repair.
 - **MSI** — Verify product and upgrade identities, registered path and
   features against [the WiX definition](../../packaging/winui/Product.wxs).
   Repair a missing owned file, then perform a major upgrade without

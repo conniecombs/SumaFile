@@ -6,6 +6,8 @@ use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
+mod read_back;
+
 /// Legacy Win32 64-bit `FILE_INVALID_FILE_ID` (`0xFFFF_FFFF_FFFF_FFFF`), returned by
 /// `GetFileInformationByHandle` on ReFS / Dev Drive files whose ID exceeds 64 bits.
 pub const INVALID_LEGACY_FILE_ID_64: u64 = u64::MAX;
@@ -616,18 +618,46 @@ impl ContentHasher {
         Self::default()
     }
 
-    pub fn update(&mut self, bytes: &[u8]) {
-        if bytes.len() >= HASH_WIDE_FROM {
-            if let Some(pool) = hash_pool() {
-                #[cfg(test)]
-                WIDE_UPDATES.with(|count| count.set(count.get() + 1));
-                pool.install(|| {
-                    self.0.update_rayon(bytes);
-                });
-                return;
-            }
+    fn workers(bytes: &[u8]) -> Option<&'static rayon_core::ThreadPool> {
+        if bytes.len() < HASH_WIDE_FROM {
+            return None;
         }
-        self.0.update(bytes);
+        let pool = hash_pool()?;
+        #[cfg(test)]
+        WIDE_UPDATES.with(|count| count.set(count.get() + 1));
+        Some(pool)
+    }
+
+    pub fn update(&mut self, bytes: &[u8]) {
+        if let Some(pool) = Self::workers(bytes) {
+            pool.install(|| {
+                self.0.update_rayon(bytes);
+            });
+        } else {
+            self.0.update(bytes);
+        }
+    }
+
+    /// Hash an immutable piece while the caller performs I/O. Only hashing
+    /// leaves this thread, so pause/cancel and I/O accounting stay with the
+    /// task. The scope joins the hash before the buffer can be reused, even
+    /// on an I/O error.
+    pub fn update_while<T>(&mut self, bytes: &[u8], io: impl FnOnce() -> T) -> T {
+        let Some(pool) = Self::workers(bytes) else {
+            self.0.update(bytes);
+            return io();
+        };
+        pool.in_place_scope(|scope| {
+            scope.spawn(|_| {
+                self.0.update_rayon(bytes);
+            });
+            io()
+        })
+    }
+
+    /// A checkpoint may reuse the whole-stream state only at its exact end.
+    pub fn snapshot_at(&self, end: u64) -> Option<Self> {
+        (self.0.count() == end).then(|| self.clone())
     }
 
     pub fn finish(self) -> [u8; 32] {
@@ -808,34 +838,8 @@ pub fn hash_file_from_disk(path: &Path) -> Result<([u8; 32], ReadBack), String> 
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
         .push(path.to_path_buf());
-    if let Some(Ok(mut file)) = crate::direct_io::open_for_reading(path) {
-        let length = file.metadata().map(|meta| meta.len()).ok();
-        let mut buffer = crate::direct_io::AlignedBuffer::new(VERIFY_CHUNK);
-        let mut hasher = ContentHasher::new();
-        let mut hashed = 0u64;
-        let read_to_the_end = loop {
-            go_on_verifying()?;
-            crate::ops::record(crate::ops::Op::Read, path);
-            match file.read(buffer.as_mut_slice()) {
-                Ok(0) => break true,
-                Ok(read) => {
-                    hasher.update(&buffer.as_slice()[..read]);
-                    hashed += read as u64;
-                    // A file ends where it ends: after its last, partial
-                    // sector the position is on no sector boundary, and a
-                    // further read there is refused instead of answered
-                    // with "the end".
-                    if read < buffer.len() {
-                        break true;
-                    }
-                }
-                // Refused part-way or at once: the cached read decides.
-                Err(_) => break false,
-            }
-        };
-        if read_to_the_end && length == Some(hashed) {
-            return Ok((hasher.finish(), ReadBack::FromDisk));
-        }
+    if let Some(hash) = read_back::direct_hash(path)? {
+        return Ok((hash, ReadBack::FromDisk));
     }
     crate::ops::record(crate::ops::Op::Open, path);
     let mut file =
@@ -3348,6 +3352,53 @@ mod tests {
         }
         assert!(super::hash_file_from_disk(&root.join("missing.bin")).is_err());
         fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn direct_read_ahead_handles_exact_slots_tails_and_short_reads() {
+        let root = unique_temp_dir("read_ahead");
+        crate::direct_io::seam::allow_under(&root);
+        let path = root.join("copy.bin");
+        let slot = super::VERIFY_CHUNK / 2;
+        for length in [3 * slot, 4 * slot + 513] {
+            let bytes: Vec<_> = (0..length).map(|n| (n % 251) as u8).collect();
+            fs::write(&path, &bytes).unwrap();
+            let expected = *blake3::hash(&bytes).as_bytes();
+            assert_eq!(
+                super::hash_file_from_disk(&path).unwrap(),
+                (expected, ReadBack::FromDisk)
+            );
+        }
+        crate::direct_io::seam::cut_a_read_short_under(&root, 1, 513);
+        let expected = *blake3::hash(&fs::read(&path).unwrap()).as_bytes();
+        assert_eq!(
+            super::hash_file_from_disk(&path).unwrap(),
+            (expected, ReadBack::ThroughCache)
+        );
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn overlapping_io_stays_on_the_caller_and_joins_each_hash_in_order() {
+        let caller = std::thread::current().id();
+        let mut hasher = ContentHasher::new();
+        let mut bytes = Vec::new();
+        for length in [7, super::HASH_WIDE_FROM, super::VERIFY_CHUNK, 13] {
+            let piece = vec![bytes.len() as u8; length];
+            let result = hasher.update_while(&piece, || {
+                assert_eq!(std::thread::current().id(), caller);
+                bytes.extend_from_slice(&piece);
+                Err::<(), _>("write refused")
+            });
+            assert_eq!(result, Err("write refused"));
+            let end = bytes.len() as u64;
+            assert!(hasher.snapshot_at(end - 1).is_none());
+            assert!(hasher.snapshot_at(end + 1).is_none());
+            assert_eq!(
+                hasher.snapshot_at(end).unwrap().finish(),
+                *blake3::hash(&bytes).as_bytes()
+            );
+        }
     }
 
     /// A large piece is hashed on several cores. The hash is the one a

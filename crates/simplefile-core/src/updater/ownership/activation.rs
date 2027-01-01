@@ -1,7 +1,9 @@
 //! The private Setup service is the only launcher for a checked handoff.
 //! Registration has just replaced the generated uninstaller. The signed
 //! contents, component choices and physical installation must still match.
-use super::{configured_public_key, inventory, Admission, Registration};
+use super::{
+    bind_selection, configured_public_key, inventory, rollback::Previous, Admission, Registration,
+};
 use crate::updater::{checkpoint, files::invalid, validate_sha256};
 use crate::utils::hex_encode;
 use std::io;
@@ -9,7 +11,9 @@ use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::path::Path;
 use std::process::{Command, Stdio};
 use windows_sys::Win32::Foundation::{ERROR_ALREADY_EXISTS, WAIT_OBJECT_0, WAIT_TIMEOUT};
-use windows_sys::Win32::System::Threading::{CreateEventW, WaitForMultipleObjects};
+use windows_sys::Win32::System::Threading::{
+    CreateEventW, WaitForMultipleObjects, WaitForSingleObject,
+};
 
 #[cfg(test)]
 mod tests;
@@ -25,13 +29,28 @@ pub(super) enum Check<'a> {
     Activation(&'a str),
 }
 
+pub(super) struct Generation<'a> {
+    installed: inventory::Installation<'a>,
+    previous: Option<Previous<'a>>,
+}
+
+impl Generation<'_> {
+    pub(super) fn verify_membership(&self) -> io::Result<()> {
+        self.installed.verify_membership()?;
+        if let Some(previous) = &self.previous {
+            previous.files.verify_retained()?;
+        }
+        Ok(())
+    }
+}
+
 impl Registration {
-    pub(super) fn generation(
-        &self,
-        trial: &inventory::Trial<'_>,
+    pub(super) fn generation<'a>(
+        &'a self,
+        trial: &'a inventory::Trial<'_>,
         key: &str,
         check: Check<'_>,
-    ) -> Option<inventory::Installation<'_>> {
+    ) -> Option<Generation<'a>> {
         let root = self.checked_folder(Some(Path::new(&self.location)))?;
         let (admission, proof) = match check {
             Check::Registration(proof) => (Admission::Pending, Some(proof)),
@@ -44,12 +63,23 @@ impl Registration {
         if !installed.matches_trial(trial) {
             return None;
         }
-        if let Some(expected) = proof {
-            if installed.activation_proof().ok()? != expected {
+        let previous = if let Some(expected) = proof {
+            let previous = Previous::open(&trial.previous, self, key)?;
+            if bind_selection(
+                &installed.activation_proof().ok()?,
+                &previous.files.source_proof().ok()?,
+            ) != expected
+            {
                 return None;
             }
-        }
-        Some(installed)
+            Some(previous)
+        } else {
+            None
+        };
+        Some(Generation {
+            installed,
+            previous,
+        })
     }
 }
 
@@ -86,14 +116,14 @@ fn confirm_pending(
 
 /// Run only after Setup releases exclusive maintenance. No path or command
 /// is accepted from the command line. An unsuccessful launch is never retried.
-pub fn activate_setup(checkpoint: &str, proof: &str) -> Result<(), String> {
+pub fn activate_setup(checkpoint: &str, proof: &str) -> Result<Activation, String> {
     validate_sha256(proof).map_err(|_| INVALID)?;
     let key = configured_public_key().ok_or(INVALID)?;
     let service = std::env::current_exe().map_err(|_| INVALID)?;
     let trial =
         inventory::Trial::open(service.parent().ok_or(INVALID)?, key).map_err(|_| INVALID)?;
     let owner = Registration::read().ok_or(INVALID)?;
-    let installed = owner
+    let generation = owner
         .generation(&trial, key, Check::Activation(proof))
         .ok_or(INVALID)?;
     let root = Path::new(&owner.location);
@@ -102,22 +132,47 @@ pub fn activate_setup(checkpoint: &str, proof: &str) -> Result<(), String> {
     let mut app = Command::new(desktop);
     app.current_dir(root)
         .env_remove("SIMPLEFILE_SERVICE_PATH")
-        .env("SIMPLEFILE_METADATA_DB", database);
+        .env("SIMPLEFILE_METADATA_DB", &database);
     trial.verify_membership().map_err(|_| INVALID)?;
-    checked_startup(&owner, &installed, Registration::read, || {
+    generation.verify_membership().map_err(|_| INVALID)?;
+    let result = checked_startup(&owner, &generation.installed, Registration::read, || {
         await_startup(&mut app, checkpoint, 150_000)
     })?;
-    trial.verify_membership().map_err(|_| INVALID.into())
+    trial.verify_membership().map_err(|_| INVALID)?;
+    generation.verify_membership().map_err(|_| INVALID)?;
+    match result {
+        Startup::Ready => Ok(Activation::Started),
+        Startup::FailedExit => {
+            generation.previous.ok_or(INVALID)?.select(
+                &owner,
+                generation.installed,
+                key,
+                &database,
+            )?;
+            Ok(Activation::Restored)
+        }
+    }
+}
+
+pub enum Activation {
+    Started,
+    Restored,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum Startup {
+    Ready,
+    FailedExit,
 }
 
 // The first writable session can change the workspace legitimately. Recheck
 // only the pinned installation and registration once the UI is ready.
-pub(super) fn checked_startup(
+pub(super) fn checked_startup<T>(
     owner: &Registration,
     installed: &inventory::Installation<'_>,
     read: impl Fn() -> Option<Registration>,
-    start: impl FnOnce() -> io::Result<()>,
-) -> Result<(), String> {
+    start: impl FnOnce() -> io::Result<T>,
+) -> Result<T, String> {
     let confirm = || {
         installed.verify_membership().map_err(|_| INVALID)?;
         (read().as_ref() == Some(owner))
@@ -125,9 +180,9 @@ pub(super) fn checked_startup(
             .ok_or(INVALID)
     };
     confirm()?;
-    start().map_err(|e| format!("SumaFile startup was not confirmed: {e}"))?;
+    let result = start().map_err(|e| format!("SumaFile startup was not confirmed: {e}"))?;
     confirm()?;
-    Ok(())
+    Ok(result)
 }
 
 fn create_signal(token: &str, name: &str) -> io::Result<OwnedHandle> {
@@ -149,7 +204,7 @@ fn create_signal(token: &str, name: &str) -> io::Result<OwnedHandle> {
     Ok(event)
 }
 
-fn await_startup(app: &mut Command, checkpoint: &str, timeout_ms: u32) -> io::Result<()> {
+fn await_startup(app: &mut Command, checkpoint: &str, timeout_ms: u32) -> io::Result<Startup> {
     let mut bytes = [0; 16];
     getrandom::fill(&mut bytes).map_err(|_| invalid())?;
     if bytes == [0; 16] {
@@ -175,11 +230,22 @@ fn await_startup(app: &mut Command, checkpoint: &str, timeout_ms: u32) -> io::Re
     // failure take precedence over readiness if several are signalled.
     let result =
         unsafe { WaitForMultipleObjects(handles.len() as u32, handles.as_ptr(), 0, timeout_ms) };
-    if result == WAIT_OBJECT_0 + 2 && child.try_wait()?.is_none() {
-        Ok(())
-    } else if result == WAIT_TIMEOUT {
-        Err(io::ErrorKind::TimedOut.into())
-    } else {
-        Err(io::Error::other("Desktop exited or failed during startup"))
+    if result == WAIT_TIMEOUT {
+        return Err(io::ErrorKind::TimedOut.into());
     }
+    if result == WAIT_OBJECT_0 + 2 && child.try_wait()?.is_none() {
+        return Ok(Startup::Ready);
+    }
+    // A Failed signal can mean a live error window or an ordinary close.
+    // Wait briefly for this exact child. A concurrently signalled Ready
+    // can be hidden by the process handle's lower index, so test it again.
+    if (result == WAIT_OBJECT_0 || result == WAIT_OBJECT_0 + 1)
+        // SAFETY: both handles are owned through the end of this function.
+        && unsafe { WaitForSingleObject(child.as_raw_handle(), 2_000) } == WAIT_OBJECT_0
+        && !child.wait()?.success()
+        && unsafe { WaitForSingleObject(ready.as_raw_handle(), 0) } == WAIT_TIMEOUT
+    {
+        return Ok(Startup::FailedExit);
+    }
+    Err(io::Error::other("Desktop startup was not confirmed"))
 }

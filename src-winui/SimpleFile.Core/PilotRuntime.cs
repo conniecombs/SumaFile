@@ -17,6 +17,10 @@ internal sealed class PilotGeneration : IDisposable
     internal const string Launcher = "SumaFile.PilotSupervisor.exe";
     internal const string Engine = "sumafile-engine.exe";
     private readonly List<IDisposable> _pins = [];
+    private readonly List<(string Name, string Revision)> _inventory = [];
+    private readonly string _installation;
+    private readonly bool _background;
+    private bool _disposed;
     internal string Root { get; }
     internal string Digest { get; }
     internal bool HasDelta { get; private set; }
@@ -25,8 +29,25 @@ internal sealed class PilotGeneration : IDisposable
     internal static PilotGeneration ForProfile(string root, string profile) =>
         new(root, BackgroundTransfers.IsProfile(profile));
 
-    internal PilotGeneration(string root, bool background = false)
+    internal PilotGeneration(string root, bool background = false) : this(root, background, null) { }
+
+    // Explorer holds the original read-only pins for its lifetime. Reopen
+    // every name with the same checks for each connection, but hash the
+    // runtime only once. The two sets of pins must overlap without a gap.
+    internal PilotGeneration Reopen(string profile)
     {
+        lock (_pins)
+        {
+            ObjectDisposedException.ThrowIf(_disposed, this);
+            if (BackgroundTransfers.IsProfile(profile) != _background)
+                throw new InvalidOperationException("The transfer profile requires a different runtime.");
+            return new(Root, _background, this);
+        }
+    }
+
+    private PilotGeneration(string root, bool background, PilotGeneration? pinned)
+    {
+        _background = background;
         // Both launchers inherit the caller's token. Check it again inside
         // the supervisor before opening a profile or starting an engine.
         using var identity = WindowsIdentity.GetCurrent(TokenAccessLevels.Query);
@@ -43,10 +64,13 @@ internal sealed class PilotGeneration : IDisposable
             || new System.IO.DriveInfo(Path.GetPathRoot(Root)!).DriveType != DriveType.Fixed)
             throw new InvalidOperationException("The transfer runtime requires its original local installation.");
         SyncPaths.VerifyRoot(Root);
+        _installation = FileRevision.InstallationKey(Root);
+        if (pinned is not null && pinned._installation != _installation)
+            throw new IOException("The installation folder changed. Reopen Explorer.");
         try
         {
-            using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
-            hash.AppendData(Encoding.UTF8.GetBytes(Root.ToUpperInvariant() + "\0"));
+            using var hash = pinned is null ? IncrementalHash.CreateHash(HashAlgorithmName.SHA256) : null;
+            hash?.AppendData(Encoding.UTF8.GetBytes(Root.ToUpperInvariant() + "\0"));
             var files = background ? BackgroundTransfers.RuntimeFiles.ToList()
                 : new List<string> { Launcher, "SumaFile.PilotSupervisor.dll", "SumaFile.PilotSupervisor.deps.json",
                 "SumaFile.PilotSupervisor.runtimeconfig.json", "SumaFile.PilotClient.exe", "SumaFile.PilotClient.dll",
@@ -68,10 +92,18 @@ internal sealed class PilotGeneration : IDisposable
                 _pins.Add(file);
                 if ((background || name == PilotDeltaWorker.Executable) && !FileRevision.IsPlainInventoryFile(file.SafeFileHandle))
                     throw new InvalidDataException("A runtime component is not an ordinary file.");
-                hash.AppendData(Encoding.UTF8.GetBytes(name + "\0"));
-                hash.AppendData(SHA256.HashData(file));
+                var revision = FileRevision.ViewerVersion(file);
+                if (revision.Length == 0) throw new IOException("Cannot identify a transfer runtime component.");
+                _inventory.Add((name, revision));
+                if (hash is not null)
+                {
+                    hash.AppendData(Encoding.UTF8.GetBytes(name + "\0"));
+                    hash.AppendData(SHA256.HashData(file));
+                }
             }
-            Digest = Convert.ToHexStringLower(hash.GetHashAndReset());
+            if (pinned is not null && !_inventory.SequenceEqual(pinned._inventory))
+                throw new IOException("The transfer runtime changed. Reopen Explorer.");
+            Digest = pinned?.Digest ?? Convert.ToHexStringLower(hash!.GetHashAndReset());
             HasDelta = files.Contains(PilotDeltaWorker.Executable);
             // Optional second worker is separately authenticated. Merely staging
             // it must not change the identity of a running engine or launcher.
@@ -92,9 +124,14 @@ internal sealed class PilotGeneration : IDisposable
 
     public void Dispose()
     {
-        HasDelta = false;
-        NextWorkerDigest = null;
-        foreach (var pin in _pins) pin.Dispose();
+        lock (_pins)
+        {
+            if (_disposed) return;
+            _disposed = true;
+            HasDelta = false;
+            NextWorkerDigest = null;
+            foreach (var pin in _pins) pin.Dispose();
+        }
     }
 
     [DllImport("advapi32.dll", ExactSpelling = true)]
@@ -428,6 +465,17 @@ internal static class PilotRuntime
     internal static async Task<PilotSession> ConnectAsync(string root, string profile, CancellationToken ct)
     {
         using var build = PilotGeneration.ForProfile(root, profile);
+        return await AttachAsync(build, profile, ct).ConfigureAwait(false);
+    }
+
+    internal static async Task<PilotSession> ConnectPinnedAsync(PilotGeneration pinned, string profile, CancellationToken ct)
+    {
+        using var build = pinned.Reopen(profile);
+        return await AttachAsync(build, profile, ct).ConfigureAwait(false);
+    }
+
+    private static async Task<PilotSession> AttachAsync(PilotGeneration build, string profile, CancellationToken ct)
+    {
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
         timeout.CancelAfter(TimeSpan.FromSeconds(15));
         while (true)
