@@ -2,7 +2,7 @@
 // files, register products or run installers from the maintenance suite.
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
@@ -12,7 +12,7 @@ import { tables } from './msi-feature-fixture.mjs';
 const windows = { skip: process.platform !== 'win32' && 'Windows Sandbox contracts' };
 
 function check(t, body, setup) {
-  const work = mkdtempSync(join(tmpdir(), 'historical & local-'));
+  const work = mkdtempSync(join(realpathSync.native(tmpdir()), 'historical & local-'));
   t.after(() => rmSync(work, { recursive: true, force: true }));
   setup?.(work);
   const run = spawnSync('pwsh', ['-NoProfile', '-NonInteractive', '-Command', String.raw`

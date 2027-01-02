@@ -68,6 +68,10 @@ jobs:
         with:
           global-json-file: global.json
 
+      # The Linux maintenance job misses Windows path handling and skips the installer guards.
+      - name: Test Windows installer fixtures
+        run: node --test scripts/tests/historical-upgrade.test.mjs scripts/tests/msi-image.test.mjs scripts/tests/msi-lifecycle.test.mjs
+
       - name: Setup Rust
         id: rust
         uses: ./.github/actions/setup-rust
