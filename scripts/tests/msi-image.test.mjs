@@ -1,13 +1,13 @@
 // Synthetic administrative images only. Never launch Windows Installer.
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { test } from 'node:test';
 
 function fixture(t) {
-  const image = mkdtempSync(join(tmpdir(), 'sumafile msi image-'));
+  const image = mkdtempSync(join(realpathSync.native(tmpdir()), 'sumafile msi image-'));
   t.after(() => rmSync(image, { recursive: true, force: true }));
   const app = join('Programs', 'SumaFile-WinUI');
   function add(relative) {

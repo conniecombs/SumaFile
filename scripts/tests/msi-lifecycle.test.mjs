@@ -2,14 +2,16 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { mkdirSync, rmSync } from 'node:fs';
+import { mkdirSync, realpathSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 
 function check(t, body) {
-  const folder = join(tmpdir(), 'sumafile-msi-lifecycle-' + randomUUID().replaceAll('-', ''));
+  // Node can inherit an 8.3 alias. Give the fixture and .NET's GetTempPath the same parent.
+  const temp = realpathSync.native(tmpdir());
+  const folder = join(temp, 'sumafile-msi-lifecycle-' + randomUUID().replaceAll('-', ''));
   mkdirSync(folder);
   t.after(() => rmSync(folder, { recursive: true, force: true }));
   const run = spawnSync('pwsh', ['-NoProfile', '-NonInteractive', '-Command', `
@@ -29,7 +31,7 @@ function check(t, body) {
     ${body}
   `], {
     cwd: fileURLToPath(new URL('../..', import.meta.url)),
-    env: { ...process.env, SF_LIFECYCLE_TEST: folder },
+    env: { ...process.env, TEMP: temp, TMP: temp, SF_LIFECYCLE_TEST: folder },
     encoding: 'utf8', windowsHide: true, timeout: 20000,
   });
   assert.ifError(run.error);
